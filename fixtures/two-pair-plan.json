@@ -1,0 +1,82 @@
+{
+  "plan_id": "plan_8f23a1",
+  "expires_at_unix_s": 1800000000,
+  "profile": {
+    "name": "Projects Backup",
+    "mode": "mirror",
+    "folders": [
+      {
+        "id": "1276fb05-7834-45e6-bd5b-e628337ba801",
+        "left": "Projects",
+        "right": "Backup/Projects"
+      },
+      {
+        "id": "7eb39824-6c47-4b79-9d7d-6a71cb8d0402",
+        "left": "Docs",
+        "right": "Backup/Docs"
+      }
+    ],
+    "filters": { "exclude": ["*.tmp", "desktop.ini"] }
+  },
+  "items": [
+    {
+      "expected": {
+        "key": {
+          "pair_id": "1276fb05-7834-45e6-bd5b-e628337ba801",
+          "relative_path": "reports/summary.txt"
+        },
+        "left": {
+          "status": "present",
+          "state": { "kind": "file", "size_bytes": 64, "modified_unix_ns": 1700000000000000000 }
+        },
+        "right": { "status": "missing" }
+      },
+      "action": { "kind": "create", "target": "right" }
+    },
+    {
+      "expected": {
+        "key": {
+          "pair_id": "7eb39824-6c47-4b79-9d7d-6a71cb8d0402",
+          "relative_path": "reports/summary.txt"
+        },
+        "left": {
+          "status": "unreadable",
+          "code": "permission_denied",
+          "message": "Access denied"
+        },
+        "right": {
+          "status": "present",
+          "state": { "kind": "file", "size_bytes": 92 }
+        }
+      },
+      "action": { "kind": "skip" }
+    },
+    {
+      "expected": {
+        "key": {
+          "pair_id": "1276fb05-7834-45e6-bd5b-e628337ba801",
+          "relative_path": "build/cache.bin"
+        },
+        "left": {
+          "status": "excluded",
+          "exclusion": { "reason": "rule", "pattern": "build/", "source": ".gitignore", "line": 7 }
+        },
+        "right": { "status": "unknown" }
+      },
+      "action": { "kind": "skip" }
+    }
+  ],
+  "transfer_bytes": 64,
+  "requires_approval": false,
+  "warnings": [
+    {
+      "code": "permission_denied",
+      "message": "Access denied",
+      "location": {
+        "pair_id": "7eb39824-6c47-4b79-9d7d-6a71cb8d0402",
+        "relative_path": "reports/summary.txt",
+        "side": "left"
+      }
+    }
+  ]
+}

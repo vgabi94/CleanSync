@@ -1,1 +1,77 @@
 //! Shared application commands, job coordination and results for all interfaces.
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+pub use cleansync_core::{
+    Action, CancellationToken, Comparison, CopyConcurrency, DeletionPolicy, EntryKey, EntryKind,
+    ErrorCode, ErrorLocation, Exclusion, FileState, Filters, FolderPair, PairId, Performance, Plan,
+    PlanItem, Profile, RelativePath, Safety, ScanEntry, ScanOutcome, Side, SyncError, SyncMode,
+};
+
+/// Temporary selections belong to one invocation and never change the saved profile.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunRequest {
+    pub profile: Profile,
+    #[serde(default)]
+    pub excluded_pairs: BTreeSet<PairId>,
+}
+
+impl RunRequest {
+    /// Resolve the selection before opening any root. A stale selection must
+    /// never silently include a pair the caller intended to skip.
+    pub fn into_selected_profile(mut self) -> Result<Profile, SyncError> {
+        FolderPair::check_ids(&self.profile.folders).map_err(|message| SyncError {
+            code: ErrorCode::InvalidArguments,
+            message: message.into(),
+            location: None,
+        })?;
+        self.profile
+            .folders
+            .retain(|pair| !self.excluded_pairs.remove(&pair.id));
+        if !self.excluded_pairs.is_empty() || self.profile.folders.is_empty() {
+            return Err(SyncError {
+                code: ErrorCode::InvalidArguments,
+                message: "Select at least one pair and exclude only known pair IDs".into(),
+                location: None,
+            });
+        }
+        Ok(self.profile)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Scanning,
+    Comparing,
+    Planning,
+    Transferring,
+    Verifying,
+    Paused,
+    Cancelling,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ActiveTransfer {
+    pub key: EntryKey,
+    pub target: Side,
+    pub bytes_copied: u64,
+    pub total_bytes: u64,
+}
+
+/// Totals and ETA may be unknown, especially during discovery.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Progress {
+    pub job_id: String,
+    pub phase: Phase,
+    pub items_completed: u64,
+    pub items_total: Option<u64>,
+    pub bytes_completed: u64,
+    pub bytes_total: Option<u64>,
+    pub bytes_per_second: u64,
+    pub eta_seconds: Option<u64>,
+    pub active: Vec<ActiveTransfer>,
+}

@@ -1,2 +1,17 @@
 //! Filesystem scanning, comparison, synchronization plans and execution.
 //! Keep interface-specific concerns out of the engine.
+
+mod job;
+mod plan;
+mod profile;
+mod scan;
+
+pub use job::{CancellationToken, ErrorCode, ErrorLocation, SyncError};
+pub use plan::{Action, Plan, PlanItem};
+pub use profile::{
+    Comparison, CopyConcurrency, DeletionPolicy, Filters, FolderPair, PairId, Performance, Profile,
+    Safety, SyncMode,
+};
+pub use scan::{
+    EntryKey, EntryKind, Exclusion, FileState, RelativePath, ScanEntry, ScanOutcome, Side,
+};

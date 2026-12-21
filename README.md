@@ -39,12 +39,14 @@ thin LTO and strip symbols.
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
+cargo build --locked --workspace --release
+cargo run --locked --release -- --version
 ```
 
 The [CI workflow](.github/workflows/ci.yml) runs these checks on Windows,
-Linux and macOS. To repeat the release check locally with PowerShell 7, run
-`pwsh -NoProfile -File ./ci/verify-release.ps1`. It builds the workspace,
-checks that Cargo produced exactly one application executable and runs it.
+Linux and macOS. The startup tests require a binary named `cleansync`.
+The release check omits `--bin` so Cargo must find a single runnable target
+in the workspace. CI also checks its version output.
 
 See the [test index](docs/testing.md) for individual scenarios and fixture rules.
 
@@ -58,5 +60,18 @@ See the [test index](docs/testing.md) for individual scenarios and fixture rules
 | `cleansync-gui` | Desktop interface |
 | `cleansync-mcp` | Agent tools and stdio transport |
 
-The four library packages are scaffolding. Add dependencies as their first
-consumers land. The build and tests run without the local design files.
+The [shared API](crates/cleansync-api/src/lib.rs) exposes the core types for
+profiles, scan results, plan previews, errors and cancellation, along with
+run selections and progress. GUI and MCP are still scaffolding. The build
+and tests run without the local design files.
+
+The [two-pair fixture](fixtures/two-pair-plan.json) shows how a pair UUID and
+a relative path identify each item. Keep the UUID when editing or reordering
+pairs. Temporary exclusions belong to the run request. A missing entry means
+confirmed absence. Excluded, unreadable and unknown entries stay distinct.
+The preview describes proposed actions only. It carries no execution authority.
+
+Relative paths currently use slash-separated UTF-8. Conversion rejects
+unsupported names, including non-UTF-8 names and literal backslashes on Unix,
+to avoid conflating different files. Future scans must report these errors
+and mark coverage incomplete.

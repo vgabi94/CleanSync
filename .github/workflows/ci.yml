@@ -31,6 +31,9 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Run workspace tests
         run: cargo test --locked --workspace
-      - name: Build and verify the single release executable
-        shell: pwsh
-        run: ./ci/verify-release.ps1
+      - name: Build release
+        run: cargo build --locked --workspace --release
+      - name: Verify the single release executable
+        # Omit --bin so Cargo fails if the workspace has multiple binaries.
+        shell: bash
+        run: cargo run --locked --release -- --version | grep -E '^CleanSync [0-9]+\.[0-9]+\.[0-9]+'
