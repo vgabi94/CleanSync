@@ -25,6 +25,38 @@ the paths it describes.
 | N02 | `delete_actions_keep_their_side_and_method` | Deletion requires an explicit target and method. | Windows, Linux, macOS |
 | N02 | `progress_identifies_each_active_copy` | Transfer progress retains pair identity and supports an unknown ETA. | Windows, Linux, macOS |
 | N02 | `cancellation_reaches_clones_and_is_isolated_by_job` | Repeated cancellation on a worker reaches the initiating job and leaves another job unaffected. | Windows, Linux, macOS |
+| N03 | `desktop_is_the_default_and_mcp_requires_serve` | No arguments select the desktop. Only the complete MCP subcommand starts the server. | Windows, Linux, macOS |
+| N03 | `help_works_without_writable_state` | Help and version succeed with an inaccessible data directory and leave settings untouched. | Windows, Linux, macOS |
+| N03 | `bad_data_directories_do_not_fall_back` | Relative paths and blocked locations fail before MCP begins, with no fallback writes. | Windows, Linux, macOS |
+| N03 | `mcp_uses_executable_relative_storage_and_clean_pipes` | An isolated first launch creates settings and logs next to the executable. Initialization and ping produce only JSON-RPC responses. EOF exits cleanly. | Windows, Linux, macOS |
+| N03 | `read_only_migration_stops_and_absolute_override_works` | Migration stops on a read-only settings file. A writable absolute override succeeds and preserves the original. | Windows, Linux, macOS |
+| N03 | `invalid_settings_stop_before_mcp_initialization` | Invalid, newer or mistyped settings return code 7 without rewriting the file. | Windows, Linux, macOS |
+| N03 | `concurrent_migration_preserves_opt_out_and_other_settings` | Four concurrent opens preserve comments, unrelated settings and an explicit opt-out through restart. | Windows, Linux, macOS |
+| N03 | `current_settings_use_defaults_without_rewriting` | Current settings with a missing preference use the enabled default and remain byte-identical. | Windows, Linux, macOS |
+| N04 | `embedded_faces_cover_international_paths_and_notices` | Both font families render mixed Romanian, Ukrainian, Greek, Chinese and Japanese names from bundled bytes. Both notices are present. | Windows, Linux, macOS |
+| N04 | `folder_fields_fit_and_browse_buttons_are_named` | At 100%, 150% and 200% in both system themes the fields align, stay 28 points high and fit the row. The accessibility tree identifies each browse button. | Windows, Linux, macOS |
+| N04 | `vector_button_responds_to_pointer_and_keyboard` | A real icon button activates on click and on Enter after focus. | Windows, Linux, macOS |
+| N04 | `icon_has_transparent_edges_and_all_windows_sizes` | Decode the window icon, check transparency and check the eight Windows icon directory entries. | Windows, Linux, macOS |
+
+## N03 desktop smoke test
+
+On each supported desktop OS, copy the release executable into a fresh
+temporary folder and launch it without arguments from a different directory.
+Expect one CleanSync window, no extra console and a data path pointing to
+`.usrdata` beside the copy. Close the window and check for a successful exit,
+a shutdown log entry and no files created in the working directory. Repeat
+with an absolute `--data-dir` in the same temporary tree. This manual check
+requires a graphical session and runs separately from headless CI.
+
+## N04 visual and native checks
+
+Run `cargo test --locked -p cleansync-gui --lib` for the headless checks.
+For manual verification, use the isolated release copy from N03. Check the
+icon in the window and in Windows Explorer. Inspect both themes at 100%,
+150% and 200%. Try a mixed-script name such as `București/文書`. Check the
+two native pickers, cancellation with existing text, keyboard focus,
+temporary exclusion, mode selection and both scrollable font notices.
+Keep screenshots in the ignored design directory.
 
 ## Isolated fixtures
 

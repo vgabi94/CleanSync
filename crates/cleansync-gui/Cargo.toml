@@ -3,3 +3,8 @@ name = "cleansync-gui"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+cleansync-api.workspace = true
+eframe.workspace = true
+rfd.workspace = true

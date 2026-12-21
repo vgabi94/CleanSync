@@ -33,6 +33,10 @@ impl Sandbox {
         })
     }
 
+    pub fn working_dir(&self) -> &std::path::Path {
+        self.root.path()
+    }
+
     pub fn command(&self) -> io::Result<Command> {
         let executable = self
             .data
@@ -41,7 +45,7 @@ impl Sandbox {
             fs::copy(env!("CARGO_BIN_EXE_cleansync"), &executable)?;
         }
         let mut command = Command::new(executable);
-        command.current_dir(self.root.path());
+        command.current_dir(self.working_dir());
         Ok(command)
     }
 

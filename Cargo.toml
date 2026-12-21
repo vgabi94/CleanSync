@@ -14,11 +14,24 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+cleansync-api = { path = "crates/cleansync-api" }
 cleansync-core = { path = "crates/cleansync-core" }
+cleansync-gui = { path = "crates/cleansync-gui" }
+cleansync-mcp = { path = "crates/cleansync-mcp" }
+clap = { version = "4", features = ["derive"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow", "wayland", "x11"] }
+rfd = "0.18"
+rmcp = { version = "3.16", default-features = false, features = ["server", "transport-io"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
+tokio = { version = "1", features = ["rt", "time"] }
+toml_edit = "0.25"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 uuid = { version = "1", features = ["serde", "v4"] }
+windows-sys = "0.61"
+winresource = "0.1"
 
 # Keep source locations for backtraces without retaining incremental build data.
 # The test profile inherits these settings.

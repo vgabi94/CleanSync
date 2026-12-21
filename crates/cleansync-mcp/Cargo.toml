@@ -3,3 +3,7 @@ name = "cleansync-mcp"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+rmcp.workspace = true
+tokio.workspace = true
