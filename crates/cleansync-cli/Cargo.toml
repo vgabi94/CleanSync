@@ -1,0 +1,12 @@
+[package]
+name = "cleansync-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "cleansync"
+path = "src/main.rs"
+
+[dev-dependencies]
+tempfile.workspace = true

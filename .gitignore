@@ -1,0 +1,12 @@
+/spec/
+target/
+.usrdata/
+.env
+.env.local
+*.rs.bk
+*.pdb
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+Desktop.ini

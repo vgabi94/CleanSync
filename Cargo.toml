@@ -1,0 +1,32 @@
+[workspace]
+members = [
+    "crates/cleansync-core",
+    "crates/cleansync-api",
+    "crates/cleansync-gui",
+    "crates/cleansync-cli",
+    "crates/cleansync-mcp",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0-dev"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+tempfile = "3"
+
+# Keep source locations for backtraces without retaining incremental build data.
+# The test profile inherits these settings.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
