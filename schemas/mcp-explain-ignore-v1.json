@@ -1,0 +1,183 @@
+{
+  "name": "explain_ignore",
+  "description": "Explain an included or ignored path without scanning siblings. Pass the original scan folder as root for the same filter scope. Returns the winning exclusion and rule location when available.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "directory": {
+        "default": false,
+        "description": "Treat a missing final component as a directory.",
+        "type": "boolean"
+      },
+      "exclude": {
+        "default": [],
+        "description": "Additional ordered exclude patterns, one per element.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "include": {
+        "default": [],
+        "description": "Additional ordered include patterns, one per element.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "path": {
+        "description": "File or directory to explain. Relative paths start at root.",
+        "type": "string"
+      },
+      "respect_gitignore": {
+        "description": "Override the portable or profile setting for this request only.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "root": {
+        "description": "Selection root. Defaults to the working directory for relative paths.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "timeout": {
+        "description": "Cooperative timeout in seconds. Zero cancels immediately.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "path"
+    ],
+    "type": "object"
+  },
+  "outputSchema": {
+    "$defs": {
+      "Exclusion": {
+        "oneOf": [
+          {
+            "properties": {
+              "line": {
+                "format": "uint",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "pattern": {
+                "type": "string"
+              },
+              "reason": {
+                "const": "rule",
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "pattern",
+              "source",
+              "line"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "const": "git_metadata",
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "An active include list has no matching positive rule.",
+            "properties": {
+              "reason": {
+                "const": "not_included",
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "const": "link",
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "RelativePath": {
+        "description": "Canonical slash-separated wire path, always relative to a folder pair.\nThis lexical check cannot detect symlinks or replace filesystem revalidation.",
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "exclusion": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Exclusion"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "ignored": {
+        "type": "boolean"
+      },
+      "path": {
+        "$ref": "#/$defs/RelativePath"
+      },
+      "respect_gitignore": {
+        "type": "boolean"
+      },
+      "root": {
+        "type": "string"
+      },
+      "schema_version": {
+        "const": 1,
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "schema_version",
+      "root",
+      "path",
+      "respect_gitignore",
+      "ignored",
+      "exclusion"
+    ],
+    "type": "object"
+  },
+  "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true
+  }
+}

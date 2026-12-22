@@ -37,6 +37,15 @@
       ],
       "type": "object"
     },
+    "EntryKind": {
+      "enum": [
+        "file",
+        "directory",
+        "symlink",
+        "other"
+      ],
+      "type": "string"
+    },
     "ErrorCode": {
       "enum": [
         "unexpected",
@@ -86,6 +95,206 @@
       ],
       "type": "object"
     },
+    "Exclusion": {
+      "oneOf": [
+        {
+          "properties": {
+            "line": {
+              "format": "uint",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "pattern": {
+              "type": "string"
+            },
+            "reason": {
+              "const": "rule",
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason",
+            "pattern",
+            "source",
+            "line"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "reason": {
+              "const": "git_metadata",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An active include list has no matching positive rule.",
+          "properties": {
+            "reason": {
+              "const": "not_included",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "reason": {
+              "const": "link",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Explanation": {
+      "properties": {
+        "exclusion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Exclusion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ignored": {
+          "type": "boolean"
+        },
+        "path": {
+          "$ref": "#/$defs/RelativePath"
+        },
+        "respect_gitignore": {
+          "type": "boolean"
+        },
+        "root": {
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema_version",
+        "root",
+        "path",
+        "respect_gitignore",
+        "ignored",
+        "exclusion"
+      ],
+      "type": "object"
+    },
+    "Item": {
+      "properties": {
+        "left": {
+          "$ref": "#/$defs/Observation"
+        },
+        "pair_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PairId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "path": {
+          "$ref": "#/$defs/RelativePath"
+        },
+        "right": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Observation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "pair_id",
+        "path",
+        "left",
+        "right"
+      ],
+      "type": "object"
+    },
+    "Observation": {
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/EntryKind"
+            },
+            "size_bytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "status": {
+              "const": "present",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "kind",
+            "size_bytes"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "exclusion": {
+              "$ref": "#/$defs/Exclusion"
+            },
+            "status": {
+              "const": "excluded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "exclusion"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "status": {
+              "const": "missing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "PairId": {
       "description": "Generated once when a pair is added. Reordering or editing its roots keeps this ID.",
       "format": "uuid",
@@ -94,6 +303,118 @@
     "RelativePath": {
       "description": "Canonical slash-separated wire path, always relative to a folder pair.\nThis lexical check cannot detect symlinks or replace filesystem revalidation.",
       "type": "string"
+    },
+    "RootSummary": {
+      "properties": {
+        "destination_exists": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "pair_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PairId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "root_exclusion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Exclusion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rows": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pair_id",
+        "destination_exists",
+        "root_exclusion",
+        "rows"
+      ],
+      "type": "object"
+    },
+    "ScanResult": {
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/Item"
+          },
+          "type": "array"
+        },
+        "entries_seen": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ignored_files": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pruned_directories": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "respect_gitignore": {
+          "type": "boolean"
+        },
+        "roots": {
+          "items": {
+            "$ref": "#/$defs/RootSummary"
+          },
+          "type": "array"
+        },
+        "schema_version": {
+          "const": 1,
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skipped_links": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total_rows": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema_version",
+        "respect_gitignore",
+        "entries_seen",
+        "ignored_files",
+        "pruned_directories",
+        "skipped_links",
+        "roots",
+        "total_rows",
+        "entries",
+        "next_cursor"
+      ],
+      "type": "object"
     },
     "Side": {
       "enum": [
@@ -235,6 +556,38 @@
         "settings_schema_version",
         "check_for_updates_on_startup",
         "mcp"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "scan",
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/ScanResult"
+        }
+      },
+      "required": [
+        "kind",
+        "result"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "explain",
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/Explanation"
+        }
+      },
+      "required": [
+        "kind",
+        "result"
       ],
       "type": "object"
     },

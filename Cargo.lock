@@ -664,9 +664,11 @@ name = "cleansync-api"
 version = "0.1.0-dev"
 dependencies = [
  "cleansync-core",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
  "toml_edit",
 ]
 
@@ -682,6 +684,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
  "tracing",
  "tracing-subscriber",
  "windows-sys 0.61.2",
@@ -3297,6 +3300,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-link 0.101.0",

@@ -5,8 +5,8 @@ server share one executable.
 
 The desktop scans real folder pairs and explains ignored paths. **Compare**
 currently builds a read-only inventory. File comparison, synchronization and
-update checks are still in development. The CLI supports diagnostics and
-versioned JSON output. MCP currently supports read-only discovery.
+update checks are still in development. The CLI and MCP server support read-only
+scans, ignore explanations and versioned JSON results.
 
 ## Build and run
 
@@ -73,13 +73,53 @@ errors and separate diagnostics go to stderr.
 The schema includes this mapping in `x-cleansync-exit-codes`. Codes for
 comparison and transfer outcomes are reserved for later commands.
 
+## Scan and explain from the command line
+
+```sh
+cleansync scan ./source --json
+cleansync scan ./source --limit 50 --json
+cleansync scan ./source --no-gitignore --include "*.rs" --exclude "generated/" --json
+cleansync scan --profile ./projects.toml --exclude-pair 1276fb05-7834-45e6-bd5b-e628337ba801 --json
+cleansync explain ./source/node_modules/package.json
+cleansync explain --root ./source node_modules/package.json --json
+```
+
+- `scan` defaults to a summary. `--summary` makes this explicit.
+  `entries_seen` counts observations on each side. `total_rows` counts
+  relative paths per pair. A protected selection reports `root_exclusion`.
+  Ignored directories appear once, with their descendants pruned.
+- Use `--limit 1` through `--limit 200` for sorted rows. Pass the returned
+  `next_cursor` to `--cursor` with a limit and the same inputs to continue.
+  Each page rescans the folders. A change to the visible inventory invalidates
+  the cursor. Restart from the beginning in that case. The compact JSON
+  `result` has a 128 KiB budget before transport formatting. Pages can end
+  early and an oversized single result fails explicitly.
+- A single path uses the `left` field. The pair ID and `right` are null.
+  `--profile` reads a TOML file and resolves relative pairs beside that
+  file. Repeat `--exclude-pair` to skip pairs for one run. Profile results
+  retain the configured pair IDs, order and both sides.
+- `explain` checks a single path under a folder. Pass `--root` with the
+  same folder used for a single-folder scan to match its rule scope.
+  The default is the working directory for paths inside it and the parent
+  directory for other absolute paths. Missing final components count as files
+  unless you pass `--directory`. A matching exclusion reports its pattern,
+  source and line. An ignored parent can explain a missing child.
+- Use `--gitignore` or `--no-gitignore` to override the preference for
+  one request. Repeat `--include` and `--exclude` to append ordered patterns.
+  Quote globs to prevent shell expansion. These options leave settings and
+  profiles unchanged.
+- Use Ctrl+C or `--timeout SECONDS` for cooperative cancellation (exit 8).
+  Zero cancels immediately. An in-progress filesystem call can take time to
+  return. An incomplete listing fails with exit 6. Neither case returns
+  a successful inventory.
+
 ## Portable startup
 
 Launch the executable with no arguments to open the desktop window. The
 desktop uses egui with OpenGL and needs a graphical session. CLI commands
 and MCP run without a desktop window.
 
-By default, the desktop, doctor and MCP server use `.usrdata` beside the executable,
+By default, the desktop, doctor, scan, explain and MCP server use `.usrdata` beside the executable,
 regardless of the current directory. For read-only installations, supply
 `--data-dir` with an absolute path to a writable folder. CleanSync stops
 if it cannot initialize storage in the chosen location.
@@ -92,10 +132,21 @@ executable and supply these arguments, replacing the data path as needed.
 ```
 
 MCP reserves stdout for JSON-RPC and rejects `--json` and `--jsonl`.
-After initialization, use `tools/list` to discover available tools. The
-current server exposes only [`get_capabilities`](schemas/mcp-get-capabilities-v1.json).
-Call it with `{}` to read the application version, schema version, effective
-`read_only` access and available tool names from `structuredContent`.
+After initialization, use `tools/list` to discover the read-only tools.
+
+| Tool | Example arguments |
+|---|---|
+| [`get_capabilities`](schemas/mcp-get-capabilities-v1.json) | `{}` |
+| [`scan_folder`](schemas/mcp-scan-folder-v1.json) | `{"path":"./source","limit":50,"respect_gitignore":true}` |
+| [`explain_ignore`](schemas/mcp-explain-ignore-v1.json) | `{"root":"./source","path":"cache/item","exclude":["*.tmp"]}` |
+
+Scan and explain return the same data in MCP `structuredContent` as in
+the CLI's `result`. Use absolute paths when the server's working directory
+is unknown. Pass `profile` instead of `path` for a TOML scan. The optional
+`exclude_pairs`, `include` and `exclude` fields are arrays.
+Each server runs one scan at a time. A second concurrent scan reports
+`conflict`. Use `notifications/cancelled` with the request ID to stop work,
+or pass a `timeout` in seconds for a structured `cancelled` error.
 Unexpected arguments return `isError` with an `invalid_arguments` code.
 Unknown tool names and invalid list cursors return JSON-RPC error `-32602`.
 Close stdin to stop the server.

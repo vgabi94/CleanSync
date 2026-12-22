@@ -1,13 +1,9 @@
 mod support;
 
-use std::{
-    fs,
-    io::{self, BufRead, BufReader, Write},
-    process::{Command, Stdio},
-    sync::mpsc,
-    thread,
-    time::{Duration, Instant},
-};
+#[path = "support/mcp.rs"]
+mod mcp;
+use mcp::mcp_session;
+use std::{fs, io};
 
 use serde_json::{Value, json};
 use support::Sandbox;
@@ -196,7 +192,14 @@ fn mcp_discovers_only_callable_tools_and_rejects_invalid_requests() -> io::Resul
     let expected: Value = serde_json::from_str(include_str!(
         "../../../schemas/mcp-get-capabilities-v1.json"
     ))?;
-    assert_eq!(replies[0]["result"], json!({"tools": [expected]}));
+    let scan: Value =
+        serde_json::from_str(include_str!("../../../schemas/mcp-scan-folder-v1.json"))?;
+    let explain: Value =
+        serde_json::from_str(include_str!("../../../schemas/mcp-explain-ignore-v1.json"))?;
+    assert_eq!(
+        replies[0]["result"],
+        json!({"tools": [expected, scan, explain]})
+    );
     let result = &replies[1]["result"];
     let capabilities = &result["structuredContent"];
     assert_eq!(result["isError"], false);
@@ -204,7 +207,7 @@ fn mcp_discovers_only_callable_tools_and_rejects_invalid_requests() -> io::Resul
         *capabilities,
         json!({
             "schema_version":1, "version":env!("CARGO_PKG_VERSION"),
-            "access":"read_only", "tools":["get_capabilities"]
+            "access":"read_only", "tools":["get_capabilities", "scan_folder", "explain_ignore"]
         })
     );
     let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap())?;
@@ -228,94 +231,4 @@ fn mcp_discovers_only_callable_tools_and_rejects_invalid_requests() -> io::Resul
     );
     sandbox.assert_sentinel_intact();
     Ok(())
-}
-
-// Keep stdin open until each response arrives, so buffering until EOF fails this test.
-fn mcp_session(command: &mut Command, requests: &[(&str, Value)]) -> io::Result<Vec<Value>> {
-    let mut child = command
-        .args(["mcp", "serve"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut input = child.stdin.take().unwrap();
-    let stdout = child.stdout.take().unwrap();
-    let (send, receive) = mpsc::channel();
-    let reader = thread::spawn(move || {
-        for line in BufReader::new(stdout).lines() {
-            if send.send(line).is_err() {
-                break;
-            }
-        }
-    });
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let response = || -> io::Result<Value> {
-        let line = receive
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(io::Error::other)??;
-        Ok(serde_json::from_str(&line)?)
-    };
-    let exchange = (|| -> io::Result<_> {
-        writeln!(
-            input,
-            "{}",
-            json!({
-                "jsonrpc":"2.0", "id":1, "method":"initialize",
-                "params":{"protocolVersion":"2025-11-25","capabilities":{},
-                          "clientInfo":{"name":"startup-test","version":"1"}}
-            })
-        )?;
-        let init = response()?;
-        writeln!(
-            input,
-            "{}",
-            json!({"jsonrpc":"2.0","method":"notifications/initialized"})
-        )?;
-        writeln!(input, "{}", json!({"jsonrpc":"2.0","id":2,"method":"ping"}))?;
-        let ping = response()?;
-        let mut replies = Vec::new();
-        for (index, (method, params)) in requests.iter().enumerate() {
-            writeln!(
-                input,
-                "{}",
-                json!({
-                    "jsonrpc":"2.0", "id":index + 3, "method":method, "params":params
-                })
-            )?;
-            replies.push(response()?);
-        }
-        Ok((init, ping, replies))
-    })();
-    drop(input);
-    while child.try_wait()?.is_none() {
-        if Instant::now() >= deadline {
-            child.kill()?;
-            child.wait()?;
-            panic!("MCP process failed to exit on EOF");
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    let output = child.wait_with_output()?;
-    reader.join().unwrap();
-    assert!(
-        output.status.success() && output.stderr.is_empty(),
-        "{output:?}"
-    );
-    let (init, ping, replies) = exchange?;
-    assert_eq!(init["id"], 1);
-    assert_eq!(init["jsonrpc"], "2.0");
-    assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
-    assert_eq!(init["result"]["serverInfo"]["name"], "cleansync");
-    assert_eq!(
-        init["result"]["serverInfo"]["version"],
-        env!("CARGO_PKG_VERSION")
-    );
-    assert_eq!(init["result"]["capabilities"], json!({"tools":{}}));
-    assert_eq!(ping, json!({"jsonrpc":"2.0","id":2,"result":{}}));
-    for (index, reply) in replies.iter().enumerate() {
-        assert_eq!(reply["jsonrpc"], "2.0");
-        assert_eq!(reply["id"], index + 3);
-    }
-    assert!(receive.try_recv().is_err(), "unexpected MCP stdout");
-    Ok(replies)
 }

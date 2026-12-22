@@ -4,6 +4,7 @@ use std::{collections::BTreeSet, path::Path};
 
 use serde::{Deserialize, Serialize};
 
+pub mod inspection;
 mod portable;
 pub use portable::{DesktopLayout, PortableState, SETTINGS_VERSION, Settings};
 

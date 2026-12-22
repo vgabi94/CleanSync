@@ -1,6 +1,9 @@
 //! Model Context Protocol adapter for the CleanSync application API.
 
-use cleansync_api::{ErrorCode, SCHEMA_VERSION, SyncError, VERSION};
+use cleansync_api::{
+    ErrorCode, FilterOptions, SCHEMA_VERSION, SyncError, VERSION,
+    inspection::{self, ExplainInput, Explanation, ScanInput, ScanResult},
+};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     model::{
@@ -14,6 +17,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+const SCAN: &str = "scan_folder";
+const EXPLAIN: &str = "explain_ignore";
 const GET_CAPABILITIES: &str = "get_capabilities";
 
 #[derive(Deserialize, JsonSchema)]
@@ -41,7 +46,7 @@ pub fn capabilities() -> Capabilities {
         schema_version: SCHEMA_VERSION,
         version: VERSION,
         access: Access::ReadOnly,
-        tools: &[GET_CAPABILITIES],
+        tools: &[GET_CAPABILITIES, SCAN, EXPLAIN],
     }
 }
 
@@ -61,7 +66,56 @@ fn invalid_params(message: &'static str) -> ErrorData {
     ErrorData::invalid_params(message, Some(json!(error)))
 }
 
-struct CleanSync;
+struct CleanSync {
+    options: FilterOptions,
+    scans: tokio::sync::Semaphore,
+}
+
+fn parse<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, SyncError> {
+    serde_json::from_value(args)
+        .map_err(|e| SyncError::new(ErrorCode::InvalidArguments, e.to_string()))
+}
+
+impl CleanSync {
+    async fn inspect(
+        &self,
+        name: &str,
+        args: Value,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Value, SyncError> {
+        let options = self.options.clone();
+        let stop = context.ct.cancelled();
+        match name {
+            GET_CAPABILITIES => {
+                parse::<CapabilitiesInput>(args)?;
+                Ok(json!(capabilities()))
+            }
+            SCAN => {
+                let input: ScanInput = parse(args)?;
+                // One bounded worker pool per server. Discovery and point
+                // explanations remain responsive while a scan runs.
+                let _permit = self.scans.try_acquire().map_err(|_| {
+                    SyncError::new(
+                        ErrorCode::Conflict,
+                        "A folder scan is already running. Retry after it completes.",
+                    )
+                })?;
+                inspection::run(input.overrides.timeout, stop, move |cancel| {
+                    input.execute(options, cancel).map(|result| json!(result))
+                })
+                .await
+            }
+            EXPLAIN => {
+                let input: ExplainInput = parse(args)?;
+                inspection::run(input.overrides.timeout, stop, move |cancel| {
+                    input.execute(options, cancel).map(|result| json!(result))
+                })
+                .await
+            }
+            _ => unreachable!("checked against registered tools"),
+        }
+    }
+}
 
 impl ServerHandler for CleanSync {
     fn get_info(&self) -> ServerConfig {
@@ -77,38 +131,58 @@ impl ServerHandler for CleanSync {
         if request.is_some_and(|p| p.cursor.is_some()) {
             return Err(invalid_params("Unknown tool list cursor"));
         }
-        Ok(ListToolsResult::with_all_items(vec![capabilities_tool()]))
+        let read_only = ToolAnnotations::new()
+            .read_only(true)
+            .destructive(false)
+            .idempotent(true);
+        Ok(ListToolsResult::with_all_items(vec![
+            capabilities_tool(),
+            Tool::new(SCAN,
+                "Read a folder or TOML profile without changing it. Returns counts by default. Set limit for sorted entries including ignored paths. Continue with next_cursor and limit. Each page rescans.",
+                serde_json::Map::new())
+                .with_input_schema::<ScanInput>()
+                .with_output_schema::<ScanResult>()
+                .with_annotations(read_only.clone()),
+            Tool::new(EXPLAIN,
+                "Explain an included or ignored path without scanning siblings. Pass the original scan folder as root for the same filter scope. Returns the winning exclusion and rule location when available.",
+                serde_json::Map::new())
+                .with_input_schema::<ExplainInput>()
+                .with_output_schema::<Explanation>()
+                .with_annotations(read_only),
+        ]))
     }
 
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        if request.name != GET_CAPABILITIES {
+        if !capabilities().tools.contains(&request.name.as_ref()) {
             return Err(invalid_params(
                 "Unknown tool. Use tools/list for available tools.",
             ));
         }
         let args = Value::Object(request.arguments.unwrap_or_default());
-        if serde_json::from_value::<CapabilitiesInput>(args).is_err() {
-            let error = SyncError::new(
-                ErrorCode::InvalidArguments,
-                "get_capabilities takes no arguments",
-            );
-            return Ok(CallToolResult::structured_error(json!(error)).into());
+        Ok(match self.inspect(&request.name, args, context).await {
+            Ok(value) => CallToolResult::structured(value),
+            Err(error) => CallToolResult::structured_error(json!(error)),
         }
-        Ok(CallToolResult::structured(json!(capabilities())).into())
+        .into())
     }
 }
 
 /// Keep the async runtime local to MCP. Only rmcp may write to stdout.
-pub fn serve() -> Result<(), Box<dyn std::error::Error>> {
+pub fn serve(options: FilterOptions) -> Result<(), Box<dyn std::error::Error>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        let service = CleanSync.serve(stdio_pipes()).await?;
+        let service = CleanSync {
+            options,
+            scans: tokio::sync::Semaphore::new(1),
+        }
+        .serve(stdio_pipes())
+        .await?;
         if let QuitReason::JoinError(error) = service.waiting().await? {
             return Err(error.into());
         }

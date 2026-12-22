@@ -1,5 +1,5 @@
 mod scanner;
-pub use scanner::{CompleteScan, PairScan, ScanProgress, ScanReport};
+pub use scanner::{CompleteScan, PairScan, ScanProgress, ScanReport, explain_path, scan_folder};
 
 use std::{
     num::NonZeroUsize,
@@ -68,7 +68,7 @@ pub enum Side {
     Right,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum EntryKind {
     File,
@@ -85,7 +85,7 @@ pub struct FileState {
     pub blake3: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema, Hash)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum Exclusion {
     Rule {

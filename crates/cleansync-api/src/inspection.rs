@@ -1,0 +1,293 @@
+//! Shared read-only requests for the CLI and the stdio server.
+mod page;
+pub use page::{Item, Observation, ScanResult};
+
+use std::{
+    collections::BTreeSet,
+    fs, io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    CancellationToken, ErrorCode, Exclusion, FilterOptions, Filters, PairId, Profile, RelativePath,
+    RunRequest, SCHEMA_VERSION, SyncError,
+};
+
+#[derive(Default, Deserialize, JsonSchema)]
+pub struct Overrides {
+    /// Override the portable or profile setting for this request only.
+    pub respect_gitignore: Option<bool>,
+    /// Additional ordered include patterns, one per element.
+    #[serde(default)]
+    pub include: Vec<String>,
+    /// Additional ordered exclude patterns, one per element.
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    /// Cooperative timeout in seconds. Zero cancels immediately.
+    pub timeout: Option<u32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScanInput {
+    /// Inspect a single folder. Supply exactly one of path or profile.
+    pub path: Option<PathBuf>,
+    /// TOML profile file. Relative pairs resolve beside the file.
+    pub profile: Option<PathBuf>,
+    /// Skip these profile pair IDs before accessing their folders.
+    #[serde(default)]
+    pub exclude_pairs: BTreeSet<PairId>,
+    /// Omit for totals only. Supply 1 to 200 for a page of entries.
+    #[schemars(range(min = 1, max = 200))]
+    pub limit: Option<u16>,
+    /// Resume with next_cursor and the same inputs, including a limit.
+    pub cursor: Option<String>,
+    #[serde(flatten)]
+    pub overrides: Overrides,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExplainInput {
+    /// File or directory to explain. Relative paths start at root.
+    pub path: PathBuf,
+    /// Selection root. Defaults to the working directory for relative paths.
+    pub root: Option<PathBuf>,
+    /// Treat a missing final component as a directory.
+    #[serde(default)]
+    pub directory: bool,
+    #[serde(flatten)]
+    pub overrides: Overrides,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Explanation {
+    #[schemars(extend("const" = SCHEMA_VERSION))]
+    pub schema_version: u8,
+    pub root: PathBuf,
+    pub path: RelativePath,
+    pub respect_gitignore: bool,
+    pub ignored: bool,
+    pub exclusion: Option<Exclusion>,
+}
+
+fn invalid(message: impl Into<String>) -> SyncError {
+    SyncError::new(ErrorCode::InvalidArguments, message)
+}
+
+fn unavailable(e: io::Error) -> SyncError {
+    let code = if e.kind() == io::ErrorKind::PermissionDenied {
+        ErrorCode::PermissionDenied
+    } else {
+        ErrorCode::PathUnavailable
+    };
+    SyncError::new(code, e.to_string())
+}
+
+fn absolute(path: &Path) -> Result<PathBuf, SyncError> {
+    if path
+        .to_str()
+        .is_none_or(|s| s.trim().is_empty() || s.contains('\0'))
+    {
+        return Err(invalid("Expected a nonblank UTF-8 path without NUL"));
+    }
+    // A trailing separator can make symlink_metadata follow a link on Unix.
+    std::path::absolute(path)
+        .map(|p| p.components().collect())
+        .map_err(unavailable)
+}
+
+impl Overrides {
+    fn apply(self, options: &mut FilterOptions, filters: &mut Filters) {
+        options.respect_gitignore = self.respect_gitignore.or(options.respect_gitignore);
+        filters.include.extend(self.include);
+        filters.exclude.extend(self.exclude);
+    }
+}
+
+impl ScanInput {
+    pub fn execute(
+        self,
+        mut options: FilterOptions,
+        cancel: &CancellationToken,
+    ) -> Result<ScanResult, SyncError> {
+        cancel.check()?;
+        let page = page::Page::new(self.limit, self.cursor)?;
+        match (self.path, self.profile) {
+            (Some(path), None) if self.exclude_pairs.is_empty() => {
+                let root = absolute(&path)?;
+                let mut filters = Filters::default();
+                self.overrides.apply(&mut options, &mut filters);
+                let (pair, progress) =
+                    cleansync_core::scan_folder(&root, &filters, &options, cancel)
+                        .map_err(single_error)?;
+                if let Some(first) = pair.errors.first() {
+                    return Err(SyncError::new(
+                        ErrorCode::PartialCompletion,
+                        format!("Incomplete scan: {first}"),
+                    ));
+                }
+                page.render(
+                    &root,
+                    None,
+                    &[pair],
+                    filters.respects_gitignore(&options),
+                    progress,
+                    cancel,
+                )
+            }
+            (None, Some(file)) => {
+                let file = absolute(&file)?;
+                let base = file
+                    .parent()
+                    .ok_or_else(|| invalid("Expected a profile file"))?;
+                if !fs::metadata(&file).map_err(unavailable)?.is_file() {
+                    return Err(invalid("Expected a regular TOML profile file"));
+                }
+                let mut profile =
+                    Profile::from_toml(&fs::read_to_string(&file).map_err(unavailable)?)?;
+                self.overrides.apply(&mut options, &mut profile.filters);
+                let request = RunRequest {
+                    profile,
+                    excluded_pairs: self.exclude_pairs,
+                };
+                let report = request.scan(base, &options, cancel, |_| {})?;
+                report.require_complete()?;
+                page.render(
+                    &file,
+                    Some(report.profile()),
+                    report.pairs(),
+                    report.profile().filters.respects_gitignore(&options),
+                    report.progress(),
+                    cancel,
+                )
+            }
+            (Some(_), None) => Err(invalid("Pair exclusions require a profile")),
+            _ => Err(invalid("Supply exactly one folder path or TOML profile")),
+        }
+    }
+}
+
+// Single-root requests have no persistent pair ID.
+fn single_error(mut error: SyncError) -> SyncError {
+    error.location = None;
+    error
+}
+
+impl ExplainInput {
+    pub fn execute(
+        self,
+        mut options: FilterOptions,
+        cancel: &CancellationToken,
+    ) -> Result<Explanation, SyncError> {
+        cancel.check()?;
+        let root = match self.root {
+            Some(root) => absolute(&root)?,
+            None => {
+                let cwd = std::env::current_dir().map_err(unavailable)?;
+                if self.path.is_relative() || self.path.starts_with(&cwd) {
+                    cwd
+                } else {
+                    let parent = self
+                        .path
+                        .parent()
+                        .ok_or_else(|| invalid("Expected a path below a folder"))?;
+                    absolute(parent)?
+                }
+            }
+        };
+        let relative = if self.path.is_absolute() {
+            self.path
+                .strip_prefix(&root)
+                .map_err(|_| invalid("Path must be inside root"))?
+        } else {
+            &self.path
+        };
+        let normalized: PathBuf = relative.iter().filter(|part| *part != ".").collect();
+        let path = RelativePath::from_native(&normalized).map_err(invalid)?;
+        let mut filters = Filters::default();
+        self.overrides.apply(&mut options, &mut filters);
+        let exclusion =
+            cleansync_core::explain_path(&root, &path, self.directory, &filters, &options, cancel)
+                .map_err(single_error)?;
+        cancel.check()?;
+        bounded(Explanation {
+            schema_version: SCHEMA_VERSION,
+            root,
+            path,
+            respect_gitignore: filters.respects_gitignore(&options),
+            ignored: exclusion.is_some(),
+            exclusion,
+        })
+    }
+}
+
+const MAX_BYTES: usize = 128 * 1024;
+
+fn bounded<T: Serialize>(value: T) -> Result<T, SyncError> {
+    let bytes = serde_json::to_vec(&value).map_err(|e| invalid(e.to_string()))?;
+    if bytes.len() > MAX_BYTES {
+        return Err(invalid(
+            "Result exceeds 128 KiB. Request a smaller page or shorter rules.",
+        ));
+    }
+    Ok(value)
+}
+
+/// Wait for workers on cancellation. Dropping the request also signals them.
+/// An individual filesystem call may still take time to return.
+pub async fn run<T: Send + 'static>(
+    timeout: Option<u32>,
+    stop: impl Future<Output = ()>,
+    work: impl FnOnce(&CancellationToken) -> Result<T, SyncError> + Send + 'static,
+) -> Result<T, SyncError> {
+    struct Guard(CancellationToken);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.cancel();
+        }
+    }
+    let guard = Guard(CancellationToken::default());
+    let token = guard.0.clone();
+    if timeout == Some(0) {
+        return Err(SyncError::new(ErrorCode::Cancelled, "Job cancelled"));
+    }
+    let mut task = tokio::task::spawn_blocking(move || work(&token));
+    let deadline = async {
+        match timeout {
+            Some(secs) => tokio::time::sleep(Duration::from_secs(secs.into())).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = stop => {},
+        _ = deadline => {},
+        result = &mut task => return result.map_err(|e| SyncError::new(ErrorCode::Unexpected, e.to_string()))?,
+    }
+    guard.0.cancel();
+    let _ = task.await;
+    Err(SyncError::new(ErrorCode::Cancelled, "Job cancelled"))
+}
+
+#[tokio::test]
+async fn cancellation_joins_an_active_worker() {
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (finished, mut done) = tokio::sync::oneshot::channel();
+    let result = run(None, async { ready.await.unwrap() }, move |cancel| {
+        started.send(()).unwrap();
+        let start = std::time::Instant::now();
+        while !cancel.is_cancelled() && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        finished.send(cancel.is_cancelled()).unwrap();
+        Ok(())
+    })
+    .await;
+    assert_eq!(result.unwrap_err().code, ErrorCode::Cancelled);
+    assert!(done.try_recv().unwrap());
+}

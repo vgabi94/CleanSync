@@ -16,5 +16,5 @@ pub use profile::{
 };
 pub use scan::{
     CompleteScan, EntryKey, EntryKind, Exclusion, FileState, PairScan, RelativePath, ScanEntry,
-    ScanOutcome, ScanProgress, ScanReport, Side,
+    ScanOutcome, ScanProgress, ScanReport, Side, explain_path, scan_folder,
 };

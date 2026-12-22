@@ -92,6 +92,13 @@ the paths it describes.
 | N10 | `scan_errors_and_pair_counts_survive_resizing_and_invalidate_on_edit` | A partial scan preserves pair counts and error details through resize. Editing a path clears the result. | Windows, Linux, macOS |
 | N10 | `filter_actions_remain_visible_after_resizing_at_each_scale` | Resizing a live modal between wide, minimum and compact windows keeps controls reachable at three scales. | Windows, Linux, macOS |
 | N10 | `paused_scan_can_resume_or_cancel_without_stale_results` | Resuming finishes a paused scan. Cancelling wakes the worker, resets exclusions and discards results. | Windows, Linux, macOS |
+| N11 | `cli_and_mcp_share_scan_and_explanation_rules` | Compare CLI and MCP summaries, pages and explanations with Unicode, ignored parents, nested negation, filter overrides and exact rule lines. | Windows, Linux, macOS |
+| N11 | `profile_scan_keeps_ids_skips_offline_pairs_and_preserves_settings` | Resolve a TOML file from another directory, retain IDs for repeated paths, skip an offline pair, preserve missing targets and check setting precedence. | Windows, Linux, macOS |
+| N11 | `scan_pages_are_bounded_and_can_resume_across_interfaces` | Continue a 205-row CLI scan in MCP. Reject out-of-range limits and invalid or stale cursors. | Windows, Linux, macOS |
+| N11 | `byte_budget_splits_pages_without_dropping_long_paths` | Long names force a page break below the row cap with no gaps or path truncation. | Windows, Linux, macOS |
+| N11 | `protected_roots_and_partial_scans_are_distinct` | Preserve root exclusions, explain hypothetical directories and report invalid nested rule data as incomplete coverage. | Windows, Linux, macOS |
+| N11 | `cancellation_and_invalid_requests_leave_mcp_usable` | Check cancellation on the stdio connection, immediate timeouts, path errors, bad inputs and follow-up requests. | Windows, Linux, macOS |
+| N11 | `cancellation_joins_an_active_worker` | Signal cancellation after a blocking worker starts and verify it observes the token before the request returns. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 
@@ -131,10 +138,12 @@ throughput. No real scan, log lookup or synchronization is exercised.
 Run `cargo test --locked -p cleansync-cli --tests`. The tests use the compiled
 executable and isolate its data directory. They compare parsed JSON against
 [the CLI schema](../schemas/cli-v1.json) and
-[the MCP tool definition](../schemas/mcp-get-capabilities-v1.json).
+the MCP definitions for [discovery](../schemas/mcp-get-capabilities-v1.json),
+[scan](../schemas/mcp-scan-folder-v1.json) and
+[explain](../schemas/mcp-explain-ignore-v1.json).
 When the wire format changes, review the schema diff and compatibility before
 updating the snapshots. Generate CLI schema data with `cleansync schema`.
-The MCP snapshot is the tool object returned in `tools/list`.
+Each MCP snapshot is the corresponding tool object returned in `tools/list`.
 
 For independent validation, use a JSON Schema Draft 2020-12 validator on
 the results of `version`, `schema`, `doctor`, help and an invalid command in
@@ -187,6 +196,21 @@ pattern, file and line. Try pausing and cancelling a larger scan. Check
 that a new scan cannot reuse cancelled results. Inspect frames 02, 05, 06
 and 07 and resize a dialog with a long list. Check the footer and scrolling
 at 100%, 150% and 200% scale.
+
+## N11 CLI and MCP inspection
+
+Run `cargo test --locked -p cleansync-cli --test inspection` and
+`cargo test --locked -p cleansync-api --lib inspection`. The real executable
+runs with a private portable directory. The client compares CLI `result`
+with both the MCP structured response and its text fallback, including rule
+sources, line numbers and pair identities. Keep the N06 snapshots current.
+
+A client cancellation suppresses the response for that request. The test
+sends a ping on the same connection and checks that no extra record leaks
+onto stdout. A separate worker test waits for a start signal before cancelling.
+For manual checks, run `cleansync scan PATH --json` on a large disposable
+fixture and interrupt it with Ctrl+C. Expect exit 8 and no inventory.
+Use `--timeout 0` for a deterministic check without a console.
 
 ## Isolated fixtures
 

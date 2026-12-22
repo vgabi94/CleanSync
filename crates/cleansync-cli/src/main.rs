@@ -1,6 +1,7 @@
 //! Single entry point for the desktop, command-line and MCP interfaces.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod inspection;
 mod output;
 
 use std::{fs::File, io, path::PathBuf, process::ExitCode};
@@ -48,6 +49,10 @@ enum Command {
     Schema,
     /// Check portable startup, creating or migrating settings and opening the log.
     Doctor,
+    /// Inspect a folder or TOML profile without modifying its contents.
+    Scan(inspection::Scan),
+    /// Explain why a path is included or ignored.
+    Explain(inspection::Explain),
     /// Connect an AI client using the Model Context Protocol.
     #[command(subcommand)]
     Mcp(Mcp),
@@ -117,7 +122,13 @@ fn main() -> ExitCode {
         }
         Some(Command::Mcp(Mcp::Serve)) => {
             tracing::info!("Starting MCP stdio");
-            cleansync_mcp::serve()
+            cleansync_mcp::serve(state.settings.filter_options(None))
+        }
+        Some(command @ (Command::Scan(_) | Command::Explain(_))) => {
+            return format.finish(inspection::run(
+                command,
+                state.settings.filter_options(None),
+            ));
         }
         Some(Command::Doctor) => {
             tracing::info!("Checked portable startup");

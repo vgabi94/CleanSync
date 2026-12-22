@@ -58,6 +58,12 @@ pub enum Body {
         check_for_updates_on_startup: bool,
         mcp: cleansync_mcp::Capabilities,
     },
+    Scan {
+        result: cleansync_api::inspection::ScanResult,
+    },
+    Explain {
+        result: cleansync_api::inspection::Explanation,
+    },
     Error,
 }
 
@@ -137,6 +143,18 @@ impl Body {
                     out,
                     "Settings schema {settings_schema_version} loaded. Startup log opened for writing."
                 )
+            }
+            Self::Scan { result } => crate::inspection::print_scan(out, result),
+            Self::Explain { result } => {
+                let path = result.path.as_path().display();
+                match &result.exclusion {
+                    Some(reason) => writeln!(
+                        out,
+                        "{path} ignored ({})",
+                        crate::inspection::reason(reason)
+                    ),
+                    None => writeln!(out, "{path} included"),
+                }
             }
             Self::Error => Ok(()),
         }
