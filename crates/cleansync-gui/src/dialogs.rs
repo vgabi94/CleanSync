@@ -1,6 +1,6 @@
 use super::*;
+use cleansync_api::Comparison;
 use egui::{Align, Button, Layout, ScrollArea};
-use sample::Tab;
 
 impl Desktop {
     pub(super) fn dialog(&mut self, ctx: &egui::Context) {
@@ -9,6 +9,7 @@ impl Desktop {
         };
         let title = match &view {
             Dialog::Settings => "Settings",
+            Dialog::Comparison(_) => "Compare files",
             Dialog::About => "About CleanSync",
             Dialog::License(index) => theme::LICENSES[*index].0,
             Dialog::EditPairs(_) => "Edit profile",
@@ -59,7 +60,17 @@ impl Desktop {
                     vec2(ui.available_width(), 32.),
                     Layout::right_to_left(Align::Center),
                     |ui| {
-                        if let Dialog::EditPairs(draft) = &mut view {
+                        if let Dialog::Comparison(method) = &view {
+                            if ui.button("Apply").clicked() {
+                                if *method != self.preview.comparison {
+                                    self.preview.comparison = *method;
+                                    self.preview.invalidate();
+                                    self.table.reset_scroll();
+                                }
+                                close = true;
+                            }
+                            close |= ui.button("Cancel").clicked();
+                        } else if let Dialog::EditPairs(draft) = &mut view {
                             close |= draft.save(ui, self);
                         } else if let Dialog::Filters(draft) = &mut view {
                             close |= draft.save(ui, self);
@@ -101,22 +112,48 @@ impl Desktop {
 
     fn dialog_body(&mut self, ui: &mut Ui, view: &mut Dialog) {
         match view {
+            Dialog::Comparison(method) => {
+                ui.label("Choose how differences are detected.");
+                ui.add_space(6.);
+                for (choice, label, description) in [
+                    (
+                        Comparison::TimeAndSize,
+                        "Size and modification time",
+                        "Compare file sizes and recorded modification times.",
+                    ),
+                    (
+                        Comparison::SizeOnly,
+                        "File size only",
+                        "Treat files of the same size as identical.",
+                    ),
+                    (
+                        Comparison::Blake3,
+                        "Content hash",
+                        "Compare BLAKE3 hashes for files of the same size.",
+                    ),
+                    (
+                        Comparison::ByteByByte,
+                        "Byte by byte",
+                        "Read both files until the first difference.",
+                    ),
+                ] {
+                    let response = ui.radio_value(method, choice, label);
+                    tip(&response, description);
+                }
+                ui.separator();
+                ui.add_enabled(
+                    false,
+                    egui::Checkbox::new(&mut false, "Follow symbolic links"),
+                );
+                ui.weak("Symbolic links and junctions are always skipped.");
+            }
             Dialog::Settings => {
                 ui.horizontal(|ui| {
                     ui.label("Appearance");
                     controls::appearance(ui);
                 });
                 ui.separator();
-                if ui
-                    .checkbox(&mut self.preview.large, "Preview 1,000,000 sample files")
-                    .changed()
-                {
-                    self.preview.scan = None;
-                    self.preview.ready = self.preview.large && self.preview.included() > 0;
-                    self.preview.tab = Tab::Changes;
-                    self.table.reset_scroll();
-                }
-                ui.weak("Use Home and End to jump through the sample. No filesystem operations are performed.");
+
                 if let Ok(state) = &self.state {
                     ui.label("Portable data");
                     ui.label(state.root.display().to_string());
@@ -129,7 +166,7 @@ impl Desktop {
                     std::env::consts::OS,
                     std::env::consts::ARCH
                 ));
-                ui.weak("Read-only folder scanning. Synchronization is in development.");
+                ui.weak("Read-only folder comparison. Synchronization is in development.");
                 ui.separator();
                 for (i, (name, _)) in theme::LICENSES.iter().enumerate() {
                     if ui

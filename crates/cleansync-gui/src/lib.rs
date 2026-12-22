@@ -3,6 +3,7 @@ mod controls;
 mod dialogs;
 mod editors;
 mod layout;
+mod review;
 mod sample;
 mod scan;
 mod sidebar;
@@ -50,6 +51,7 @@ pub fn run(state: Result<PortableState, String>) -> eframe::Result {
 
 enum Dialog {
     Settings,
+    Comparison(cleansync_api::Comparison),
     About,
     License(usize),
     EditPairs(editors::Pairs),
@@ -130,6 +132,11 @@ impl Desktop {
             return;
         }
         self.poll_scan(ui.ctx());
+        if let Some(view) = &mut self.preview.scan
+            && let Err(message) = view.poll(ui.ctx())
+        {
+            self.dialog = Some(Dialog::Message("Cannot update results".into(), message));
+        }
         let bounds = ui.max_rect();
         let wide = self.sidebar_visible(bounds.width());
         let mut work = bounds;

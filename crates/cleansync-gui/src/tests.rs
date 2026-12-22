@@ -1,6 +1,8 @@
 use super::*;
 use egui::{Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Role, Theme};
 use sample::PROFILES;
+#[path = "tests/review.rs"]
+mod reviewing;
 mod scanning;
 
 fn render_ui(ctx: &Context, input: RawInput, draw: impl FnMut(&mut Ui)) -> egui::FullOutput {
@@ -140,18 +142,66 @@ fn icon_has_transparent_edges_and_all_windows_sizes() {
     }
 }
 
+fn review_fixture(base: &std::path::Path) {
+    use std::fs;
+    for (name, left, right) in [
+        ("src/main.rs", 12, 10),
+        ("src/config.rs", 4, 0),
+        ("src/scan.rs", 11, 9),
+        ("src/ui/components/table.rs", 8, 0),
+        ("tests/ignore.rs", 7, 0),
+        ("Cargo.toml", 3, 1),
+        ("legacy/cache.db", 0, 66),
+        ("old-notes.txt", 0, 7),
+        ("src/lib.rs", 6, 6),
+        ("src/types.rs", 3, 3),
+        ("src/api.rs", 17, 17),
+        ("README.md", 2, 2),
+        ("assets", -1, 6),
+        ("docs", 9, -1),
+        ("target.tmp", 1, 0),
+        ("build.tmp", 1, 0),
+        ("cache.tmp", 1, 0),
+        ("log.tmp", 1, 0),
+        ("Thumbs.db", 1, 0),
+        ("desktop.ini", 1, 0),
+    ] {
+        for (root, kb) in [("Projects", left), ("Backup/Projects", right)] {
+            if kb == 0 {
+                continue;
+            }
+            let path = base.join(root).join(name);
+            if kb < 0 {
+                fs::create_dir_all(path).unwrap();
+                continue;
+            }
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let f = fs::File::create(path).unwrap();
+            f.set_len(kb as u64 * 1024).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1700000000))
+                .unwrap();
+        }
+    }
+}
+
+fn indexed(ctx: &Context, app: &mut Desktop) {
+    let view = app.preview.scan.as_mut().unwrap();
+    let start = std::time::Instant::now();
+    while view.busy() {
+        view.poll(ctx).unwrap();
+        assert!(start.elapsed().as_secs() < 10);
+        std::thread::yield_now();
+    }
+}
+
 fn desktop() -> (Context, Desktop) {
     let ctx = Context::default();
     theme::install(&ctx);
     ctx.enable_accesskit();
-    let mut app = Desktop::new(Ok(PortableState {
-        root: "sandbox".into(),
-        settings: cleansync_api::Settings {
-            respect_gitignore: true,
-            check_for_updates_on_startup: true,
-            desktop: DesktopLayout::default(),
-        },
-    }));
+    let tree = tempfile::tempdir().unwrap();
+    let (state, _) = PortableState::open(tree.path().into()).unwrap();
+    let mut app = Desktop::new(Ok(state));
+    review_fixture(tree.path());
     app.profiles = PROFILES
         .iter()
         .map(|p| Session {
@@ -161,6 +211,9 @@ fn desktop() -> (Context, Desktop) {
         })
         .collect();
     app.preview = Preview::fixture();
+    app.start_scan(&ctx, Default::default());
+    scanning::finish(&ctx, &mut app);
+    assert!(app.dialog.is_none());
     (ctx, app)
 }
 
@@ -183,7 +236,7 @@ fn desktop_reflows_without_changing_the_comparison() {
     let (ctx, mut app) = desktop();
     app.profiles[0].name = "A very long project name ".repeat(5);
     app.preview.pairs[0].source = "D:/東京/文書/".repeat(12);
-    let initial = app.preview.rows().totals;
+    let initial = app.preview.totals();
     for scale in [1., 1.5, 2.] {
         for (w, h) in [
             (760., 560.),
@@ -215,7 +268,7 @@ fn desktop_reflows_without_changing_the_comparison() {
             assert!((left.width() - right.width()).abs() < 1.);
             assert!(left.x1 < right.x0 && right.x1 < w as f64);
             assert!(!app.table.visible.is_empty());
-            assert_eq!(app.preview.rows().totals, initial);
+            assert_eq!(app.preview.totals(), initial);
         }
     }
     app.collapsed = true;
@@ -263,8 +316,16 @@ fn drawer_has_the_same_profiles_and_independent_log_buttons() {
 fn virtual_table_reaches_last_page_with_bounded_widgets() {
     let (ctx, mut app) = desktop();
     app.preview.large = true;
-    assert!(app.preview.rows().items.is_empty());
-    assert_eq!(app.preview.rows().len(), sample::MILLION);
+    assert!(
+        app.preview
+            .scan
+            .as_ref()
+            .unwrap()
+            .rows(sample::Tab::Changes)
+            .len()
+            < 20
+    );
+    assert_eq!(app.preview.row_count(), sample::MILLION);
     for (width, h) in [(1120., 26.), (760., 25.)] {
         for start in [0, 500_000, 999_999] {
             let events = if start == 500_000 {
@@ -293,23 +354,23 @@ fn virtual_table_reaches_last_page_with_bounded_widgets() {
 
 #[test]
 fn tabs_and_folder_expansion_preserve_counts() {
-    let mut preview = Preview::fixture();
-    let totals = preview.rows().totals;
-    assert_eq!(totals.kb, 45);
+    let (ctx, mut app) = desktop();
+    let totals = app.preview.totals();
+    assert_eq!(totals.bytes, 45 * 1024);
     for ((tab, _), count) in sample::TABS.into_iter().zip([8, 14, 2, 6]) {
-        preview.tab = tab;
-        assert_eq!(preview.rows().totals.count(tab), count);
-        assert_eq!(preview.rows().totals, totals);
+        app.preview.tab = tab;
+        assert_eq!(app.preview.totals().count(tab), count);
+        assert_eq!(app.preview.totals(), totals);
     }
-    preview.tab = sample::Tab::Changes;
-    let expanded = preview.rows().len();
-    preview.folded.insert((0, "src"));
-    assert!(preview.rows().len() < expanded);
-    assert_eq!(preview.rows().totals, totals);
-    preview.pairs[0].excluded = true;
-    assert_eq!(preview.rows().len(), 0);
-    preview.pairs[1].excluded = false;
-    assert_eq!(preview.rows().len(), expanded);
+    app.preview.tab = sample::Tab::Changes;
+    let expanded = app.preview.row_count();
+    click(&ctx, &mut app, 1120., "Collapse src", 0);
+    indexed(&ctx, &mut app);
+    assert!(app.preview.row_count() < expanded);
+    assert_eq!(app.preview.totals(), totals);
+    click(&ctx, &mut app, 1120., "Expand src", 1);
+    indexed(&ctx, &mut app);
+    assert_eq!(app.preview.row_count(), expanded);
 }
 
 fn click(ctx: &Context, app: &mut Desktop, width: f32, label: &str, index: usize) {
@@ -346,7 +407,7 @@ fn click(ctx: &Context, app: &mut Desktop, width: f32, label: &str, index: usize
 #[test]
 fn review_controls_share_tree_and_invalidate_stale_results() {
     let (ctx, mut app) = desktop();
-    let totals = app.preview.rows().totals;
+    let totals = app.preview.totals();
     for (tab, label) in sample::TABS.into_iter().cycle().skip(1).take(4) {
         click(
             &ctx,
@@ -356,12 +417,14 @@ fn review_controls_share_tree_and_invalidate_stale_results() {
             0,
         );
         assert_eq!(app.preview.tab, tab);
-        assert_eq!(app.preview.rows().totals, totals);
+        assert_eq!(app.preview.totals(), totals);
     }
     click(&ctx, &mut app, 1120., "Collapse src", 1);
-    assert!(app.preview.folded.contains(&(0, "src")));
+    indexed(&ctx, &mut app);
+    assert_eq!(app.preview.scan.as_ref().unwrap().query.folded.len(), 1);
     click(&ctx, &mut app, 1120., "Expand src", 0);
-    assert!(app.preview.folded.is_empty());
+    indexed(&ctx, &mut app);
+    assert!(app.preview.scan.as_ref().unwrap().query.folded.is_empty());
     click(&ctx, &mut app, 1120., "Exclude pair 1 for this run", 0);
     assert_eq!(app.preview.included(), 0);
     assert!(!app.preview.ready);
@@ -393,9 +456,9 @@ fn drawer_log_and_settings_open_without_switching_profiles() {
     click(&ctx, &mut app, 760., "Open profiles", 0);
     click(&ctx, &mut app, 760., "Settings", 0);
     assert!(matches!(app.dialog, Some(Dialog::Settings)));
-    click(&ctx, &mut app, 760., "Preview 1,000,000 sample files", 0);
+    let before = app.preview.totals();
     click(&ctx, &mut app, 760., "Done", 0);
-    assert_eq!(app.preview.rows().len(), sample::MILLION);
+    assert_eq!(app.preview.totals(), before);
     click(&ctx, &mut app, 1120., "About", 0);
     assert!(matches!(app.dialog, Some(Dialog::About)));
 }

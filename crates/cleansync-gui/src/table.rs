@@ -1,6 +1,8 @@
 use super::*;
+use cleansync_api::{ScanEntry, ScanOutcome};
 use egui::{Align2, FontId, Key, Rect, Role, ScrollArea};
-use sample::{Entry, IGNORED, Kind, Row, Rows, Tab};
+use review::{Index, Kind, ScanView, Sort};
+use sample::Tab;
 use std::ops::Range;
 
 #[derive(Default)]
@@ -8,6 +10,7 @@ pub(super) struct Table {
     pub split: f32,
     pub visible: Range<usize>,
     pub jump: Option<f32>,
+    focused: Option<(Tab, usize, egui::Id)>,
     // Keep an anchor in rows, since compact and desktop rows have different heights.
     anchors: [Option<(f32, f32)>; 4],
 }
@@ -16,13 +19,13 @@ impl Table {
     pub fn reset_scroll(&mut self) {
         self.anchors = [None; 4];
         self.jump = None;
+        self.focused = None;
     }
 
     pub fn show(
         &mut self,
         ui: &mut Ui,
         preview: &mut Preview,
-        rows: &Rows,
         compact: bool,
         dialog: &mut Option<Dialog>,
     ) {
@@ -34,7 +37,7 @@ impl Table {
             _ if compact => 25.,
             _ => 26.,
         };
-        let count = rows.len();
+        let count = preview.row_count();
         let head = band(bounds, bounds.top(), 36.);
         let body = band(bounds, head.bottom(), bounds.height() - head.height());
         ui.painter()
@@ -70,24 +73,71 @@ impl Table {
                 "ACTION" => Align2::CENTER_CENTER,
                 _ => Align2::LEFT_CENTER,
             };
-            text(ui, columns[i], align, name, theme::bold(11.5), muted(ui));
+            let mut cell = columns[i];
+            let sort = match (tab, i) {
+                (_, 0) => Some(Sort::Name),
+                (Tab::Changes | Tab::All, 1) => Some(Sort::SourceSize),
+                (Tab::Changes | Tab::All, 2) => Some(Sort::Action),
+                (Tab::Changes | Tab::All, 3) => Some(Sort::Name),
+                (Tab::Changes | Tab::All, 4) => Some(Sort::DestinationSize),
+                _ => None,
+            };
+            if let (Some(view), Some(key)) = (&mut preview.scan, sort) {
+                let label = match key {
+                    Sort::Name => format!("Sort {name} by name"),
+                    Sort::SourceSize => "Sort by source size".into(),
+                    Sort::DestinationSize => "Sort by destination size".into(),
+                    Sort::Action => "Sort by action".into(),
+                };
+                let response = hit(ui, cell, Role::Button, &label);
+                tip(&response, &label);
+                if response.clicked() {
+                    view.query.descending = key == view.query.sort && !view.query.descending;
+                    view.query.sort = key;
+                    view.refresh();
+                    self.reset_scroll();
+                    ui.ctx().request_repaint();
+                }
+                if key == view.query.sort && i != 3 {
+                    let x = if name == "SIZE" {
+                        cell.left() + 6.
+                    } else if name == "ACTION" {
+                        cell.max.x -= 14.;
+                        cell.right() + 6.
+                    } else {
+                        cell.left()
+                            + ui.painter()
+                                .layout_no_wrap(name.into(), theme::bold(11.5), muted(ui))
+                                .size()
+                                .x
+                            + 12.
+                    };
+                    (if view.query.descending {
+                        Icon::Expanded
+                    } else {
+                        Icon::Up
+                    })
+                    .draw(ui, egui::pos2(x, cell.center().y), accent(ui));
+                }
+            }
+            text(ui, cell, align, name, theme::bold(11.5), muted(ui));
         }
         let mut body_ui = child(ui, body);
         if count == 0 {
             self.visible = 0..0;
             let msg = if !preview.ready {
                 "No current scan"
-            } else if preview.scan.is_some() {
-                match tab {
-                    Tab::Ignored => "No ignored paths",
-                    Tab::All => "No included paths",
-                    _ => "Scan only · Comparison is in development",
-                }
+            } else if preview.scan.as_ref().is_some_and(|v| {
+                !v.query.search.is_empty()
+                    || (v.query.filter.is_some() && matches!(tab, Tab::All | Tab::Changes))
+            }) {
+                "No matching paths"
             } else {
                 match tab {
                     Tab::Conflicts => "No conflicts",
                     Tab::Ignored => "No ignored paths",
-                    _ => "No changes",
+                    Tab::All => "No included paths",
+                    Tab::Changes => "No changes",
                 }
             };
             text(
@@ -122,6 +172,43 @@ impl Table {
                 self.jump = Some(0.);
             }
         }
+        let mut focus_at = None;
+        if let Some((previous, index, id)) = self.focused
+            && previous == tab
+            && ui.memory(|m| m.has_focus(id))
+            && dialog.is_none()
+        {
+            let next = ui.input(|k| {
+                if k.key_pressed(Key::ArrowDown) {
+                    Some((index + 1).min(count - 1))
+                } else if k.key_pressed(Key::ArrowUp) {
+                    Some(index.saturating_sub(1))
+                } else if k.key_pressed(Key::Home) {
+                    Some(0)
+                } else if k.key_pressed(Key::End) {
+                    Some(count - 1)
+                } else {
+                    None
+                }
+            });
+            if let Some(mut target) = next {
+                if let Some(view) = &preview.scan
+                    && matches!(view.rows(tab)[target], Index::Group(..))
+                {
+                    target = if target < index && target > 0 {
+                        target - 1
+                    } else {
+                        (target + 1).min(count - 1)
+                    };
+                }
+                focus_at = Some(target);
+                let top = anchor.map_or(0., |a| a.0 * height);
+                let y = target as f32 * height;
+                if y < top || y + height > top + body.height() {
+                    self.jump = Some((y + height - body.height()).max(0.).min(y).max(top.min(y)));
+                }
+            }
+        }
         if let Some(y) = self.jump.take() {
             scroll = scroll.vertical_scroll_offset(y);
         }
@@ -132,76 +219,50 @@ impl Table {
                 let row = band(body, y + offset as f32 * height, height);
                 let mut row_ui = child(ui, row);
                 let cells = columns.map(|c| rect(c.left(), row.top(), c.width(), height));
-                if let Some(view) = &preview.scan {
-                    scanned_row(&mut row_ui, cells, view, view.rows(tab)[index], tab, dialog);
+                #[cfg(test)]
+                if preview.large {
+                    title(
+                        &row_ui,
+                        row,
+                        &format!("document-{index:07}.txt"),
+                        13.,
+                        ink(ui),
+                    );
                     continue;
                 }
-                if rows.large {
-                    let path = format!("document-{:07}.txt", index + 1);
-                    let entry = Entry::new(&path, Kind::Create, Some(1), None);
-                    file(&mut row_ui, cells, &entry, false);
+                let Some(view) = &mut preview.scan else {
                     continue;
+                };
+                let item = view.rows(tab)[index];
+                let Some(response) = scanned_row(&mut row_ui, cells, view, item, tab, dialog)
+                else {
+                    continue;
+                };
+                if focus_at == Some(index) || response.clicked() {
+                    response.request_focus();
+                    ui.ctx().request_repaint();
                 }
-                match &rows.items[index] {
-                    Row::Group(pair) => {
-                        row_ui.painter().rect_filled(row, 0, tint(&row_ui));
-                        title(
-                            &row_ui,
-                            row.shrink2(vec2(PAD, 0.)),
-                            &preview.pairs[*pair].source,
-                            14.,
-                            accent(&row_ui),
-                        );
+                if response.has_focus() {
+                    if response.gained_focus() {
+                        ui.ctx().request_repaint();
                     }
-                    Row::File(pair, entry) if tab == Tab::Conflicts => {
-                        detail(&mut row_ui, cells, entry, dialog, *pair);
-                    }
-                    Row::File(pair, entry) => {
-                        let key = (*pair, entry.path);
-                        let folded = preview.folded.contains(&key);
-                        if file(&mut row_ui, cells, entry, folded) && !preview.folded.remove(&key) {
-                            preview.folded.insert(key);
-                        }
-                    }
-                    Row::Ignored(pair, i) => {
-                        let (path, pattern, origin) = IGNORED[*i];
-                        let info = format!(
-                            "{} · {path}\nMatched rule   {pattern}\nRule source   {origin}",
-                            preview.pairs[*pair].source
-                        );
-                        let response = hit(&mut row_ui, row, Role::Button, &info);
-                        if response.hovered() {
-                            row_ui
-                                .painter()
-                                .rect_filled(row.shrink(1.), 0, tint(&row_ui));
-                        }
-                        if response.clicked() {
-                            *dialog = Some(Dialog::Message("Ignored path".into(), info));
-                        }
-                        let ui = &row_ui;
-                        let icon = if path.ends_with('/') {
-                            Icon::Folder
-                        } else {
-                            Icon::File
-                        };
-                        icon.draw(ui, cells[0].left_center() + vec2(8., 0.), accent(ui));
-                        for (r, value, fg) in [
-                            (cells[0].translate(vec2(26., 0.)), path, ink(ui)),
-                            (cells[1], pattern, muted(ui)),
-                            (cells[2], origin, accent(ui)),
-                        ] {
-                            text(
-                                ui,
-                                r,
-                                Align2::LEFT_CENTER,
-                                value,
-                                FontId::proportional(14.),
-                                fg,
-                            );
-                        }
-                        Icon::Collapsed.draw(ui, cells[2].right_center() - vec2(8., 0.), muted(ui));
-                        rule(ui, row.shrink2(vec2(PAD, 0.)));
-                    }
+                    self.focused = Some((tab, index, response.id));
+                    ui.memory_mut(|m| {
+                        m.set_focus_lock_filter(
+                            response.id,
+                            egui::EventFilter {
+                                horizontal_arrows: true,
+                                vertical_arrows: true,
+                                ..Default::default()
+                            },
+                        )
+                    });
+                    ui.painter().rect_stroke(
+                        row.shrink(1.),
+                        3,
+                        egui::Stroke::new(1., accent(ui)),
+                        egui::StrokeKind::Inside,
+                    );
                 }
             }
             range
@@ -214,27 +275,38 @@ impl Table {
 fn scanned_row(
     ui: &mut Ui,
     cells: [Rect; 5],
-    view: &scan::ScanView,
-    index: scan::Index,
+    view: &mut ScanView,
+    index: Index,
     tab: Tab,
     dialog: &mut Option<Dialog>,
-) {
-    use scan::Index;
+) -> Option<egui::Response> {
     let row = ui.max_rect();
-    let pairs = &view.report.profile().folders;
+    let report = view.data.report.scan();
+    let pairs = &report.profile().folders;
     let (i, entry) = match index {
         Index::Group(i, count) => {
             let pair = &pairs[i];
-            let unit = match (tab, count) {
-                (Tab::Ignored, _) => "ignored",
-                (_, 1) => "file",
-                _ => "files",
+            let unit = match tab {
+                Tab::Changes if count == 1 => "change",
+                Tab::Changes => "changes",
+                Tab::All if count == 1 => "path",
+                Tab::All => "paths",
+                Tab::Conflicts if count == 1 => "conflict",
+                Tab::Conflicts => "conflicts",
+                Tab::Ignored => "ignored",
             };
-            let label = format!("Pair {} · {count} {unit}", i + 1);
+            let label = format!("Pair {} · {count} {unit}", view.data.numbers[i]);
             ui.painter().rect_filled(row, 0, tint(ui));
             let mut r = row.shrink2(vec2(PAD, 0.));
-            title(ui, r, &label, 14., accent(ui));
-            r.min.x += 158.;
+            let heading = rect(r.left(), r.top(), 188., r.height());
+            title(
+                ui,
+                heading,
+                &fit(ui, &label, &theme::bold(14.), heading.width()),
+                14.,
+                accent(ui),
+            );
+            r.min.x += 196.;
             let w = (r.width() - 40.) * 0.5;
             for (x, path) in [(r.left(), &pair.left), (r.center().x + 20., &pair.right)] {
                 let shown = fit(ui, &path.to_string_lossy(), &theme::bold(13.), w);
@@ -245,10 +317,10 @@ fn scanned_row(
                 &ui.allocate_rect(row, egui::Sense::hover()),
                 &format!("{label}\n{}\n{}", pair.left.display(), pair.right.display()),
             );
-            return;
+            return None;
         }
         Index::Root(i) => (i, None),
-        Index::Entry(i, j) => (i, Some(&view.report.pairs()[i].entries[j])),
+        Index::Entry(i, j) => (i, Some(&report.pairs()[i].entries[j])),
     };
     let path = entry.map_or("Selected folder", |e| {
         e.key.relative_path.as_path().to_str().unwrap()
@@ -256,7 +328,7 @@ fn scanned_row(
     if tab == Tab::Ignored {
         let reason = entry
             .and_then(scan::exclusion)
-            .or(view.report.pairs()[i].root_exclusion.as_ref())
+            .or(report.pairs()[i].root_exclusion.as_ref())
             .unwrap();
         let info = scan::Explanation::new(&pairs[i], path.into(), reason);
         let response = hit(
@@ -296,69 +368,34 @@ fn scanned_row(
         if response.clicked() {
             *dialog = Some(Dialog::Ignored(info));
         }
-    } else if let Some(entry) = entry {
-        use cleansync_api::{EntryKind, ScanOutcome};
-        for (col, state) in [(0, &entry.left), (3, &entry.right)] {
-            let (icon, fg, description) = match state {
-                ScanOutcome::Present { state } if state.kind == EntryKind::Directory => {
-                    (Icon::Folder, accent(ui), path.into())
-                }
-                ScanOutcome::Present { state } => {
-                    let bytes = state.size_bytes;
-                    let size = if bytes < 1024 {
-                        format!("{bytes} B")
-                    } else {
-                        let mut n = bytes as f64;
-                        let mut unit = "B";
-                        for u in ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"] {
-                            n /= 1024.;
-                            unit = u;
-                            if n < 1024. {
-                                break;
-                            }
-                        }
-                        format!("{n:.1} {unit}")
-                    };
-                    text(
-                        ui,
-                        cells[col + 1],
-                        Align2::RIGHT_CENTER,
-                        &size,
-                        FontId::proportional(12.),
-                        muted(ui),
-                    );
-                    (Icon::File, muted(ui), format!("{path} · {bytes} bytes"))
-                }
-                ScanOutcome::Unreadable { message, .. } => (
-                    Icon::Error,
-                    ui.visuals().error_fg_color,
-                    format!("{path}\n{message}"),
-                ),
-                ScanOutcome::Unknown => (
-                    Icon::Warning,
-                    ui.visuals().warn_fg_color,
-                    format!("{path} · Unknown"),
-                ),
-                _ => continue,
-            };
-            let mut cell = cells[col];
-            let response = ui.allocate_rect(cell, egui::Sense::hover());
-            response.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, &description));
-            tip(&response, &description);
-            icon.draw(ui, cell.left_center() + vec2(8., 0.), fg);
-            cell.min.x += 23.;
-            let font = FontId::proportional(13.5);
-            text(
-                ui,
-                cell,
-                Align2::LEFT_CENTER,
-                &fit(ui, path, &font, cell.width()),
-                font,
-                ink(ui),
-            );
-        }
+        rule(ui, row.shrink2(vec2(PAD, 0.)));
+        return Some(response);
     }
-    rule(ui, row.shrink2(vec2(PAD, 0.)));
+    let Index::Entry(i, j) = index else {
+        return None;
+    };
+    let entry = entry.unwrap();
+    let node = view.data.nodes[i][j];
+    if tab == Tab::Conflicts {
+        return Some(detail(
+            ui,
+            cells,
+            entry,
+            node.diff,
+            dialog,
+            view.data.numbers[i],
+        ));
+    }
+    let folded = view.query.folded.contains(&(i, j));
+    let (response, toggle) = file(ui, cells, entry, node, folded);
+    if toggle {
+        if !view.query.folded.remove(&(i, j)) {
+            view.query.folded.insert((i, j));
+        }
+        view.refresh();
+        ui.ctx().request_repaint();
+    }
+    response
 }
 
 fn columns(r: Rect, mid: f32) -> [Rect; 5] {
@@ -391,39 +428,50 @@ fn detail_columns(r: Rect, conflict: bool) -> [Rect; 5] {
     })
 }
 
-fn file(ui: &mut Ui, cells: [Rect; 5], entry: &Entry<'_>, folded: bool) -> bool {
+fn file(
+    ui: &mut Ui,
+    cells: [Rect; 5],
+    entry: &ScanEntry,
+    node: review::Node,
+    folded: bool,
+) -> (Option<egui::Response>, bool) {
     let row = ui.max_rect();
-    let folder = entry.kind == Kind::Folder;
+    let path = entry.key.relative_path.as_path().to_str().unwrap();
+    let name = path.rsplit('/').next().unwrap();
+    let level = path.matches('/').count() as f32;
+    let branch = node.branch && node.kind == Kind::Folder;
+    let mut focus = None;
     let mut toggle = false;
-    if folder {
+    if node.kind == Kind::Folder {
         ui.painter()
             .rect_filled(row, 0, color(ui, 0xf5f8fc, 0x203147));
     } else {
         rule(ui, row.shrink2(vec2(PAD, 0.)));
     }
-    let file_name = entry.path.rsplit('/').next().unwrap();
-    let level = entry.path.matches('/').count() as f32;
-    for (i, size) in [(0, entry.left), (3, entry.right)] {
-        let directory = folder || (entry.kind == Kind::Conflict && size.is_none());
-        if (i == 0 && entry.path == "legacy") || (!directory && size.is_none()) {
+    for (col, state) in [(0, &entry.left), (3, &entry.right)] {
+        if matches!(state, ScanOutcome::Missing) {
             continue;
         }
-        let cell = cells[i];
+        let cell = cells[col];
+        let folder = review::directory(state);
         let pad = (level * 15.).min((cell.width() - 110.).max(0.));
-        let icon = cell.left_center() + vec2(pad + if folder || level > 0. { 23. } else { 9. }, 0.);
-        if folder {
-            let response = hit(
-                ui,
-                cell,
-                Role::Button,
-                &format!(
-                    "{} {}",
-                    if folded { "Expand" } else { "Collapse" },
-                    entry.path
-                ),
-            );
-            tip(&response, entry.path);
-            toggle |= response.clicked();
+        let icon = cell.left_center() + vec2(pad + if branch || level > 0. { 23. } else { 9. }, 0.);
+        if branch {
+            let label = format!("{} {path}", if folded { "Expand" } else { "Collapse" });
+            let response = hit(ui, cell, Role::Button, &label);
+            tip(&response, path);
+            toggle |= response.clicked()
+                || (response.has_focus()
+                    && ui.input(|i| {
+                        i.key_pressed(if folded {
+                            Key::ArrowRight
+                        } else {
+                            Key::ArrowLeft
+                        })
+                    }));
+            if focus.is_none() || response.has_focus() || response.clicked() {
+                focus = Some(response);
+            }
             (if folded {
                 Icon::Collapsed
             } else {
@@ -432,10 +480,14 @@ fn file(ui: &mut Ui, cells: [Rect; 5], entry: &Entry<'_>, folded: bool) -> bool 
             .draw(ui, icon - vec2(18., 0.), muted(ui));
         } else {
             let response = ui.allocate_rect(cell, egui::Sense::hover());
-            tip(&response, entry.path);
+            let description = format!("{path} · {}", describe(state));
+            response.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, &description));
+            tip(&response, &description);
         }
-        if directory {
+        if folder {
             Icon::Folder.draw(ui, icon, accent(ui));
+        } else if matches!(state, ScanOutcome::Unknown | ScanOutcome::Unreadable { .. }) {
+            Icon::Warning.draw(ui, icon, muted(ui));
         } else {
             Icon::File.draw(ui, icon, color(ui, 0x849bbc, 0x8ba7c7));
         }
@@ -444,38 +496,42 @@ fn file(ui: &mut Ui, cells: [Rect; 5], entry: &Entry<'_>, folded: bool) -> bool 
         } else {
             FontId::proportional(13.5)
         };
-        let name = rect(
+        let name_cell = rect(
             icon.x + 13.,
             cell.top(),
-            cell.right() - icon.x - 16.,
+            cell.right() - icon.x - 22.,
             cell.height(),
         );
-        let fg = match entry.kind {
+        let fg = match node.kind {
             Kind::Delete => ui.visuals().error_fg_color,
-            Kind::Same => muted(ui),
+            Kind::Same | Kind::Keep => muted(ui),
             _ => ink(ui),
         };
         text(
             ui,
-            name,
+            name_cell,
             Align2::LEFT_CENTER,
-            &fit(ui, file_name, &font, name.width()),
+            &fit(ui, name, &font, name_cell.width()),
             font,
             fg,
         );
-        if let Some(kb) = size {
+        if let Some(n) = review::size(state) {
+            let size = review::bytes(n);
+            let font = FontId::proportional(12.);
             text(
                 ui,
-                cells[i + 1],
+                cells[col + 1],
                 Align2::RIGHT_CENTER,
-                &format!("{kb} KB"),
-                FontId::proportional(13.),
+                &fit(ui, &size, &font, cells[col + 1].width()),
+                font,
                 muted(ui),
             );
         }
     }
-    let (icon, label, fg, bg) = match entry.kind {
-        Kind::Folder => return toggle,
+    let clear = egui::Color32::TRANSPARENT;
+    let (icon, label, fg, bg) = match node.kind {
+        Kind::Folder if branch => return (focus, toggle),
+        Kind::Folder | Kind::Same => (Icon::Equal, "No change", muted(ui), clear),
         Kind::Create => (
             Icon::Plus,
             "Create on destination",
@@ -489,79 +545,93 @@ fn file(ui: &mut Ui, cells: [Rect; 5], entry: &Entry<'_>, folded: bool) -> bool 
             ui.visuals().error_fg_color,
             color(ui, 0xffe9ee, 0x502634),
         ),
-        Kind::Conflict => (
-            Icon::Warning,
-            "File and folder conflict",
-            muted(ui),
-            egui::Color32::TRANSPARENT,
-        ),
-        Kind::Same => (
-            Icon::Equal,
-            "No change",
-            muted(ui),
-            egui::Color32::TRANSPARENT,
-        ),
+        Kind::Conflict => (Icon::Warning, review::problem(node.diff), muted(ui), clear),
+        Kind::Keep => (Icon::Dash, "Preserve destination", muted(ui), clear),
+        Kind::Ignored => unreachable!(),
     };
     let slot = Rect::from_center_size(cells[2].center(), vec2(30., 22.));
     ui.painter().rect_filled(slot, 5, bg);
     icon.draw(ui, slot.center(), fg);
     let response = ui.allocate_rect(slot, egui::Sense::focusable_noninteractive());
-    let info = format!("{label} · {}", entry.path);
+    let info = format!("{label} · {path}");
     response.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, &info));
     tip(&response, &info);
-    false
+    (Some(response), false)
+}
+
+fn describe(state: &ScanOutcome) -> String {
+    match state {
+        ScanOutcome::Present { .. } => review::size(state).map_or_else(
+            || "Folder".into(),
+            |n| format!("File, {}", review::bytes(n)),
+        ),
+        ScanOutcome::Missing => "Missing".into(),
+        ScanOutcome::Unknown => "Unknown".into(),
+        ScanOutcome::Excluded { .. } => "Protected".into(),
+        ScanOutcome::Unreadable { .. } => "Unreadable".into(),
+    }
 }
 
 fn detail(
     ui: &mut Ui,
     cells: [Rect; 5],
-    entry: &Entry<'_>,
+    entry: &ScanEntry,
+    diff: cleansync_api::Difference,
     dialog: &mut Option<Dialog>,
     pair: usize,
-) {
+) -> egui::Response {
+    let path = entry.key.relative_path.as_path().to_str().unwrap();
+    let problem = review::problem(diff);
     Icon::Warning.draw(ui, cells[0].left_center() + vec2(9., 0.), ink(ui));
-    let first = cells[0].translate(vec2(27., 0.));
+    let mut first = cells[0];
+    first.min.x += 27.;
+    first.max.x -= 8.;
+    let font = theme::bold(15.);
     title(
         ui,
         first.translate(vec2(0., -10.)),
-        entry.path,
+        &fit(ui, path, &font, first.width()),
         15.,
         ink(ui),
     );
+    let font = FontId::proportional(13.);
     text(
         ui,
         first.translate(vec2(0., 11.)),
         Align2::LEFT_CENTER,
-        "File and folder share a name",
-        FontId::proportional(13.),
+        &fit(ui, problem, &font, first.width()),
+        font,
         muted(ui),
     );
-    for (r, size) in [(cells[1], entry.left), (cells[2], entry.right)] {
-        let value = size.map_or_else(|| "Folder".to_string(), |kb| format!("File, {kb} KB"));
+    let left = describe(&entry.left);
+    let right = describe(&entry.right);
+    for (r, value) in [(cells[1], &left), (cells[2], &right)] {
+        let font = FontId::proportional(14.);
         text(
             ui,
             r,
             Align2::LEFT_CENTER,
-            &value,
-            FontId::proportional(14.),
+            &fit(ui, value, &font, r.width() - 6.),
+            font,
             ink(ui),
         );
     }
-    if ui
-        .place(
-            Rect::from_center_size(cells[3].center(), vec2(90., 30.)),
-            egui::Button::new("Resolve"),
-        )
-        .clicked()
-    {
+    let response = ui.place(
+        Rect::from_center_size(cells[3].center(), vec2(90., 30.)),
+        egui::Button::new("Resolve"),
+    );
+    let label = format!("Resolve {path}");
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_label(label));
+    tip(&response, &format!("{path}\n{problem}"));
+    if response.clicked() {
         *dialog = Some(Dialog::Message(
-            "Conflict preview".into(),
+            "Review conflict".into(),
             format!(
-                "Pair {} · {}\nA file and a folder share this name. This preview leaves both unchanged.",
-                pair + 1,
-                entry.path
+                "Pair {pair} · {path}\n{problem}\n\nSource     {left}\nDestination     {right}\n\nBoth sides are protected. Correct the conflict in the folders and compare again."
             ),
         ));
     }
     rule(ui, ui.max_rect().shrink2(vec2(PAD, 0.)));
+    response
 }

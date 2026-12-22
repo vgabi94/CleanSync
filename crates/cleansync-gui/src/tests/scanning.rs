@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn setup() -> (Context, Desktop, tempfile::TempDir) {
+pub(super) fn setup() -> (Context, Desktop, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let (state, _) = PortableState::open(dir.path().into()).unwrap();
     let ctx = Context::default();
@@ -16,7 +16,7 @@ fn setup() -> (Context, Desktop, tempfile::TempDir) {
     (ctx, app, dir)
 }
 
-fn finish(ctx: &Context, app: &mut Desktop) {
+pub(super) fn finish(ctx: &Context, app: &mut Desktop) {
     let start = Instant::now();
     while matches!(app.dialog, Some(Dialog::Scanning(_))) {
         app.poll_scan(ctx);
@@ -127,11 +127,11 @@ fn compare_real_pairs_explain_ignored_paths_and_reset_selection() {
     press(&ctx, &mut app, "Exclude pair 2 for this run");
     press(&ctx, &mut app, "Compare");
     finish(&ctx, &mut app);
-    assert_eq!(app.preview.tab, sample::Tab::All);
+    assert_eq!(app.preview.tab, sample::Tab::Changes);
     let view = app.preview.scan.as_ref().unwrap();
-    assert_eq!(view.report.pairs().len(), 1);
-    assert_eq!(view.totals.observed, 2);
-    assert_eq!(view.totals.ignored, 1);
+    assert_eq!(view.data.report.scan().pairs().len(), 1);
+    assert_eq!(view.data.totals.observed, 2);
+    assert_eq!(view.data.totals.ignored, 1);
     assert!(app.preview.pairs[1].excluded);
     click(&ctx, &mut app, 760., "Ignored 1", 0);
     click(&ctx, &mut app, 760., "Explain ignored path only.tmp", 0);
@@ -153,8 +153,8 @@ fn compare_real_pairs_explain_ignored_paths_and_reset_selection() {
     assert!(app.preview.scan.is_none());
     press(&ctx, &mut app, "Compare");
     finish(&ctx, &mut app);
-    assert_eq!(app.preview.rows().totals.ignored, 0);
-    assert_eq!(app.preview.rows().totals.observed, 3);
+    assert_eq!(app.preview.totals().ignored, 0);
+    assert_eq!(app.preview.totals().observed, 3);
     press(&ctx, &mut app, "Exclude pair 1 for this run");
     assert!(!app.preview.ready && app.preview.scan.is_none());
     app.profiles.push(Session::new("Other".into()));
@@ -188,22 +188,23 @@ fn scan_errors_and_pair_counts_survive_resizing_and_invalidate_on_edit() {
     press(&ctx, &mut app, "Compare");
     finish(&ctx, &mut app);
     assert!(
-        matches!(&app.dialog,Some(Dialog::Message(title,body)) if title=="Incomplete scan" && body.contains("line 1"))
+        matches!(&app.dialog,Some(Dialog::Message(title,body)) if title=="Incomplete comparison" && body.contains("line 1"))
     );
     press(&ctx, &mut app, "Done");
     let _ = window(&ctx, &mut app, 760., 560., 1., vec![]);
     let view = app.preview.scan.as_ref().unwrap();
-    assert!(view.report.require_complete().is_err());
-    assert_eq!(view.totals.observed, 2);
+    assert!(view.data.report.scan().require_complete().is_err());
+    assert_eq!(view.data.totals.observed, 3);
+    assert_eq!(view.data.totals.conflicts, 1);
     let groups: Vec<_> = view
         .rows(sample::Tab::All)
         .iter()
         .filter_map(|row| match row {
-            scan::Index::Group(i, count) => Some((*i, *count)),
+            review::Index::Group(i, count) => Some((*i, *count)),
             _ => None,
         })
         .collect();
-    assert_eq!(groups, [(0, 1), (1, 1)]);
+    assert_eq!(groups, [(0, 2), (1, 1)]);
     press(&ctx, &mut app, "View errors");
     assert!(matches!(&app.dialog, Some(Dialog::Message(..))));
     press(&ctx, &mut app, "Done");

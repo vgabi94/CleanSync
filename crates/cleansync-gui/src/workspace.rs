@@ -154,23 +154,14 @@ impl Desktop {
         if mode != self.preview.mode {
             self.preview.invalidate();
         }
-        if toolbar_button(
+        toolbar_button(
             ui,
             rect(r.right() - BUTTON, y, BUTTON, 38.),
             Icon::Sync,
             "Synchronize",
             true,
-            included && self.preview.ready && self.preview.scan.is_none(),
-        ) {
-            let t = self.preview.rows().totals;
-            self.dialog = Some(Dialog::Message(
-                "Synchronization preview".into(),
-                format!(
-                    "{} new files, {} updates and {} deletions.\n\nThis preview uses sample data. No files will be changed.",
-                    t.new, t.updates, t.deletes
-                ),
-            ));
-        }
+            false,
+        );
         y + 42.
     }
 
@@ -232,6 +223,25 @@ impl Desktop {
                 &self.preview.filters,
             )));
         }
+        let method = match self.preview.comparison {
+            cleansync_api::Comparison::TimeAndSize => "Time and size",
+            cleansync_api::Comparison::SizeOnly => "File size only",
+            cleansync_api::Comparison::Blake3 => "Content hash",
+            cleansync_api::Comparison::ByteByByte => "Byte by byte",
+        };
+        let response = ui.place(
+            rect(r.left() + 92., tools.top(), 146., 32.),
+            Button::new((
+                Icon::Compare.atom(),
+                RichText::new(method).color(accent(ui)),
+                Icon::Expanded.atom(),
+            ))
+            .frame(false),
+        );
+        tip(&response, "Choose comparison method");
+        if response.clicked() {
+            self.dialog = Some(Dialog::Comparison(self.preview.comparison));
+        }
         let count = format!(
             "{} of {} {} included",
             self.preview.included(),
@@ -244,7 +254,7 @@ impl Desktop {
         );
         text(
             ui,
-            rect(tools.right() - 290., tools.top(), 170., 32.),
+            rect(tools.right() - 240., tools.top(), 148., 32.),
             Align2::RIGHT_CENTER,
             &count,
             FontId::proportional(13.),
@@ -259,9 +269,30 @@ impl Desktop {
         {
             self.dialog = Some(Dialog::EditPairs(editors::Pairs::new(self)));
         }
-        let mut rows = self.preview.rows();
+        let totals = self.preview.totals();
+        let narrow = r.width() < 648. && self.preview.scan.is_some();
         let tabs = band(r, tools.bottom() + 3., 37.);
-        let width = (tabs.width() / 4.).min(132.);
+        let reserve = if !narrow && self.preview.scan.is_some() {
+            192.
+        } else {
+            0.
+        };
+        let width = ((tabs.width() - reserve) / 4.).min(132.);
+        if let Some(view) = &mut self.preview.scan {
+            let controls = if narrow {
+                band(r, tabs.bottom(), 32.)
+            } else {
+                rect(
+                    r.left() + width * 4. + 3.,
+                    tabs.top() + 2.,
+                    r.width() - width * 4. - 3.,
+                    32.,
+                )
+            };
+            if review_controls(ui, controls, view, self.preview.tab) {
+                self.table.reset_scroll();
+            }
+        }
         for (index, (tab, name)) in TABS.iter().enumerate() {
             let slot = rect(
                 tabs.left() + index as f32 * width - 4.,
@@ -269,14 +300,13 @@ impl Desktop {
                 width - 5.,
                 tabs.height(),
             );
-            let count = rows.totals.count(*tab);
+            let count = totals.count(*tab);
             let active = self.preview.tab == *tab;
             let response = hit(ui, slot, Role::Tab, &format!("{name} {count}"));
             ui.ctx()
                 .accesskit_node_builder(response.id, |node| node.set_selected(active));
             if response.clicked() && !active {
                 self.preview.tab = *tab;
-                rows = self.preview.rows();
             }
             if active || response.hovered() {
                 ui.painter().rect_filled(slot.shrink(1.), 5, tint(ui));
@@ -287,8 +317,6 @@ impl Desktop {
             }
             let warning = *tab == sample::Tab::Conflicts && count > 0;
             let fg = if active { accent(ui) } else { muted(ui) };
-            let pending = self.preview.scan.is_some()
-                && matches!(tab, sample::Tab::Changes | sample::Tab::Conflicts);
             let badge = rect(slot.right() - 37., slot.top() + 8., 31., 20.);
             let bg = if warning {
                 color(ui, 0xffedc8, 0x56391b)
@@ -302,11 +330,7 @@ impl Desktop {
                 ui,
                 badge,
                 Align2::CENTER_CENTER,
-                &if pending {
-                    "—".into()
-                } else {
-                    badge_count(count)
-                },
+                &badge_count(count),
                 theme::bold(12.),
                 if warning {
                     ui.visuals().warn_fg_color
@@ -317,7 +341,8 @@ impl Desktop {
             title(ui, slot.translate(vec2(9., 0.)), name, 14., fg);
         }
         let footer = band(bounds, bounds.bottom() - 54., 54.);
-        let table = band(bounds, tabs.bottom(), footer.top() - tabs.bottom());
+        let start = tabs.bottom() + if narrow { 32. } else { 0. };
+        let table = band(bounds, start, footer.top() - start);
         // The header and body share one horizontal offset on small screens.
         ScrollArea::horizontal()
             .id_salt("comparison columns")
@@ -328,78 +353,130 @@ impl Desktop {
                 self.table.show(
                     &mut child(ui, area),
                     &mut self.preview,
-                    &rows,
                     compact,
                     &mut self.dialog,
                 );
             });
         ui.painter().rect_filled(footer, 0, ui.visuals().panel_fill);
-        let t = rows.totals;
-        if let Some(scan) = &self.preview.scan {
-            let line = footer.shrink2(vec2(PAD, 0.));
-            let failed = scan.report.require_complete().is_err();
-            let label = if failed {
-                "Incomplete scan"
-            } else {
-                "Scan complete"
-            };
-            title(
-                ui,
-                line,
-                &format!(
-                    "{label}    {} {}    {} ignored",
-                    t.observed,
-                    if t.observed == 1 { "file" } else { "files" },
-                    t.ignored
-                ),
-                14.,
-                if failed {
-                    ui.visuals().error_fg_color
-                } else {
-                    ink(ui)
-                },
+        let line = footer.shrink2(vec2(PAD, 0.));
+        if let Some(view) = &self.preview.scan {
+            let t = totals;
+            let status = format!(
+                "{} new     {} updates     {} deletions",
+                t.new, t.updates, t.deletes
             );
-            if failed
-                && ui
+            title(ui, line, &status, 14., ink(ui));
+            if let Some(errors) = view.errors() {
+                if ui
                     .place(
-                        rect(line.right() - 100., line.center().y - 15., 100., 30.),
+                        rect(line.right() - 112., line.center().y - 15., 112., 30.),
                         Button::new("View errors"),
                     )
                     .clicked()
-            {
-                self.dialog = Some(Dialog::Message(
-                    "Incomplete scan".into(),
-                    scan.errors().unwrap(),
-                ));
+                {
+                    self.dialog = Some(Dialog::Message(
+                        "Incomplete comparison".into(),
+                        errors.into(),
+                    ));
+                }
+            } else {
+                let info = if view.busy() {
+                    "Updating results…".into()
+                } else {
+                    format!("{} to transfer", review::bytes(t.bytes))
+                };
+                text(
+                    ui,
+                    line,
+                    Align2::RIGHT_CENTER,
+                    &info,
+                    theme::bold(14.),
+                    accent(ui),
+                );
             }
-            return;
-        }
-        let status = if !self.preview.ready {
-            if self.preview.included() == 0 {
+        } else {
+            let message = if self.preview.included() == 0 {
                 "Include a folder pair to compare."
             } else {
-                "Choose folders and select Compare to scan."
+                "Choose folders and select Compare."
+            };
+            title(ui, line, message, 14., ink(ui));
+        }
+    }
+}
+
+fn review_controls(ui: &mut Ui, area: Rect, view: &mut review::ScanView, tab: sample::Tab) -> bool {
+    use review::Kind;
+    let filter = matches!(tab, sample::Tab::Changes | sample::Tab::All);
+    let search = rect(
+        area.left(),
+        area.top() + 2.,
+        area.width() - if filter { 42. } else { 0. },
+        28.,
+    );
+    let response = ui.place(
+        search,
+        egui::TextEdit::singleline(&mut view.query.search)
+            .hint_text("Search paths")
+            .desired_width(search.width()),
+    );
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_label("Search paths"));
+    if ui.memory(|m| m.top_modal_layer().is_none())
+        && ui.input_mut(|i| {
+            i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND,
+                egui::Key::F,
+            ))
+        })
+    {
+        response.request_focus();
+    }
+    let mut changed = response.changed();
+    if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        view.query.search.clear();
+        changed = true;
+    }
+    if filter {
+        let mut slot = child(ui, rect(area.right() - 35., area.top() + 1., 35., 30.));
+        slot.spacing_mut().button_padding = vec2(7., 6.);
+        let before = view.query.filter;
+        let menu = slot.menu_button(Icon::Filter.atom(), |ui| {
+            for (kind, label) in [
+                (None, "All actions"),
+                (Some(Kind::Create), "New"),
+                (Some(Kind::Update), "Updates"),
+                (Some(Kind::Delete), "Deletions"),
+                (Some(Kind::Same), "Identical"),
+                (Some(Kind::Keep), "Preserved"),
+                (Some(Kind::Conflict), "Conflicts"),
+            ] {
+                if ui
+                    .selectable_value(&mut view.query.filter, kind, label)
+                    .clicked()
+                {
+                    ui.close();
+                }
             }
-            .into()
-        } else {
-            format!(
-                "{} new     {} updates     {} deletions",
-                t.new, t.updates, t.deletes
-            )
-        };
-        let line = footer.shrink2(vec2(PAD, 0.));
-        title(ui, line, &status, 14., ink(ui));
-        if self.preview.ready {
-            text(
-                ui,
-                line,
-                Align2::RIGHT_CENTER,
-                &format!("{} KB to transfer", t.kb),
-                theme::bold(14.),
+        });
+        let name = "Filter by action";
+        ui.ctx()
+            .accesskit_node_builder(menu.response.id, |node| node.set_label(name));
+        tip(&menu.response, name);
+        if view.query.filter.is_some() {
+            ui.painter().circle_filled(
+                menu.response.rect.right_top() - vec2(2., -3.),
+                4.,
                 accent(ui),
             );
         }
+        changed |= before != view.query.filter;
     }
+    if changed {
+        view.refresh();
+        ui.ctx().request_repaint();
+    }
+    changed
 }
 
 fn badge_count(n: usize) -> String {

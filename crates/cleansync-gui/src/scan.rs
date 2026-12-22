@@ -1,10 +1,11 @@
 //! Background scan lifetime and indexes for the virtualized desktop table.
 use super::*;
 use cleansync_api::{
-    CancellationToken, EntryKind, ErrorCode, Exclusion, FolderPair, Profile, RunRequest, ScanEntry,
-    ScanOutcome, ScanProgress, ScanReport, SyncError,
+    CancellationToken, CompareProgress, ErrorCode, Exclusion, FolderPair, Profile, RunRequest,
+    ScanEntry, ScanOutcome, ScanProgress, SyncError,
 };
-use sample::{Tab, Totals};
+use review::ScanView;
+use sample::Tab;
 use std::{
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
@@ -26,7 +27,7 @@ impl Preview {
                     })
                     .collect(),
                 mode: self.mode,
-                comparison: Default::default(),
+                comparison: self.comparison,
                 filters: self.filters.clone(),
                 safety: Default::default(),
                 performance: Default::default(),
@@ -41,10 +42,16 @@ impl Preview {
     }
 }
 
+#[derive(Default)]
+struct Progress {
+    scan: ScanProgress,
+    compare: Option<CompareProgress>,
+}
+
 pub(super) struct Job {
     token: CancellationToken,
     worker: Option<JoinHandle<Result<ScanView, SyncError>>>,
-    progress: Arc<Mutex<ScanProgress>>,
+    progress: Arc<Mutex<Progress>>,
     started: Instant,
 }
 
@@ -79,6 +86,13 @@ impl Desktop {
         let request = self
             .preview
             .request(self.profiles[self.selected].name.clone());
+        let numbers = self
+            .preview
+            .pairs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| (!p.excluded).then_some(i + 1))
+            .collect();
         let base = state.root.clone();
         let options = state.settings.filter_options(None);
         self.preview.invalidate();
@@ -97,10 +111,16 @@ impl Desktop {
             .spawn(move || {
                 let result = request
                     .scan(&base, &options, &token, |p| {
-                        *progress.lock().unwrap() = p;
+                        progress.lock().unwrap().scan = p;
                         ctx.request_repaint();
                     })
-                    .and_then(|report| ScanView::new(report, &token));
+                    .and_then(|report| {
+                        report.compare(Default::default(), &token, |p| {
+                            progress.lock().unwrap().compare = Some(p);
+                            ctx.request_repaint();
+                        })
+                    })
+                    .and_then(|report| ScanView::new(report, numbers, &token));
                 ctx.request_repaint();
                 result
             });
@@ -146,9 +166,12 @@ impl Desktop {
             }
             Ok(view) => {
                 if let Some(message) = view.errors() {
-                    self.dialog = Some(Dialog::Message("Incomplete scan".into(), message));
+                    self.dialog = Some(Dialog::Message(
+                        "Incomplete comparison".into(),
+                        message.into(),
+                    ));
                 }
-                self.preview.tab = Tab::All;
+                self.preview.tab = Tab::Changes;
                 self.preview.scan = Some(view);
                 self.preview.ready = true;
             }
@@ -158,7 +181,29 @@ impl Desktop {
 
 impl Job {
     pub fn body(&self, ui: &mut Ui, preview: &Preview) {
-        let progress = *self.progress.lock().unwrap();
+        let progress = self.progress.lock().unwrap();
+        if let Some(p) = progress.compare {
+            ui.label(if p.rows_completed == p.total_rows {
+                "Preparing results…"
+            } else {
+                "Comparing files…"
+            });
+            ui.add(
+                egui::ProgressBar::new(p.rows_completed as f32 / p.total_rows.max(1) as f32)
+                    .desired_height(6.),
+            );
+            ui.label(format!(
+                "{} of {} paths compared",
+                p.rows_completed, p.total_rows
+            ));
+            ui.label(format!(
+                "{} read · {} s elapsed",
+                review::bytes(p.bytes_read),
+                self.started.elapsed().as_secs()
+            ));
+            return;
+        }
+        let progress = progress.scan;
         let pairs = preview.included();
         let active = preview
             .pairs
@@ -219,99 +264,11 @@ impl Job {
     }
 }
 
-// Build indexes on the worker. Only visible rows need display strings.
-#[derive(Clone, Copy)]
-pub(super) enum Index {
-    Group(usize, usize),
-    Entry(usize, usize),
-    Root(usize),
-}
-
-pub(super) struct ScanView {
-    pub report: ScanReport,
-    pub totals: Totals,
-    all: Vec<Index>,
-    ignored: Vec<Index>,
-}
-
 pub(super) fn exclusion(row: &ScanEntry) -> Option<&Exclusion> {
     [&row.left, &row.right].into_iter().find_map(|s| match s {
         ScanOutcome::Excluded { exclusion } => Some(exclusion),
         _ => None,
     })
-}
-
-impl ScanView {
-    fn new(report: ScanReport, token: &CancellationToken) -> Result<Self, SyncError> {
-        let mut all = Vec::new();
-        let mut ignored = Vec::new();
-        let mut totals = Totals::default();
-        for (i, pair) in report.pairs().iter().enumerate() {
-            let grouped = report.pairs().len() > 1;
-            let (a, b) = (all.len(), ignored.len());
-            if grouped {
-                all.push(Index::Group(i, 0));
-                ignored.push(Index::Group(i, 0));
-            }
-            let before = totals;
-            if pair.root_exclusion.is_some() {
-                ignored.push(Index::Root(i));
-                totals.ignored += 1;
-            }
-            for (j, entry) in pair.entries.iter().enumerate() {
-                token.check()?;
-                if exclusion(entry).is_some() {
-                    totals.ignored += 1;
-                    ignored.push(Index::Entry(i, j));
-                } else {
-                    if [&entry.left, &entry.right].iter().any(|side| {
-                        matches!(side,
-                        ScanOutcome::Present{state} if state.kind==EntryKind::File)
-                    }) {
-                        totals.observed += 1;
-                    }
-                    all.push(Index::Entry(i, j));
-                }
-            }
-            if grouped {
-                all[a] = Index::Group(i, totals.observed - before.observed);
-                if ignored.len() == b + 1 {
-                    ignored.pop();
-                } else {
-                    ignored[b] = Index::Group(i, totals.ignored - before.ignored);
-                }
-            }
-        }
-        Ok(Self {
-            report,
-            totals,
-            all,
-            ignored,
-        })
-    }
-
-    pub fn rows(&self, tab: Tab) -> &[Index] {
-        match tab {
-            Tab::All => &self.all,
-            Tab::Ignored => &self.ignored,
-            _ => &[],
-        }
-    }
-
-    pub fn errors(&self) -> Option<String> {
-        let mut errors = self.report.pairs().iter().flat_map(|p| &p.errors);
-        let first = errors.next()?;
-        let mut lines = vec![first.message.to_owned()];
-        lines.extend(errors.by_ref().take(9).map(|e| e.message.clone()));
-        let remaining = errors.count();
-        if remaining > 0 {
-            lines.push(format!("And {remaining} more errors."));
-        }
-        Some(format!(
-            "Some paths could not be scanned. Synchronization is blocked.\n\n{}",
-            lines.join("\n")
-        ))
-    }
 }
 
 pub(super) struct Explanation {
