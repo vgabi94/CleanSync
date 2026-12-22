@@ -26,10 +26,11 @@ pub use cleansync_core::{
     CompleteScan, ConflictReason, CopyBackend, CopyConcurrency, CopyOptions, CopyReport,
     DEFAULT_PLAN_LIFETIME_S, DeletionPolicy, Difference, DirectoryFilter, EntryKey, EntryKind,
     ErrorCode, ErrorLocation, Exclusion, FileState, FilterDecision, FilterOptions, Filters,
-    FolderPair, LARGE_DELETE_WARNING_THRESHOLD, OperationCounts, OsCopyBackend, PairId, PairScan,
-    Performance, Plan, PlanItem, PlanOptions, Profile, RelativePath, STAGING_PREFIX, Safety,
-    ScanEntry, ScanOutcome, ScanProgress, ScanReport, Side, StagedFile, SyncError, SyncMode,
-    VolumeIdentity, cleanup_staging_files, execute_copies, preflight_destinations,
+    FolderPair, LARGE_DELETE_WARNING_THRESHOLD, OperationCounts, OsCopyBackend, OsTrashAdapter,
+    PairId, PairScan, Performance, Plan, PlanItem, PlanOptions, Profile, RelativePath,
+    RemoveOptions, RemoveReport, STAGING_PREFIX, Safety, ScanEntry, ScanOutcome, ScanProgress,
+    ScanReport, Side, StagedFile, SyncError, SyncMode, TrashAdapter, VolumeIdentity,
+    cleanup_staging_files, execute_copies, execute_deletions, preflight_destinations,
 };
 
 /// Temporary selections belong to one invocation and never change the saved profile.

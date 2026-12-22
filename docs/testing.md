@@ -139,6 +139,9 @@ the paths it describes.
 | N19 | `real_safe_copy_preserves_timestamps_verifies_and_plans_zero_writes_on_rerun` | Staged copy creates directories top-down, preserves modification times, verifies BLAKE3 on disk, leaves no staging files and makes the next plan a no-op. | Windows, Linux, macOS |
 | N19 | `injected_write_flush_verify_rename_and_cancel_failures_preserve_original_target` | Disk-full, quota, flush, verification, locked-rename and mid-write cancellation faults clean up staged files and leave the original destination intact; transient I/O retries succeed. | Windows, Linux, macOS |
 | N19 | `preflight_rejects_volume_change_and_low_space_and_bounds_concurrency_per_device` | Volume-identity mismatch and insufficient free space fail preflight before writing, per-device concurrency stays within its ceiling and staging recovery removes only CleanSync temp files. | Windows, Linux, macOS |
+| N20 | `trash_removes_bottom_up_preserves_protected_descendants_and_creates_no_archive` | Sandboxed Trash adapter removes files before empty directories, keeps protected descendants and ancestor directories intact and creates no archive folder. | Windows, Linux, macOS |
+| N20 | `unavailable_trash_blocks_pair_and_never_falls_back_to_permanent_deletion` | Trash failure halts the affected pair with safety_check_failed and leaves all remaining destination files intact with zero fallback to permanent deletion. | Windows, Linux, macOS |
+| N20 | `permanent_deletion_requires_explicit_permission_and_stale_or_nonempty_targets_are_protected` | Permanent deletions require allow_permanent, halted pairs skip deletions, modified targets fail with stale_plan and non-empty directories refuse removal. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 
@@ -334,6 +337,15 @@ fault-injecting `CopyBackend` covering disk-full, quota, flush, verification,
 locked-rename, transient retry, mid-write cancellation, destination volume
 identity and free-space preflight, per-device concurrency ceilings and orphan
 staging cleanup.
+
+## N20 Guarded removal
+
+Run `cargo test --locked -p cleansync-api --test remove`. The
+[guarded removal tests](../crates/cleansync-api/tests/remove.rs) redirect Trash
+operations to an isolated sandbox adapter and verify bottom-up deletion,
+protected-descendant preservation, hard pair halting when Trash fails (never
+falling back to permanent deletion), explicit permission for permanent removal,
+stale-target rejection and non-empty directory protection.
 
 ## Isolated fixtures
 

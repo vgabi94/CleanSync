@@ -7,6 +7,7 @@ mod filter;
 mod job;
 mod plan;
 mod profile;
+mod remove;
 mod scan;
 
 pub use compare::{CompareOptions, CompareProgress, ComparisonReport, ConflictReason, Difference};
@@ -24,6 +25,7 @@ pub use profile::{
     Comparison, CopyConcurrency, DeletionPolicy, Filters, FolderPair, PairId, Performance, Profile,
     Safety, SyncMode, resolve_lock_path, resolved_paths_overlap, roots_overlap,
 };
+pub use remove::{OsTrashAdapter, RemoveOptions, RemoveReport, TrashAdapter, execute_deletions};
 pub use scan::{
     CompleteScan, EntryKey, EntryKind, Exclusion, FileState, PairScan, RelativePath, ScanEntry,
     ScanOutcome, ScanProgress, ScanReport, Side, explain_path, scan_folder,
