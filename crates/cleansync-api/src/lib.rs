@@ -23,12 +23,13 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use cleansync_core::{
     Action, CancellationToken, CompareOptions, CompareProgress, Comparison, ComparisonReport,
-    CompleteScan, ConflictReason, CopyConcurrency, DEFAULT_PLAN_LIFETIME_S, DeletionPolicy,
-    Difference, DirectoryFilter, EntryKey, EntryKind, ErrorCode, ErrorLocation, Exclusion,
-    FileState, FilterDecision, FilterOptions, Filters, FolderPair, LARGE_DELETE_WARNING_THRESHOLD,
-    OperationCounts, PairId, PairScan, Performance, Plan, PlanItem, PlanOptions, Profile,
-    RelativePath, Safety, ScanEntry, ScanOutcome, ScanProgress, ScanReport, Side, SyncError,
-    SyncMode,
+    CompleteScan, ConflictReason, CopyBackend, CopyConcurrency, CopyOptions, CopyReport,
+    DEFAULT_PLAN_LIFETIME_S, DeletionPolicy, Difference, DirectoryFilter, EntryKey, EntryKind,
+    ErrorCode, ErrorLocation, Exclusion, FileState, FilterDecision, FilterOptions, Filters,
+    FolderPair, LARGE_DELETE_WARNING_THRESHOLD, OperationCounts, OsCopyBackend, PairId, PairScan,
+    Performance, Plan, PlanItem, PlanOptions, Profile, RelativePath, STAGING_PREFIX, Safety,
+    ScanEntry, ScanOutcome, ScanProgress, ScanReport, Side, StagedFile, SyncError, SyncMode,
+    VolumeIdentity, cleanup_staging_files, execute_copies, preflight_destinations,
 };
 
 /// Temporary selections belong to one invocation and never change the saved profile.

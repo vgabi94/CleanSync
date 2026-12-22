@@ -2,6 +2,7 @@
 //! Keep interface-specific concerns out of the engine.
 
 mod compare;
+mod copy;
 mod filter;
 mod job;
 mod plan;
@@ -9,6 +10,10 @@ mod profile;
 mod scan;
 
 pub use compare::{CompareOptions, CompareProgress, ComparisonReport, ConflictReason, Difference};
+pub use copy::{
+    CopyBackend, CopyOptions, CopyReport, OsCopyBackend, STAGING_PREFIX, StagedFile,
+    VolumeIdentity, cleanup_staging_files, execute_copies, preflight_destinations,
+};
 pub use filter::{DirectoryFilter, FilterDecision, FilterOptions};
 pub use job::{CancellationToken, ErrorCode, ErrorLocation, SyncError};
 pub use plan::{

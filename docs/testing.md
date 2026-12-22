@@ -136,6 +136,9 @@ the paths it describes.
 | N18 | `review_flow_supports_overrides_frames_01_04_14_and_explicit_approval` | Frame 04 sets mode and deletion policy, per-row skip overrides adjust totals, Frame 01 previews Recycle Bin deletions and records human approval on Synchronize (or leaves unapproved on Cancel), and Frame 14 saves MCP permissions to settings.toml. | Windows, Linux, macOS |
 | N18 | `cli_and_mcp_agree_on_mirror_and_update_plans_pagination_and_approval` | CLI `plan` / `plan show` / `plan approve` and MCP `create_sync_plan` / `get_sync_plan` / `list_changes` agree on actions, paginate cross-interface, record explicit approval and leave folders untouched. | Windows, Linux, macOS |
 | N18 | `adapters_agree_on_profile_plan_and_reject_invalid_plan_requests` | CLI and MCP multi-pair profile plans produce identical action digests while skipping excluded offline pairs and rejecting unknown IDs, traversal IDs and unsupported modes. | Windows, Linux, macOS |
+| N19 | `real_safe_copy_preserves_timestamps_verifies_and_plans_zero_writes_on_rerun` | Staged copy creates directories top-down, preserves modification times, verifies BLAKE3 on disk, leaves no staging files and makes the next plan a no-op. | Windows, Linux, macOS |
+| N19 | `injected_write_flush_verify_rename_and_cancel_failures_preserve_original_target` | Disk-full, quota, flush, verification, locked-rename and mid-write cancellation faults clean up staged files and leave the original destination intact; transient I/O retries succeed. | Windows, Linux, macOS |
+| N19 | `preflight_rejects_volume_change_and_low_space_and_bounds_concurrency_per_device` | Volume-identity mismatch and insufficient free space fail preflight before writing, per-device concurrency stays within its ceiling and staging recovery removes only CleanSync temp files. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 
@@ -321,6 +324,16 @@ desktop frames 01 (Confirm deletions), 04 (Synchronization) and 14 (MCP
 permissions), per-row skip overrides, explicit approval and cancellation, CLI
 `plan` / `plan show` / `plan approve`, and MCP `create_sync_plan` /
 `get_sync_plan` / `list_changes` agreement on action sets and digests.
+
+## N19 Safe staged copying
+
+Run `cargo test --locked -p cleansync-api --test copy`. The
+[safe copy tests](../crates/cleansync-api/tests/copy.rs) exercise real staged
+replacement with timestamp preservation and BLAKE3 verification plus a
+fault-injecting `CopyBackend` covering disk-full, quota, flush, verification,
+locked-rename, transient retry, mid-write cancellation, destination volume
+identity and free-space preflight, per-device concurrency ceilings and orphan
+staging cleanup.
 
 ## Isolated fixtures
 
