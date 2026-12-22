@@ -155,6 +155,8 @@ the paths it describes.
 | N21c | `seeded_randomized_trees_agree_across_serial_fixed_and_auto` | Runs identical seeded multi-pair fixtures in Update and Mirror across Fixed(1), Fixed(4) and Auto, proving zero data divergence, at-most-once commits with retries, protected-file survival and zero-write reruns. | Windows, Linux, macOS |
 | N21c | `fault_injection_cancellation_and_recovery_preserve_data_and_reclaim_resources` | Injects hard copy failures and simulated crash artifacts under Auto, proving original targets survive, budgets stay bounded and zero-leak, interrupted records and staging files recover cleanly and follow-up sync converges. | Windows, Linux, macOS |
 | N21c | `multi_pair_soak_pause_resume_cancel_and_competing_destinations` | Runs multi-pair pause/resume/cancel soak cycles and competing destination lock contention, verifying zero deadlocks, zero leaked permits and clean convergence after lock release. | Windows, Linux, macOS |
+| N22 | `cli_apply_sync_dry_run_non_interactive_approval_and_zero_action_rerun` | Verifies invalid concurrency fails before scanning, non-interactive Mirror sync fails with exit 7 without approval, dry runs leave files and history untouched, approved apply executes with verification and copy limits, jobs list/status report outcomes and unchanged reruns perform zero writes. | Windows, Linux, macOS |
+| N22 | `mcp_apply_sync_plan_policy_status_cancel_and_competing_jobs` | Verifies read-only MCP denies apply_sync_plan, live Update policy allows dry-run and real Auto execution, competing write locks fail with safety_check_failed and get_job_status/cancel_job report job state accurately. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 

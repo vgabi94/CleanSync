@@ -59,6 +59,12 @@ enum Command {
     Explain(inspection::Explain),
     /// Build, inspect or approve an immutable sync plan without modifying folders.
     Plan(inspection::PlanCmd),
+    /// Execute a stored sync plan after revalidation and approval checks.
+    Apply(inspection::ApplyCmd),
+    /// Plan and execute a synchronization in one command (uses the same safety checks).
+    Sync(inspection::SyncCmd),
+    /// List, inspect or cancel synchronization jobs.
+    Jobs(inspection::JobsCmd),
     /// Connect an AI client using the Model Context Protocol.
     #[command(subcommand)]
     Mcp(Mcp),
@@ -135,7 +141,10 @@ fn main() -> ExitCode {
             | Command::Compare(_)
             | Command::Verify(_)
             | Command::Explain(_)
-            | Command::Plan(_)),
+            | Command::Plan(_)
+            | Command::Apply(_)
+            | Command::Sync(_)
+            | Command::Jobs(_)),
         ) => {
             return format.finish(inspection::run(
                 command,

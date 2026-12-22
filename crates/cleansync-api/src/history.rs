@@ -71,6 +71,8 @@ pub struct RunRecord {
     pub warnings: Vec<SyncError>,
     pub bytes_copied: u64,
     pub dry_run: bool,
+    #[serde(default)]
+    pub effective_copy_limit: usize,
 }
 
 /// Independent Last sync timestamp and most-recent Log report per profile ID.

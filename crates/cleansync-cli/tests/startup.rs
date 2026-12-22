@@ -184,7 +184,7 @@ fn mcp_discovers_only_callable_tools_and_rejects_invalid_requests() -> io::Resul
                 "tools/call",
                 json!({"name":"get_capabilities","arguments":{"access":"full_sync"}}),
             ),
-            ("tools/call", json!({"name":"apply_sync_plan"})),
+            ("tools/call", json!({"name":"save_profile"})),
             ("tools/list", json!({"cursor":"unknown"})),
             ("tools/call", json!({"name":"get_capabilities"})),
         ],
@@ -207,9 +207,15 @@ fn mcp_discovers_only_callable_tools_and_rejects_invalid_requests() -> io::Resul
         serde_json::from_str(include_str!("../../../schemas/mcp-get-sync-plan-v1.json"))?;
     let list_changes: Value =
         serde_json::from_str(include_str!("../../../schemas/mcp-list-changes-v1.json"))?;
+    let apply_plan: Value =
+        serde_json::from_str(include_str!("../../../schemas/mcp-apply-sync-plan-v1.json"))?;
+    let job_status: Value =
+        serde_json::from_str(include_str!("../../../schemas/mcp-get-job-status-v1.json"))?;
+    let cancel_job: Value =
+        serde_json::from_str(include_str!("../../../schemas/mcp-cancel-job-v1.json"))?;
     assert_eq!(
         replies[0]["result"],
-        json!({"tools": [expected, scan, compare, explain, verify, create_plan, get_plan, list_changes]})
+        json!({"tools": [expected, scan, compare, explain, verify, create_plan, get_plan, list_changes, apply_plan, job_status, cancel_job]})
     );
     let result = &replies[1]["result"];
     let capabilities = &result["structuredContent"];
@@ -218,7 +224,7 @@ fn mcp_discovers_only_callable_tools_and_rejects_invalid_requests() -> io::Resul
         *capabilities,
         json!({
             "schema_version":1, "version":env!("CARGO_PKG_VERSION"),
-            "access":"read_only", "tools":["get_capabilities", "scan_folder", "compare_folders", "explain_ignore", "verify_sync", "create_sync_plan", "get_sync_plan", "list_changes"]
+            "access":"read_only", "tools":["get_capabilities", "scan_folder", "compare_folders", "explain_ignore", "verify_sync", "create_sync_plan", "get_sync_plan", "list_changes", "apply_sync_plan", "get_job_status", "cancel_job"]
         })
     );
     let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap())?;
@@ -254,7 +260,7 @@ fn mcp_discovers_only_callable_tools_and_rejects_invalid_requests() -> io::Resul
     assert!(
         records
             .iter()
-            .any(|r| r["tool"] == "apply_sync_plan" && r["outcome"] == "denied")
+            .any(|r| r["tool"] == "save_profile" && r["outcome"] == "denied")
     );
 
     // Updating [mcp] in settings.toml updates effective access reported by get_capabilities and doctor.

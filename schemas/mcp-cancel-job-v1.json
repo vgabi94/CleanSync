@@ -1,0 +1,62 @@
+{
+  "name": "cancel_job",
+  "description": "Request cooperative cancellation for an active synchronization job by job_id.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "job_id": {
+        "description": "Active job identifier to cancel.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "job_id"
+    ],
+    "type": "object"
+  },
+  "outputSchema": {
+    "$defs": {
+      "JobState": {
+        "enum": [
+          "running",
+          "completed",
+          "cancelled",
+          "interrupted"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "cancelled": {
+        "type": "boolean"
+      },
+      "job_id": {
+        "type": "string"
+      },
+      "schema_version": {
+        "const": 1,
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "state": {
+        "$ref": "#/$defs/JobState"
+      }
+    },
+    "required": [
+      "schema_version",
+      "job_id",
+      "state",
+      "cancelled"
+    ],
+    "type": "object"
+  },
+  "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true
+  }
+}

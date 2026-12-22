@@ -259,6 +259,70 @@
       "properties": {
         "kind": {
           "type": "string",
+          "const": "execute"
+        },
+        "result": {
+          "$ref": "#/$defs/ExecutionResult"
+        }
+      },
+      "required": [
+        "kind",
+        "result"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "job_status"
+        },
+        "result": {
+          "$ref": "#/$defs/JobStatusResult"
+        }
+      },
+      "required": [
+        "kind",
+        "result"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "jobs_list"
+        },
+        "result": {
+          "$ref": "#/$defs/JobsListResult"
+        }
+      },
+      "required": [
+        "kind",
+        "result"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "cancel_job"
+        },
+        "result": {
+          "$ref": "#/$defs/CancelJobResult"
+        }
+      },
+      "required": [
+        "kind",
+        "result"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
           "const": "error"
         }
       },
@@ -378,6 +442,88 @@
             "kind"
           ]
         }
+      ]
+    },
+    "ActiveTransfer": {
+      "type": "object",
+      "properties": {
+        "bytes_copied": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "key": {
+          "$ref": "#/$defs/EntryKey"
+        },
+        "target": {
+          "$ref": "#/$defs/Side"
+        },
+        "total_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "key",
+        "target",
+        "bytes_copied",
+        "total_bytes"
+      ]
+    },
+    "ActivityItem": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "elapsed_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "elapsed_ms",
+        "path",
+        "action",
+        "error"
+      ]
+    },
+    "CancelJobResult": {
+      "type": "object",
+      "properties": {
+        "cancelled": {
+          "type": "boolean"
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "schema_version": {
+          "type": "integer",
+          "format": "uint8",
+          "const": 1,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "state": {
+          "$ref": "#/$defs/JobState"
+        }
+      },
+      "required": [
+        "schema_version",
+        "job_id",
+        "state",
+        "cancelled"
       ]
     },
     "Capabilities": {
@@ -737,6 +883,22 @@
         }
       ]
     },
+    "EntryKey": {
+      "description": "A relative filename alone is ambiguous in a multi-pair run.",
+      "type": "object",
+      "properties": {
+        "pair_id": {
+          "$ref": "#/$defs/PairId"
+        },
+        "relative_path": {
+          "$ref": "#/$defs/RelativePath"
+        }
+      },
+      "required": [
+        "pair_id",
+        "relative_path"
+      ]
+    },
     "EntryKind": {
       "type": "string",
       "enum": [
@@ -862,6 +1024,107 @@
         }
       ]
     },
+    "ExecutionResult": {
+      "type": "object",
+      "properties": {
+        "bytes_copied": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "copied_files": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "created_dirs": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "effective_copy_limit": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FailedItem"
+          }
+        },
+        "failed_count": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/SyncMode"
+        },
+        "outcome": {
+          "$ref": "#/$defs/RunOutcome"
+        },
+        "permanently_deleted": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "plan_id": {
+          "type": "string"
+        },
+        "schema_version": {
+          "type": "integer",
+          "format": "uint8",
+          "const": 1,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "skipped": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "state": {
+          "$ref": "#/$defs/JobState"
+        },
+        "trashed": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SyncError"
+          }
+        }
+      },
+      "required": [
+        "schema_version",
+        "job_id",
+        "plan_id",
+        "state",
+        "outcome",
+        "dry_run",
+        "mode",
+        "effective_copy_limit",
+        "created_dirs",
+        "copied_files",
+        "trashed",
+        "permanently_deleted",
+        "skipped",
+        "failed_count",
+        "bytes_copied",
+        "warnings",
+        "failed"
+      ]
+    },
     "Explanation": {
       "type": "object",
       "properties": {
@@ -904,6 +1167,25 @@
         "exclusion"
       ]
     },
+    "FailedItem": {
+      "type": "object",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/SyncError"
+        },
+        "pair_id": {
+          "$ref": "#/$defs/PairId"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pair_id",
+        "path",
+        "error"
+      ]
+    },
     "Item": {
       "type": "object",
       "properties": {
@@ -939,6 +1221,219 @@
         "path",
         "left",
         "right"
+      ]
+    },
+    "JobState": {
+      "type": "string",
+      "enum": [
+        "running",
+        "completed",
+        "cancelled",
+        "interrupted"
+      ]
+    },
+    "JobStatusResult": {
+      "type": "object",
+      "properties": {
+        "bytes_copied": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "completed_at_unix_s": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "copied_files": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "created_dirs": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "effective_copy_limit": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "failed_count": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/RunOutcome"
+        },
+        "permanently_deleted": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "plan_id": {
+          "type": "string"
+        },
+        "progress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TransferSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "schema_version": {
+          "type": "integer",
+          "format": "uint8",
+          "const": 1,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "skipped": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "started_at_unix_s": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "state": {
+          "$ref": "#/$defs/JobState"
+        },
+        "trashed": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SyncError"
+          }
+        }
+      },
+      "required": [
+        "schema_version",
+        "job_id",
+        "plan_id",
+        "state",
+        "outcome",
+        "dry_run",
+        "started_at_unix_s",
+        "completed_at_unix_s",
+        "effective_copy_limit",
+        "created_dirs",
+        "copied_files",
+        "trashed",
+        "permanently_deleted",
+        "skipped",
+        "failed_count",
+        "bytes_copied",
+        "warnings",
+        "progress"
+      ]
+    },
+    "JobSummaryItem": {
+      "type": "object",
+      "properties": {
+        "bytes_copied": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "completed_at_unix_s": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "copied_files": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "deleted_files": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "failed_count": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/SyncMode"
+        },
+        "outcome": {
+          "$ref": "#/$defs/RunOutcome"
+        },
+        "plan_id": {
+          "type": "string"
+        },
+        "profile_name": {
+          "type": "string"
+        },
+        "started_at_unix_s": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "state": {
+          "$ref": "#/$defs/JobState"
+        }
+      },
+      "required": [
+        "job_id",
+        "plan_id",
+        "profile_name",
+        "mode",
+        "state",
+        "outcome",
+        "started_at_unix_s",
+        "completed_at_unix_s",
+        "copied_files",
+        "deleted_files",
+        "failed_count",
+        "bytes_copied"
+      ]
+    },
+    "JobsListResult": {
+      "type": "object",
+      "properties": {
+        "jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JobSummaryItem"
+          }
+        },
+        "schema_version": {
+          "type": "integer",
+          "format": "uint8",
+          "const": 1,
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "schema_version",
+        "jobs"
       ]
     },
     "McpAccess": {
@@ -1051,6 +1546,18 @@
       "description": "Generated once when a pair is added. Reordering or editing its roots keeps this ID.",
       "type": "string",
       "format": "uuid"
+    },
+    "Phase": {
+      "type": "string",
+      "enum": [
+        "scanning",
+        "comparing",
+        "planning",
+        "transferring",
+        "verifying",
+        "paused",
+        "cancelling"
+      ]
     },
     "PlanChangeItem": {
       "type": "object",
@@ -1243,6 +1750,15 @@
         "rows"
       ]
     },
+    "RunOutcome": {
+      "type": "string",
+      "enum": [
+        "success",
+        "warning",
+        "error",
+        "cancelled"
+      ]
+    },
     "ScanResult": {
       "type": "object",
       "properties": {
@@ -1353,6 +1869,120 @@
         "mirror",
         "two_way",
         "custom"
+      ]
+    },
+    "TransferSnapshot": {
+      "description": "Snapshot consumed by frame 09 (Transfer monitor), CLI JSONL and MCP job status.",
+      "type": "object",
+      "properties": {
+        "active_files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ActiveTransfer"
+          }
+        },
+        "bytes_completed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "bytes_total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "current_bytes_per_sec": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "effective_copy_limit": {
+          "type": "integer",
+          "format": "uint",
+          "default": 0,
+          "minimum": 0
+        },
+        "elapsed_active_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "error_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "eta_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "items_completed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "items_total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "paused": {
+          "type": "boolean"
+        },
+        "phase": {
+          "$ref": "#/$defs/Phase"
+        },
+        "recent_activity": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ActivityItem"
+          }
+        },
+        "remaining_items": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "samples_60s": {
+          "description": "Bounded 60-second aggregate throughput history (bytes/sec per second, newest last).",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "skipped_items": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "job_id",
+        "phase",
+        "paused",
+        "items_completed",
+        "items_total",
+        "bytes_completed",
+        "bytes_total",
+        "remaining_items",
+        "skipped_items",
+        "error_count",
+        "elapsed_active_ms",
+        "current_bytes_per_sec",
+        "eta_seconds",
+        "effective_copy_limit",
+        "samples_60s",
+        "active_files",
+        "recent_activity"
       ]
     },
     "VerifyMethod": {

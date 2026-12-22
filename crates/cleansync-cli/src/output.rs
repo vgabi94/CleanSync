@@ -76,6 +76,18 @@ pub enum Body {
     PlanChanges {
         result: cleansync_api::inspection::PlanChangesResult,
     },
+    Execute {
+        result: cleansync_api::inspection::ExecutionResult,
+    },
+    JobStatus {
+        result: cleansync_api::inspection::JobStatusResult,
+    },
+    JobsList {
+        result: cleansync_api::inspection::JobsListResult,
+    },
+    CancelJob {
+        result: cleansync_api::inspection::CancelJobResult,
+    },
     Error,
 }
 
@@ -170,6 +182,14 @@ impl Body {
             }
             Self::Plan { result } => crate::inspection::print_plan_summary(out, result),
             Self::PlanChanges { result } => crate::inspection::print_plan_changes(out, result),
+            Self::Execute { result } => crate::inspection::print_execution(out, result),
+            Self::JobStatus { result } => crate::inspection::print_job_status(out, result),
+            Self::JobsList { result } => crate::inspection::print_jobs_list(out, result),
+            Self::CancelJob { result } => writeln!(
+                out,
+                "Job {} ({:?}, cancelled={})",
+                result.job_id, result.state, result.cancelled
+            ),
             Self::Error => Ok(()),
         }
     }
@@ -202,6 +222,25 @@ impl Format {
                 };
                 let error = SyncError::new(ErrorCode::VerificationFailed, message);
                 (Body::Verify { result }, vec![error], ExitCode::from(9))
+            }
+            Ok(Body::Execute { result }) if result.state == cleansync_api::JobState::Cancelled => {
+                let error = SyncError::new(ErrorCode::Cancelled, "Synchronization cancelled");
+                (Body::Execute { result }, vec![error], ExitCode::from(8))
+            }
+            Ok(Body::Execute { result }) if result.failed_count > 0 => {
+                let error = SyncError::new(
+                    ErrorCode::PartialCompletion,
+                    format!(
+                        "Synchronization finished with {} failed {}",
+                        result.failed_count,
+                        if result.failed_count == 1 {
+                            "item"
+                        } else {
+                            "items"
+                        }
+                    ),
+                );
+                (Body::Execute { result }, vec![error], ExitCode::from(6))
             }
             Ok(body) => (body, Vec::new(), ExitCode::SUCCESS),
             Err(error) => {

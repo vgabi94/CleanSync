@@ -56,7 +56,9 @@ impl TryFrom<String> for RelativePath {
 }
 
 /// A relative filename alone is ambiguous in a multi-pair run.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize, schemars::JsonSchema,
+)]
 pub struct EntryKey {
     pub pair_id: PairId,
     pub relative_path: RelativePath,

@@ -1,10 +1,15 @@
 //! Shared read-only requests for the CLI and the stdio server.
 mod compare;
+mod execute;
 mod page;
 mod plan;
 pub use compare::{
     CompareFilter, CompareInput, CompareItem, CompareResult, CompareRootSummary, ComparisonCounts,
     VerifyInput, VerifyMethod, VerifyResult,
+};
+pub use execute::{
+    ApplyPlanInput, CancelJobInput, CancelJobResult, ExecutionResult, FailedItem, JobStatusInput,
+    JobStatusResult, JobSummaryItem, JobsListInput, JobsListResult, SyncInput,
 };
 pub use page::{Item, Observation, ScanResult};
 pub use plan::{

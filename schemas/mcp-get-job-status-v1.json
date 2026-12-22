@@ -1,0 +1,446 @@
+{
+  "name": "get_job_status",
+  "description": "Inspect a running or completed synchronization job by job_id, including transfer progress when active.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "job_id": {
+        "description": "Job identifier returned by apply_sync_plan or `cleansync apply` / `sync`.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "job_id"
+    ],
+    "type": "object"
+  },
+  "outputSchema": {
+    "$defs": {
+      "ActiveTransfer": {
+        "properties": {
+          "bytes_copied": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "key": {
+            "$ref": "#/$defs/EntryKey"
+          },
+          "target": {
+            "$ref": "#/$defs/Side"
+          },
+          "total_bytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "target",
+          "bytes_copied",
+          "total_bytes"
+        ],
+        "type": "object"
+      },
+      "ActivityItem": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "elapsed_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "elapsed_ms",
+          "path",
+          "action",
+          "error"
+        ],
+        "type": "object"
+      },
+      "EntryKey": {
+        "description": "A relative filename alone is ambiguous in a multi-pair run.",
+        "properties": {
+          "pair_id": {
+            "$ref": "#/$defs/PairId"
+          },
+          "relative_path": {
+            "$ref": "#/$defs/RelativePath"
+          }
+        },
+        "required": [
+          "pair_id",
+          "relative_path"
+        ],
+        "type": "object"
+      },
+      "ErrorCode": {
+        "enum": [
+          "unexpected",
+          "invalid_arguments",
+          "permission_denied",
+          "path_unavailable",
+          "conflict",
+          "partial_completion",
+          "safety_check_failed",
+          "cancelled",
+          "verification_failed",
+          "stale_plan"
+        ],
+        "type": "string"
+      },
+      "ErrorLocation": {
+        "description": "A missing relative path indicates a problem with the root or pair itself.",
+        "properties": {
+          "pair_id": {
+            "$ref": "#/$defs/PairId"
+          },
+          "relative_path": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RelativePath"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "side": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Side"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "pair_id",
+          "side",
+          "relative_path"
+        ],
+        "type": "object"
+      },
+      "JobState": {
+        "enum": [
+          "running",
+          "completed",
+          "cancelled",
+          "interrupted"
+        ],
+        "type": "string"
+      },
+      "PairId": {
+        "description": "Generated once when a pair is added. Reordering or editing its roots keeps this ID.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "Phase": {
+        "enum": [
+          "scanning",
+          "comparing",
+          "planning",
+          "transferring",
+          "verifying",
+          "paused",
+          "cancelling"
+        ],
+        "type": "string"
+      },
+      "RelativePath": {
+        "description": "Canonical slash-separated wire path, always relative to a folder pair.\nThis lexical check cannot detect symlinks or replace filesystem revalidation.",
+        "type": "string"
+      },
+      "RunOutcome": {
+        "enum": [
+          "success",
+          "warning",
+          "error",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "Side": {
+        "enum": [
+          "left",
+          "right"
+        ],
+        "type": "string"
+      },
+      "SyncError": {
+        "properties": {
+          "code": {
+            "$ref": "#/$defs/ErrorCode"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ErrorLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "location"
+        ],
+        "type": "object"
+      },
+      "TransferSnapshot": {
+        "description": "Snapshot consumed by frame 09 (Transfer monitor), CLI JSONL and MCP job status.",
+        "properties": {
+          "active_files": {
+            "items": {
+              "$ref": "#/$defs/ActiveTransfer"
+            },
+            "type": "array"
+          },
+          "bytes_completed": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bytes_total": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "current_bytes_per_sec": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "effective_copy_limit": {
+            "default": 0,
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "elapsed_active_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "error_count": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "eta_seconds": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "items_completed": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "items_total": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "phase": {
+            "$ref": "#/$defs/Phase"
+          },
+          "recent_activity": {
+            "items": {
+              "$ref": "#/$defs/ActivityItem"
+            },
+            "type": "array"
+          },
+          "remaining_items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "samples_60s": {
+            "description": "Bounded 60-second aggregate throughput history (bytes/sec per second, newest last).",
+            "items": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "skipped_items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "job_id",
+          "phase",
+          "paused",
+          "items_completed",
+          "items_total",
+          "bytes_completed",
+          "bytes_total",
+          "remaining_items",
+          "skipped_items",
+          "error_count",
+          "elapsed_active_ms",
+          "current_bytes_per_sec",
+          "eta_seconds",
+          "effective_copy_limit",
+          "samples_60s",
+          "active_files",
+          "recent_activity"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "bytes_copied": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "completed_at_unix_s": {
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "copied_files": {
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "created_dirs": {
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "dry_run": {
+        "type": "boolean"
+      },
+      "effective_copy_limit": {
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "failed_count": {
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "job_id": {
+        "type": "string"
+      },
+      "outcome": {
+        "$ref": "#/$defs/RunOutcome"
+      },
+      "permanently_deleted": {
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "plan_id": {
+        "type": "string"
+      },
+      "progress": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/TransferSnapshot"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "schema_version": {
+        "const": 1,
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "skipped": {
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "started_at_unix_s": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "state": {
+        "$ref": "#/$defs/JobState"
+      },
+      "trashed": {
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "warnings": {
+        "items": {
+          "$ref": "#/$defs/SyncError"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "schema_version",
+      "job_id",
+      "plan_id",
+      "state",
+      "outcome",
+      "dry_run",
+      "started_at_unix_s",
+      "completed_at_unix_s",
+      "effective_copy_limit",
+      "created_dirs",
+      "copied_files",
+      "trashed",
+      "permanently_deleted",
+      "skipped",
+      "failed_count",
+      "bytes_copied",
+      "warnings",
+      "progress"
+    ],
+    "type": "object"
+  },
+  "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true
+  }
+}

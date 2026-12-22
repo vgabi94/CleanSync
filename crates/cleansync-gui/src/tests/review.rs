@@ -450,10 +450,15 @@ fn review_flow_supports_overrides_frames_01_04_14_and_explicit_approval() {
         }
         _ => panic!("expected ConfirmSync dialog"),
     };
-    // Click the modal's Synchronize button (second "Synchronize" button in accessibility tree).
+    // Click the modal's Synchronize button -> records human approval, runs Frame 09 transfer and shows Frame 11 Report!
     click(&ctx, &mut app, 1120., "Synchronize", 1);
-    assert!(matches!(&app.dialog, Some(Dialog::Message(t, _)) if t == "Plan approved"));
+    scanning::finish_transfer(&ctx, &mut app);
+    assert!(
+        matches!(&app.dialog, Some(Dialog::Report(rec)) if rec.copied_files.len() == 1 && rec.trashed.len() == 1)
+    );
     click(&ctx, &mut app, 1120., "Done", 0);
+    assert!(tree.path().join("dst/new.txt").exists());
+    assert!(!tree.path().join("dst/delete_me.txt").exists());
     let approval = store.load_approval(&approved_id).unwrap().unwrap();
     assert_eq!(approval.action_digest, digest);
     assert_eq!(approval.actor, cleansync_api::ApprovalActor::DesktopUser);

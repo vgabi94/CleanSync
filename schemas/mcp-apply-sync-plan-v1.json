@@ -1,0 +1,318 @@
+{
+  "name": "apply_sync_plan",
+  "description": "Revalidate and execute a stored sync plan under live MCP policy, human approval checks and cross-process write locks. Set dry_run=true to validate without modifying files.",
+  "inputSchema": {
+    "$defs": {
+      "CopyConcurrency": {
+        "anyOf": [
+          {
+            "enum": [
+              "auto"
+            ],
+            "type": "string"
+          },
+          {
+            "format": "uint",
+            "minimum": 1,
+            "type": "integer"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "allow_permanent": {
+        "default": false,
+        "description": "Explicitly authorize permanent deletion when the plan uses permanent policy.",
+        "type": "boolean"
+      },
+      "copy_concurrency": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/CopyConcurrency"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Override per-device copy concurrency (\"auto\" or 1..=64)."
+      },
+      "dry_run": {
+        "default": false,
+        "description": "Validate and preflight without modifying files or recording sync history.",
+        "type": "boolean"
+      },
+      "plan_id": {
+        "description": "Plan identifier returned by create_sync_plan or `cleansync plan`.",
+        "type": "string"
+      },
+      "timeout": {
+        "description": "Cooperative timeout in seconds. Zero cancels immediately.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "verify_after_copy": {
+        "description": "Override post-copy BLAKE3 verification.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "plan_id"
+    ],
+    "type": "object"
+  },
+  "outputSchema": {
+    "$defs": {
+      "ErrorCode": {
+        "enum": [
+          "unexpected",
+          "invalid_arguments",
+          "permission_denied",
+          "path_unavailable",
+          "conflict",
+          "partial_completion",
+          "safety_check_failed",
+          "cancelled",
+          "verification_failed",
+          "stale_plan"
+        ],
+        "type": "string"
+      },
+      "ErrorLocation": {
+        "description": "A missing relative path indicates a problem with the root or pair itself.",
+        "properties": {
+          "pair_id": {
+            "$ref": "#/$defs/PairId"
+          },
+          "relative_path": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RelativePath"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "side": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Side"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "pair_id",
+          "side",
+          "relative_path"
+        ],
+        "type": "object"
+      },
+      "FailedItem": {
+        "properties": {
+          "error": {
+            "$ref": "#/$defs/SyncError"
+          },
+          "pair_id": {
+            "$ref": "#/$defs/PairId"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pair_id",
+          "path",
+          "error"
+        ],
+        "type": "object"
+      },
+      "JobState": {
+        "enum": [
+          "running",
+          "completed",
+          "cancelled",
+          "interrupted"
+        ],
+        "type": "string"
+      },
+      "PairId": {
+        "description": "Generated once when a pair is added. Reordering or editing its roots keeps this ID.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "RelativePath": {
+        "description": "Canonical slash-separated wire path, always relative to a folder pair.\nThis lexical check cannot detect symlinks or replace filesystem revalidation.",
+        "type": "string"
+      },
+      "RunOutcome": {
+        "enum": [
+          "success",
+          "warning",
+          "error",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "Side": {
+        "enum": [
+          "left",
+          "right"
+        ],
+        "type": "string"
+      },
+      "SyncError": {
+        "properties": {
+          "code": {
+            "$ref": "#/$defs/ErrorCode"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ErrorLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "location"
+        ],
+        "type": "object"
+      },
+      "SyncMode": {
+        "enum": [
+          "update",
+          "mirror",
+          "two_way",
+          "custom"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "bytes_copied": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "copied_files": {
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "created_dirs": {
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "dry_run": {
+        "type": "boolean"
+      },
+      "effective_copy_limit": {
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "failed": {
+        "items": {
+          "$ref": "#/$defs/FailedItem"
+        },
+        "type": "array"
+      },
+      "failed_count": {
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "job_id": {
+        "type": "string"
+      },
+      "mode": {
+        "$ref": "#/$defs/SyncMode"
+      },
+      "outcome": {
+        "$ref": "#/$defs/RunOutcome"
+      },
+      "permanently_deleted": {
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "plan_id": {
+        "type": "string"
+      },
+      "schema_version": {
+        "const": 1,
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "skipped": {
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "state": {
+        "$ref": "#/$defs/JobState"
+      },
+      "trashed": {
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "warnings": {
+        "items": {
+          "$ref": "#/$defs/SyncError"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "schema_version",
+      "job_id",
+      "plan_id",
+      "state",
+      "outcome",
+      "dry_run",
+      "mode",
+      "effective_copy_limit",
+      "created_dirs",
+      "copied_files",
+      "trashed",
+      "permanently_deleted",
+      "skipped",
+      "failed_count",
+      "bytes_copied",
+      "warnings",
+      "failed"
+    ],
+    "type": "object"
+  },
+  "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": false
+  }
+}

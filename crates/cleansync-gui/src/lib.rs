@@ -11,13 +11,15 @@ mod table;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod transfer;
 mod workspace;
 
-use cleansync_api::{DesktopLayout, PortableState};
+use cleansync_api::{DesktopLayout, OsTrashAdapter, PortableState, TrashAdapter};
 use controls::Icon;
 use eframe::egui::{self, Frame, Ui, Vec2, vec2};
 use layout::*;
 use sample::Preview;
+use std::sync::Arc;
 
 fn app_icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon/cleansync.png"))
@@ -60,6 +62,9 @@ enum Dialog {
     EditPairs(editors::Pairs),
     Filters(editors::FilterDraft),
     Scanning(scan::Job),
+    Transferring(transfer::TransferJob),
+    Interrupted(transfer::InterruptedDraft),
+    Report(cleansync_api::RunRecord),
     Ignored(scan::Explanation),
     NewProfile(String),
     Message(String, String),
@@ -84,6 +89,7 @@ struct Desktop {
     state: Result<PortableState, String>,
     profiles: Vec<Session>,
     picker: controls::Picker,
+    trash: Arc<dyn TrashAdapter>,
     selected: usize,
     preview: Preview,
     normal_size: Vec2,
@@ -110,6 +116,7 @@ impl Desktop {
             state,
             profiles: vec![Session::new("Untitled".into())],
             picker: controls::pick_folder,
+            trash: Arc::new(OsTrashAdapter),
             selected: 0,
             preview: Preview::empty(respect),
             normal_size: vec2(layout.width, layout.height),
@@ -135,6 +142,7 @@ impl Desktop {
             return;
         }
         self.poll_scan(ui.ctx());
+        self.poll_transfer(ui.ctx());
         if let Some(view) = &mut self.preview.scan
             && let Err(message) = view.poll(ui.ctx())
         {

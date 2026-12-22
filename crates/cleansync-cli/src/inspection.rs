@@ -5,14 +5,16 @@ use std::{
 
 use clap::{Args, Subcommand, ValueEnum};
 use cleansync_api::{
-    Action, Comparison, ConflictReason, DeletionPolicy, Difference, EntryKind, ErrorCode,
-    Exclusion, FilterOptions, PairId, Side, SyncError, SyncMode,
+    Action, Comparison, ConflictReason, CopyConcurrency, DeletionPolicy, Difference, EntryKind,
+    ErrorCode, Exclusion, FilterOptions, PairId, Side, SyncError, SyncMode,
     inspection::{
-        self, ActionFilter, CompareFilter, CompareInput, CompareItem, CompareResult,
-        ComparisonCounts, CreatePlanInput, ExplainInput, GetPlanInput, ListChangesInput,
-        Observation, Overrides, PlanChangesResult, PlanSummary, ScanInput, ScanResult, VerifyInput,
-        VerifyMethod, VerifyResult, approve_plan_cli,
+        self, ActionFilter, ApplyPlanInput, CancelJobInput, CompareFilter, CompareInput,
+        CompareItem, CompareResult, ComparisonCounts, CreatePlanInput, ExecutionResult,
+        ExplainInput, GetPlanInput, JobStatusInput, JobStatusResult, JobsListInput, JobsListResult,
+        ListChangesInput, Observation, Overrides, PlanChangesResult, PlanSummary, ScanInput,
+        ScanResult, SyncInput, VerifyInput, VerifyMethod, VerifyResult, approve_plan_cli,
     },
+    validate_copy_concurrency,
 };
 
 use crate::{Command, output::Body};
@@ -335,6 +337,123 @@ enum PlanSubcommand {
 }
 
 #[derive(Args)]
+pub struct ApplyCmd {
+    /// Plan identifier returned by `cleansync plan`.
+    plan_id: String,
+    /// Validate and preflight without modifying any files or sync history.
+    #[arg(long)]
+    dry_run: bool,
+    /// Copy concurrency per device: "auto" or an integer 1..=64.
+    #[arg(long, value_name = "AUTO|N")]
+    copy_concurrency: Option<String>,
+    /// Verify copied files with BLAKE3 before replacement.
+    #[arg(long)]
+    verify: bool,
+    /// Explicitly authorize permanent deletion when the plan uses permanent policy.
+    #[arg(long)]
+    allow_permanent: bool,
+    /// Cooperative timeout in seconds. Zero cancels immediately.
+    #[arg(long, value_name = "SECONDS")]
+    timeout: Option<u32>,
+}
+
+#[derive(Args)]
+pub struct SyncCmd {
+    /// Source folder to synchronize.
+    #[arg(
+        required_unless_present = "profile",
+        requires = "right",
+        conflicts_with = "profile"
+    )]
+    left: Option<PathBuf>,
+    /// Destination folder to synchronize.
+    #[arg(
+        required_unless_present = "profile",
+        requires = "left",
+        conflicts_with = "profile"
+    )]
+    right: Option<PathBuf>,
+    /// Read pairs and defaults from a TOML profile file.
+    #[arg(long, value_name = "FILE")]
+    profile: Option<PathBuf>,
+    /// Skip one profile pair by UUID. Repeat to skip more.
+    #[arg(long, requires = "profile")]
+    exclude_pair: Vec<PairId>,
+    /// Sync mode (update or mirror). Defaults to profile mode or update.
+    #[arg(long, value_enum)]
+    mode: Option<CliSyncMode>,
+    /// Override comparison method.
+    #[arg(long, value_enum)]
+    method: Option<CliComparison>,
+    /// Override deletion policy (trash or permanent).
+    #[arg(long, value_enum)]
+    deletion_policy: Option<CliDeletionPolicy>,
+    /// Validate and preflight without modifying any files or sync history.
+    #[arg(long)]
+    dry_run: bool,
+    /// Copy concurrency per device: "auto" or an integer 1..=64.
+    #[arg(long, value_name = "AUTO|N")]
+    copy_concurrency: Option<String>,
+    /// Verify copied files with BLAKE3 before replacement.
+    #[arg(long)]
+    verify: bool,
+    /// Explicitly authorize permanent deletion when using permanent policy.
+    #[arg(long)]
+    allow_permanent: bool,
+    #[command(flatten)]
+    options: Options,
+}
+
+#[derive(Args)]
+pub struct JobsCmd {
+    #[command(subcommand)]
+    subcommand: JobsSubcommand,
+}
+
+#[derive(Subcommand)]
+enum JobsSubcommand {
+    /// List recent synchronization jobs.
+    List {
+        /// Maximum number of jobs to return (1..=200, default 20).
+        #[arg(long)]
+        limit: Option<u16>,
+    },
+    /// Show status and counts for one synchronization job.
+    Status {
+        /// Job identifier returned by `apply` or `sync`.
+        job_id: String,
+    },
+    /// Cancel a running synchronization job.
+    Cancel {
+        /// Job identifier to cancel.
+        job_id: String,
+    },
+}
+
+fn parse_copy_concurrency(raw: Option<String>) -> Result<Option<CopyConcurrency>, SyncError> {
+    let Some(text) = raw else {
+        return Ok(None);
+    };
+    let trimmed = text.trim();
+    let parsed = if trimmed.eq_ignore_ascii_case("auto") {
+        CopyConcurrency::Auto
+    } else if let Ok(n) = trimmed.parse::<usize>()
+        && let Some(nz) = std::num::NonZeroUsize::new(n)
+    {
+        CopyConcurrency::Fixed(nz)
+    } else {
+        return Err(SyncError::new(
+            ErrorCode::InvalidArguments,
+            format!(
+                "Invalid copy concurrency \"{trimmed}\" (supported: \"auto\" or 1..={})",
+                cleansync_api::MAX_FIXED_COPY_CONCURRENCY
+            ),
+        ));
+    };
+    validate_copy_concurrency(parsed).map(Some)
+}
+
+#[derive(Args)]
 pub struct Explain {
     /// Path within the selection. May be hypothetical.
     path: PathBuf,
@@ -488,6 +607,60 @@ pub fn run(command: Command, data_dir: PathBuf, options: FilterOptions) -> Resul
                 approve_plan_cli(&data_dir, &plan_id, digest.as_deref())
                     .map(|result| Body::Plan { result })
             }
+        },
+        Command::Apply(apply) => {
+            let copy_concurrency = parse_copy_concurrency(apply.copy_concurrency)?;
+            let input = ApplyPlanInput {
+                plan_id: apply.plan_id,
+                dry_run: apply.dry_run,
+                copy_concurrency,
+                verify_after_copy: apply.verify.then_some(true),
+                allow_permanent: apply.allow_permanent,
+                timeout: apply.timeout,
+            };
+            runtime.block_on(inspection::run(input.timeout, stop, move |cancel| {
+                input
+                    .execute_cli(&data_dir, options, cancel, |_| {})
+                    .map(|result| Body::Execute { result })
+            }))
+        }
+        Command::Sync(sync) => {
+            let copy_concurrency = parse_copy_concurrency(sync.copy_concurrency)?;
+            let input = SyncInput {
+                left: sync.left,
+                right: sync.right,
+                profile: sync.profile,
+                exclude_pairs: sync.exclude_pair.into_iter().collect(),
+                mode: sync.mode.map(Into::into),
+                method: sync.method.map(Into::into),
+                deletion_policy: sync.deletion_policy.map(Into::into),
+                confirm_deletions: None,
+                dry_run: sync.dry_run,
+                copy_concurrency,
+                verify_after_copy: sync.verify.then_some(true),
+                allow_permanent: sync.allow_permanent,
+                overrides: sync.options.into(),
+            };
+            runtime.block_on(inspection::run(
+                input.overrides.timeout,
+                stop,
+                move |cancel| {
+                    input
+                        .execute_cli(&data_dir, options, cancel, |_| {})
+                        .map(|result| Body::Execute { result })
+                },
+            ))
+        }
+        Command::Jobs(jobs) => match jobs.subcommand {
+            JobsSubcommand::List { limit } => JobsListInput { limit }
+                .execute(&data_dir, None)
+                .map(|result| Body::JobsList { result }),
+            JobsSubcommand::Status { job_id } => JobStatusInput { job_id }
+                .execute(&data_dir, None)
+                .map(|result| Body::JobStatus { result }),
+            JobsSubcommand::Cancel { job_id } => CancelJobInput { job_id }
+                .execute(&data_dir, None)
+                .map(|result| Body::CancelJob { result }),
         },
         _ => unreachable!("expected an inspection command"),
     }
@@ -720,6 +893,68 @@ pub fn print_verify(out: &mut impl Write, result: &VerifyResult) -> io::Result<(
     print_compare_items(out, &result.entries)?;
     if let Some(cursor) = &result.next_cursor {
         writeln!(out, "Next cursor: {cursor}")?;
+    }
+    Ok(())
+}
+
+pub fn print_execution(out: &mut impl Write, result: &ExecutionResult) -> io::Result<()> {
+    let prefix = if result.dry_run { "Dry run " } else { "" };
+    writeln!(
+        out,
+        "{prefix}Job {} ({:?}, {:?}): {} copied, {} dirs, {} trashed, {} deleted, {} skipped, {} failed ({} bytes, limit {})",
+        result.job_id,
+        result.state,
+        result.outcome,
+        result.copied_files,
+        result.created_dirs,
+        result.trashed,
+        result.permanently_deleted,
+        result.skipped,
+        result.failed_count,
+        result.bytes_copied,
+        result.effective_copy_limit
+    )?;
+    for f in &result.failed {
+        writeln!(out, "Failed: {} ({})", f.path, f.error)?;
+    }
+    for w in &result.warnings {
+        writeln!(out, "Warning: {w}")?;
+    }
+    Ok(())
+}
+
+pub fn print_job_status(out: &mut impl Write, result: &JobStatusResult) -> io::Result<()> {
+    writeln!(
+        out,
+        "Job {} (plan {}): {:?}, {:?} — {} copied, {} trashed, {} deleted, {} failed, {} bytes",
+        result.job_id,
+        result.plan_id,
+        result.state,
+        result.outcome,
+        result.copied_files,
+        result.trashed,
+        result.permanently_deleted,
+        result.failed_count,
+        result.bytes_copied
+    )
+}
+
+pub fn print_jobs_list(out: &mut impl Write, result: &JobsListResult) -> io::Result<()> {
+    if result.jobs.is_empty() {
+        return writeln!(out, "No jobs recorded.");
+    }
+    for j in &result.jobs {
+        writeln!(
+            out,
+            "{}  {}  {:?}  {:?}  {} copied  {} deleted  {} failed",
+            j.job_id,
+            j.profile_name,
+            j.state,
+            j.outcome,
+            j.copied_files,
+            j.deleted_files,
+            j.failed_count
+        )?;
     }
     Ok(())
 }

@@ -5,6 +5,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+struct SandboxedTrash(std::path::PathBuf);
+impl cleansync_api::TrashAdapter for SandboxedTrash {
+    fn move_to_trash(&self, path: &std::path::Path) -> Result<(), cleansync_api::SyncError> {
+        fs::create_dir_all(&self.0).unwrap();
+        let n = fs::read_dir(&self.0).unwrap().count();
+        let dst = self.0.join(format!(
+            "{n}_{}",
+            path.file_name().unwrap().to_string_lossy()
+        ));
+        fs::rename(path, dst).map_err(|e| {
+            cleansync_api::SyncError::new(cleansync_api::ErrorCode::Unexpected, e.to_string())
+        })
+    }
+}
+
 pub(super) fn setup() -> (Context, Desktop, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let (state, _) = PortableState::open(dir.path().into()).unwrap();
@@ -13,7 +28,20 @@ pub(super) fn setup() -> (Context, Desktop, tempfile::TempDir) {
     ctx.enable_accesskit();
     let mut app = Desktop::new(Ok(state));
     app.picker = |name| Some(name.to_ascii_lowercase().into());
+    app.trash = Arc::new(SandboxedTrash(dir.path().join(".test-trash")));
     (ctx, app, dir)
+}
+
+pub(super) fn finish_transfer(ctx: &Context, app: &mut Desktop) {
+    let start = Instant::now();
+    while matches!(app.dialog, Some(Dialog::Transferring(_))) {
+        let _ = window(ctx, app, 1120., 660., 1., vec![]);
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "transfer stalled"
+        );
+        std::thread::yield_now();
+    }
 }
 
 pub(super) fn finish(ctx: &Context, app: &mut Desktop) {

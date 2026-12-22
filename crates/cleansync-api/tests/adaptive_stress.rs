@@ -574,6 +574,7 @@ fn fault_injection_cancellation_and_recovery_preserve_data_and_reclaim_resources
             warnings: vec![],
             bytes_copied: 0,
             dry_run: false,
+            effective_copy_limit: 1,
         })
         .unwrap();
     assert_eq!(cleanup_staging_files(&dst1).unwrap(), 1);

@@ -3,11 +3,12 @@
 use std::path::PathBuf;
 
 use cleansync_api::{
-    ErrorCode, FilterOptions, McpAccess, McpPolicy, PortableState, SCHEMA_VERSION, SyncError,
-    VERSION, audit_mcp_tool,
+    ActiveJobRegistry, ErrorCode, FilterOptions, McpAccess, McpPolicy, PortableState,
+    SCHEMA_VERSION, SyncError, VERSION, audit_mcp_tool,
     inspection::{
-        self, CompareInput, CompareResult, CreatePlanInput, ExplainInput, Explanation,
-        GetPlanInput, ListChangesInput, PlanChangesResult, PlanSummary, ScanInput, ScanResult,
+        self, ApplyPlanInput, CancelJobInput, CancelJobResult, CompareInput, CompareResult,
+        CreatePlanInput, ExecutionResult, ExplainInput, Explanation, GetPlanInput, JobStatusInput,
+        JobStatusResult, ListChangesInput, PlanChangesResult, PlanSummary, ScanInput, ScanResult,
         VerifyInput, VerifyResult,
     },
 };
@@ -31,6 +32,9 @@ const VERIFY: &str = "verify_sync";
 const CREATE_PLAN: &str = "create_sync_plan";
 const GET_PLAN: &str = "get_sync_plan";
 const LIST_CHANGES: &str = "list_changes";
+const APPLY_PLAN: &str = "apply_sync_plan";
+const GET_JOB_STATUS: &str = "get_job_status";
+const CANCEL_JOB: &str = "cancel_job";
 const GET_CAPABILITIES: &str = "get_capabilities";
 
 #[derive(Deserialize, JsonSchema)]
@@ -61,6 +65,9 @@ pub fn capabilities(policy: &McpPolicy) -> Capabilities {
             CREATE_PLAN,
             GET_PLAN,
             LIST_CHANGES,
+            APPLY_PLAN,
+            GET_JOB_STATUS,
+            CANCEL_JOB,
         ],
     }
 }
@@ -85,6 +92,7 @@ struct CleanSync {
     data_dir: PathBuf,
     options: FilterOptions,
     scans: tokio::sync::Semaphore,
+    jobs: ActiveJobRegistry,
 }
 
 impl CleanSync {
@@ -186,6 +194,39 @@ impl CleanSync {
                 })
                 .await
             }
+            APPLY_PLAN => {
+                let input: ApplyPlanInput = parse(args)?;
+                let data_dir = self.data_dir.clone();
+                let registry = self.jobs.clone();
+                inspection::run(input.timeout, stop, move |cancel| {
+                    input
+                        .execute_mcp(&data_dir, options, &registry, cancel)
+                        .map(|result| json!(result))
+                })
+                .await
+            }
+            GET_JOB_STATUS => {
+                let input: JobStatusInput = parse(args)?;
+                let data_dir = self.data_dir.clone();
+                let registry = self.jobs.clone();
+                inspection::run(None, stop, move |_| {
+                    input
+                        .execute(&data_dir, Some(&registry))
+                        .map(|result| json!(result))
+                })
+                .await
+            }
+            CANCEL_JOB => {
+                let input: CancelJobInput = parse(args)?;
+                let data_dir = self.data_dir.clone();
+                let registry = self.jobs.clone();
+                inspection::run(None, stop, move |_| {
+                    input
+                        .execute(&data_dir, Some(&registry))
+                        .map(|result| json!(result))
+                })
+                .await
+            }
             EXPLAIN => {
                 let input: ExplainInput = parse(args)?;
                 inspection::run(input.overrides.timeout, stop, move |cancel| {
@@ -259,7 +300,25 @@ impl ServerHandler for CleanSync {
                 serde_json::Map::new())
                 .with_input_schema::<ListChangesInput>()
                 .with_output_schema::<PlanChangesResult>()
-                .with_annotations(read_only),
+                .with_annotations(read_only.clone()),
+            Tool::new(APPLY_PLAN,
+                "Revalidate and execute a stored sync plan under live MCP policy, human approval checks and cross-process write locks. Set dry_run=true to validate without modifying files.",
+                serde_json::Map::new())
+                .with_input_schema::<ApplyPlanInput>()
+                .with_output_schema::<ExecutionResult>()
+                .with_annotations(ToolAnnotations::new().read_only(false).destructive(true).idempotent(false)),
+            Tool::new(GET_JOB_STATUS,
+                "Inspect a running or completed synchronization job by job_id, including transfer progress when active.",
+                serde_json::Map::new())
+                .with_input_schema::<JobStatusInput>()
+                .with_output_schema::<JobStatusResult>()
+                .with_annotations(read_only.clone()),
+            Tool::new(CANCEL_JOB,
+                "Request cooperative cancellation for an active synchronization job by job_id.",
+                serde_json::Map::new())
+                .with_input_schema::<CancelJobInput>()
+                .with_output_schema::<CancelJobResult>()
+                .with_annotations(ToolAnnotations::new().read_only(false).destructive(false).idempotent(true)),
         ]))
     }
 
@@ -305,6 +364,7 @@ pub fn serve(data_dir: PathBuf, options: FilterOptions) -> Result<(), Box<dyn st
             data_dir,
             options,
             scans: tokio::sync::Semaphore::new(1),
+            jobs: ActiveJobRegistry::default(),
         }
         .serve(stdio_pipes())
         .await?;

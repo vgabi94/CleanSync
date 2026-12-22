@@ -1,22 +1,24 @@
 //! Job coordinator, transfer monitor telemetry (frame 09) and safe plan execution.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     path::Path,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Instant,
 };
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Action, ActiveTransfer, CancellationToken, CopyBackend, CopyConcurrency, CopyOptions,
     DeletionPolicy, EntryKey, ErrorCode, FilterOptions, HistoryStore, JobState, Phase, PlanStore,
     RemoveOptions, RunOutcome, RunRecord, ScanOutcome, Side, SyncError, TrashAdapter,
-    execute_copies, execute_deletions, plan_store::now_unix_s, preflight_destinations,
+    ValidatedPlan, execute_copies, execute_deletions, plan_store::now_unix_s,
+    preflight_destinations, validate_copy_concurrency,
 };
 
 const MAX_ACTIVITY_ENTRIES: usize = 200;
@@ -45,7 +47,7 @@ impl MonotonicClock for SystemClock {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ActivityItem {
     pub elapsed_ms: u64,
     pub path: String,
@@ -54,7 +56,7 @@ pub struct ActivityItem {
 }
 
 /// Snapshot consumed by frame 09 (Transfer monitor), CLI JSONL and MCP job status.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TransferSnapshot {
     pub job_id: String,
     pub phase: Phase,
@@ -69,10 +71,86 @@ pub struct TransferSnapshot {
     pub elapsed_active_ms: u64,
     pub current_bytes_per_sec: u64,
     pub eta_seconds: Option<u64>,
+    #[serde(default)]
+    pub effective_copy_limit: usize,
     /// Bounded 60-second aggregate throughput history (bytes/sec per second, newest last).
     pub samples_60s: Vec<u64>,
     pub active_files: Vec<ActiveTransfer>,
     pub recent_activity: Vec<ActivityItem>,
+}
+
+/// Thread-safe registry tracking live jobs within a server or desktop process
+/// so status queries and cancellation requests reach running transfers.
+#[derive(Clone, Default)]
+pub struct ActiveJobRegistry {
+    jobs: Arc<Mutex<HashMap<String, ActiveJobEntry>>>,
+}
+
+#[derive(Clone)]
+struct ActiveJobEntry {
+    plan_id: String,
+    started_at_unix_s: i64,
+    cancel: CancellationToken,
+    snapshot: Arc<Mutex<TransferSnapshot>>,
+}
+
+impl ActiveJobRegistry {
+    pub fn register(
+        &self,
+        job_id: String,
+        plan_id: String,
+        started_at_unix_s: i64,
+        cancel: CancellationToken,
+        initial: TransferSnapshot,
+    ) {
+        self.jobs.lock().unwrap().insert(
+            job_id,
+            ActiveJobEntry {
+                plan_id,
+                started_at_unix_s,
+                cancel,
+                snapshot: Arc::new(Mutex::new(initial)),
+            },
+        );
+    }
+
+    pub fn update(&self, job_id: &str, snap: TransferSnapshot) {
+        if let Some(entry) = self.jobs.lock().unwrap().get(job_id) {
+            *entry.snapshot.lock().unwrap() = snap;
+        }
+    }
+
+    pub fn remove(&self, job_id: &str) {
+        self.jobs.lock().unwrap().remove(job_id);
+    }
+
+    pub fn snapshot(&self, job_id: &str) -> Option<(String, i64, TransferSnapshot)> {
+        let map = self.jobs.lock().unwrap();
+        let entry = map.get(job_id)?;
+        Some((
+            entry.plan_id.clone(),
+            entry.started_at_unix_s,
+            entry.snapshot.lock().unwrap().clone(),
+        ))
+    }
+
+    pub fn cancel(&self, job_id: &str) -> bool {
+        if let Some(entry) = self.jobs.lock().unwrap().get(job_id) {
+            entry.cancel.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn list_ids(&self) -> Vec<(String, String, i64)> {
+        self.jobs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, e)| (id.clone(), e.plan_id.clone(), e.started_at_unix_s))
+            .collect()
+    }
 }
 
 /// Bounded aggregate + per-worker telemetry tracker with pause exclusion and
@@ -247,6 +325,7 @@ impl TransferTracker {
             elapsed_active_ms,
             current_bytes_per_sec,
             eta_seconds,
+            effective_copy_limit: 1,
             samples_60s: samples,
             active_files: self.active.values().cloned().collect(),
             recent_activity: self.recent.iter().cloned().collect(),
@@ -259,6 +338,7 @@ pub struct ExecuteOptions {
     pub profile_id: Option<String>,
     pub dry_run: bool,
     pub allow_permanent: bool,
+    pub require_approval_override: bool,
     pub concurrency: Option<CopyConcurrency>,
     pub verify_after_copy: Option<bool>,
     pub now_unix_s: Option<i64>,
@@ -279,27 +359,112 @@ pub fn execute_plan(
     cancel: &CancellationToken,
     on_progress: impl Fn(TransferSnapshot) + Send + Sync,
 ) -> Result<RunRecord, SyncError> {
+    if let Some(conc) = options.concurrency {
+        validate_copy_concurrency(conc)?;
+    }
     let start_s = options.now_unix_s.unwrap_or_else(now_unix_s);
     let store = PlanStore::open(data_dir)?;
+    if options.dry_run {
+        cancel.check()?;
+        let stored = store.load(plan_id)?;
+        let plan = &stored.plan;
+        if plan.is_expired(start_s) {
+            return Err(SyncError::new(
+                ErrorCode::StalePlan,
+                format!("Plan {plan_id} expired. Run compare and create a new plan."),
+            ));
+        }
+        let _ = preflight_destinations(plan, copy_backend, &Default::default())?;
+        return Ok(RunRecord {
+            schema_version: crate::SCHEMA_VERSION,
+            job_id: next_job_id(start_s),
+            plan_id: plan.plan_id.clone(),
+            profile_id: options.profile_id.clone(),
+            profile_name: plan.profile.name.clone(),
+            mode: plan.profile.mode,
+            started_at_unix_s: start_s,
+            completed_at_unix_s: Some(options.now_unix_s.unwrap_or_else(now_unix_s)),
+            state: JobState::Completed,
+            outcome: RunOutcome::classify(false, 0, plan.warnings.len()),
+            copied_files: Vec::new(),
+            created_dirs: Vec::new(),
+            trashed: Vec::new(),
+            permanently_deleted: Vec::new(),
+            skipped: Vec::new(),
+            failed: Vec::new(),
+            warnings: plan.warnings.clone(),
+            bytes_copied: 0,
+            dry_run: true,
+            effective_copy_limit: match options
+                .concurrency
+                .unwrap_or(plan.profile.performance.copy_concurrency)
+            {
+                CopyConcurrency::Auto => 1,
+                CopyConcurrency::Fixed(n) => n.get(),
+            },
+        });
+    }
+
     let validated = store.revalidate(
         plan_id,
         &options.filter_options,
         start_s,
-        !options.dry_run && false,
+        options.require_approval_override,
         cancel,
     )?;
-    let plan = &validated.plan;
+    execute_validated_plan(
+        data_dir,
+        &validated,
+        options,
+        copy_backend,
+        trash,
+        clock,
+        cancel,
+        None,
+        on_progress,
+    )
+}
 
+fn next_job_id(start_s: i64) -> String {
     static NEXT_JOB: AtomicU64 = AtomicU64::new(1);
-    let job_id = format!(
+    format!(
         "job_{}_{}_{}",
         std::process::id(),
         start_s.max(0),
         NEXT_JOB.fetch_add(1, Ordering::Relaxed)
-    );
+    )
+}
+
+/// Execute an already-validated (and write-locked) plan, optionally publishing
+/// live progress into an `ActiveJobRegistry`.
+#[allow(clippy::too_many_arguments)]
+pub fn execute_validated_plan(
+    data_dir: &Path,
+    validated: &ValidatedPlan,
+    options: &ExecuteOptions,
+    copy_backend: &(dyn CopyBackend + Sync),
+    trash: &dyn TrashAdapter,
+    clock: &dyn MonotonicClock,
+    cancel: &CancellationToken,
+    registry: Option<&ActiveJobRegistry>,
+    on_progress: impl Fn(TransferSnapshot) + Send + Sync,
+) -> Result<RunRecord, SyncError> {
+    if let Some(conc) = options.concurrency {
+        validate_copy_concurrency(conc)?;
+    }
+    let start_s = options.now_unix_s.unwrap_or_else(now_unix_s);
+    let plan = &validated.plan;
+    let job_id = next_job_id(start_s);
 
     let counts = plan.counts();
     let total_ops = counts.total_changes() as u64;
+    let initial_limit = match options
+        .concurrency
+        .unwrap_or(plan.profile.performance.copy_concurrency)
+    {
+        CopyConcurrency::Auto => 1,
+        CopyConcurrency::Fixed(n) => n.get(),
+    };
     let mut record = RunRecord {
         schema_version: crate::SCHEMA_VERSION,
         job_id: job_id.clone(),
@@ -320,6 +485,7 @@ pub fn execute_plan(
         warnings: plan.warnings.clone(),
         bytes_copied: 0,
         dry_run: options.dry_run,
+        effective_copy_limit: initial_limit,
     };
 
     // Dry runs validate, preflight, emit summary and touch zero files or profile history.
@@ -341,6 +507,26 @@ pub fn execute_plan(
         plan.transfer_bytes,
         clock.now_ms(),
     ));
+    if let Some(reg) = registry {
+        let mut init = tracker.lock().unwrap().snapshot(clock.now_ms());
+        init.effective_copy_limit = initial_limit;
+        reg.register(
+            job_id.clone(),
+            plan.plan_id.clone(),
+            start_s,
+            cancel.clone(),
+            init,
+        );
+    }
+    struct RegistryGuard<'a>(Option<(&'a ActiveJobRegistry, String)>);
+    impl Drop for RegistryGuard<'_> {
+        fn drop(&mut self) {
+            if let Some((reg, id)) = &self.0 {
+                reg.remove(id);
+            }
+        }
+    }
+    let _reg_guard = RegistryGuard(registry.map(|r| (r, job_id.clone())));
     let expected_sizes: BTreeMap<_, u64> = plan
         .items
         .iter()
@@ -371,8 +557,12 @@ pub fn execute_plan(
             t.set_paused(cancel.is_paused(), clock.now_ms());
             let total = expected_sizes.get(key).copied().unwrap_or(delta);
             t.record_bytes(key, total, delta, clock.now_ms());
-            let snap = t.snapshot(clock.now_ms());
+            let mut snap = t.snapshot(clock.now_ms());
+            snap.effective_copy_limit = initial_limit;
             drop(t);
+            if let Some(reg) = registry {
+                reg.update(&job_id, snap.clone());
+            }
             on_progress(snap);
         },
     );
@@ -401,11 +591,16 @@ pub fn execute_plan(
             record.created_dirs = copy_report.created_dirs;
             record.copied_files = copy_report.copied_files;
             record.bytes_copied = copy_report.bytes_copied;
+            record.effective_copy_limit = copy_report.effective_limit;
             record.skipped.extend(copy_report.skipped);
             record.failed.extend(copy_report.failed);
             halted_pairs = copy_report.halted_pairs;
-            let snap = t.snapshot(clock.now_ms());
+            let mut snap = t.snapshot(clock.now_ms());
+            snap.effective_copy_limit = copy_report.effective_limit;
             drop(t);
+            if let Some(reg) = registry {
+                reg.update(&job_id, snap.clone());
+            }
             on_progress(snap);
         }
         Err(err) if err.code == ErrorCode::Cancelled => {

@@ -99,13 +99,18 @@ impl Desktop {
             Dialog::EditPairs(_) => "Edit profile",
             Dialog::Filters(_) => "Filters",
             Dialog::Scanning(_) => "Comparing folders",
+            Dialog::Transferring(_) => "Transfer",
+            Dialog::Interrupted(_) => "Interrupted",
+            Dialog::Report(_) => "Report",
             Dialog::Ignored(_) => "Ignored path",
             Dialog::NewProfile(_) => "New profile",
             Dialog::Message(name, _) => name.as_str(),
         };
         let title = title.to_owned();
         let mut close = false;
-        let width: f32 = if matches!(view, Dialog::EditPairs(_) | Dialog::License(_)) {
+        let width: f32 = if matches!(view, Dialog::Transferring(_)) {
+            1060.0_f32.min(ctx.content_rect().width() - 32.0).max(440.0)
+        } else if matches!(view, Dialog::EditPairs(_) | Dialog::License(_)) {
             548.
         } else {
             444.
@@ -198,19 +203,12 @@ impl Desktop {
                                         )
                                     }) {
                                         Ok(_) => {
-                                            self.dialog = Some(Dialog::Message(
-                                                "Plan approved".into(),
-                                                format!(
-                                                    "Plan {} approved for {} ({} changes, {} to transfer).\n\nFile transfer execution arrives in N19–N22.",
-                                                    draft.plan.plan_id,
-                                                    match draft.plan.profile.mode {
-                                                        SyncMode::Mirror => "Mirror",
-                                                        _ => "Update",
-                                                    },
-                                                    draft.plan.counts().total_changes(),
-                                                    review::bytes(draft.plan.transfer_bytes),
-                                                ),
-                                            ));
+                                            let plan = draft.plan.clone();
+                                            self.start_transfer(
+                                                ctx,
+                                                &plan,
+                                                cleansync_api::CancellationToken::default(),
+                                            );
                                         }
                                         Err(error) => {
                                             self.dialog = Some(Dialog::Message(
@@ -251,6 +249,25 @@ impl Desktop {
                             close |= draft.save(ui, self);
                         } else if let Dialog::Scanning(job) = &view {
                             job.buttons(ui);
+                        } else if let Dialog::Transferring(job) = &view {
+                            job.buttons(ui);
+                        } else if let Dialog::Interrupted(draft) = &view {
+                            if ui.button("Retry").clicked() {
+                                if let Ok(state) = &self.state
+                                    && let Ok(stored) = PlanStore::open(&state.root)
+                                        .and_then(|s| s.load(&draft.plan_id))
+                                {
+                                    self.start_transfer(
+                                        ctx,
+                                        &stored.plan,
+                                        cleansync_api::CancellationToken::default(),
+                                    );
+                                }
+                                close = true;
+                            }
+                            close |= transfer::interrupted_buttons(ui, draft, &mut self.dialog);
+                        } else if let Dialog::Report(_) = &view {
+                            close |= ui.button("Done").clicked();
                         } else if let Dialog::Ignored(_) = &view {
                             close |= ui.button("Close").clicked();
                         } else if let Dialog::NewProfile(name) = &view {
@@ -278,6 +295,11 @@ impl Desktop {
         if let Dialog::Scanning(job) = &view {
             if dismissed {
                 job.cancel();
+            }
+            self.dialog = Some(view);
+        } else if let Dialog::Transferring(job) = &view {
+            if dismissed {
+                job.token.cancel();
             }
             self.dialog = Some(view);
         } else if !dismissed && self.dialog.is_none() {
@@ -504,6 +526,9 @@ impl Desktop {
             Dialog::Filters(draft) => draft.body(ui),
             Dialog::EditPairs(draft) => draft.body(ui, self.picker),
             Dialog::Scanning(job) => job.body(ui, &self.preview),
+            Dialog::Transferring(job) => job.body(ui),
+            Dialog::Interrupted(draft) => transfer::interrupted_body(ui, draft),
+            Dialog::Report(record) => transfer::report_body(ui, record),
             Dialog::Ignored(info) => info.show(ui),
             Dialog::NewProfile(name) => {
                 ui.label("Profile name");

@@ -16,8 +16,8 @@ pub use history::{
     HistoryStore, JobState, OVERDUE_THRESHOLD_SECS, ProfileRunSummary, RunOutcome, RunRecord,
 };
 pub use jobs::{
-    ActivityItem, ExecuteOptions, MonotonicClock, SystemClock, TransferSnapshot, TransferTracker,
-    execute_plan,
+    ActiveJobRegistry, ActivityItem, ExecuteOptions, MonotonicClock, SystemClock, TransferSnapshot,
+    TransferTracker, execute_plan, execute_validated_plan,
 };
 pub use plan_store::{
     ApprovalActor, PlanApproval, PlanStore, StoredPlan, ValidatedPlan, WriteLockGuard,
@@ -106,7 +106,7 @@ impl RunRequest {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
     Scanning,
@@ -118,7 +118,7 @@ pub enum Phase {
     Cancelling,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ActiveTransfer {
     pub key: EntryKey,
     pub target: Side,
