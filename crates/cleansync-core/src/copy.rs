@@ -231,6 +231,42 @@ pub fn preflight_destinations(
     let mut required_by_volume: HashMap<VolumeIdentity, (PathBuf, u64)> = HashMap::new();
 
     for pair in &plan.profile.folders {
+        let pair_left_writes: Vec<&PlanItem> = plan
+            .items
+            .iter()
+            .filter(|i| {
+                i.expected.key.pair_id == pair.id
+                    && matches!(
+                        i.action,
+                        Action::Create { target: Side::Left }
+                            | Action::Update { target: Side::Left }
+                    )
+            })
+            .collect();
+        if !pair_left_writes.is_empty() {
+            let lvol = backend.volume_identity(&pair.left).map_err(|mut e| {
+                e.location = Some(ErrorLocation {
+                    pair_id: pair.id,
+                    side: Some(Side::Left),
+                    relative_path: None,
+                });
+                e
+            })?;
+            let left_bytes: u64 = pair_left_writes
+                .iter()
+                .filter_map(|item| match &item.expected.right {
+                    ScanOutcome::Present { state } if state.kind == EntryKind::File => {
+                        Some(state.size_bytes)
+                    }
+                    _ => None,
+                })
+                .sum();
+            required_by_volume
+                .entry(lvol)
+                .and_modify(|(_, total)| *total = total.saturating_add(left_bytes))
+                .or_insert_with(|| (pair.left.clone(), left_bytes));
+        }
+
         let pair_writes: Vec<&PlanItem> = plan
             .items
             .iter()
@@ -369,27 +405,31 @@ pub fn execute_copies(
         effective_limit: initial_per_device,
         ..CopyReport::default()
     };
-    let mut file_tasks: Vec<(&PlanItem, PathBuf, PathBuf, EndpointDevice, EndpointDevice)> =
-        Vec::new();
+    let mut file_tasks: Vec<(
+        &PlanItem,
+        Side,
+        PathBuf,
+        PathBuf,
+        EndpointDevice,
+        EndpointDevice,
+    )> = Vec::new();
 
     // 1. Create directories sequentially top-down before launching file copies.
     for item in &plan.items {
         cancel.check()?;
-        let (Action::Create {
-            target: Side::Right,
-        }
-        | Action::Update {
-            target: Side::Right,
-        }) = item.action
-        else {
+        let (Action::Create { target } | Action::Update { target }) = item.action else {
             continue;
         };
         let (left_root, right_root) = pair_map[&item.expected.key.pair_id];
+        let (src_root, dst_root, src_outcome) = match target {
+            Side::Right => (left_root, right_root, &item.expected.left),
+            Side::Left => (right_root, left_root, &item.expected.right),
+        };
         let rel = item.expected.key.relative_path.as_path();
-        let src = left_root.join(rel);
-        let dst = right_root.join(rel);
+        let src = src_root.join(rel);
+        let dst = dst_root.join(rel);
         let is_dir = matches!(
-            &item.expected.left,
+            src_outcome,
             ScanOutcome::Present { state } if state.kind == EntryKind::Directory
         );
         if is_dir {
@@ -398,7 +438,7 @@ pub fn execute_copies(
                     err,
                     Some(ErrorLocation {
                         pair_id: item.expected.key.pair_id,
-                        side: Some(Side::Right),
+                        side: Some(target),
                         relative_path: Some(item.expected.key.relative_path.clone()),
                     }),
                 );
@@ -408,9 +448,14 @@ pub fn execute_copies(
                 report.created_dirs.push(item.expected.key.clone());
             }
         } else {
-            let src_dev = resolve_endpoint(left_root, None);
-            let dst_dev = resolve_endpoint(right_root, identities.get(&item.expected.key.pair_id));
-            file_tasks.push((item, src, dst, src_dev, dst_dev));
+            let src_dev = resolve_endpoint(src_root, None);
+            let dst_vol_hint = if target == Side::Right {
+                identities.get(&item.expected.key.pair_id)
+            } else {
+                None
+            };
+            let dst_dev = resolve_endpoint(dst_root, dst_vol_hint);
+            file_tasks.push((item, target, src, dst, src_dev, dst_dev));
         }
     }
 
@@ -426,8 +471,12 @@ pub fn execute_copies(
     let mut coordinator = AdaptiveCoordinator::new();
     let mut pair_stats: HashMap<DirectedPair, (EndpointDevice, EndpointDevice, usize, u64)> =
         HashMap::new();
-    for (item, _, _, src_dev, dst_dev) in &file_tasks {
-        let size = match &item.expected.left {
+    for (item, target, _, _, src_dev, dst_dev) in &file_tasks {
+        let src_outcome = match target {
+            Side::Right => &item.expected.left,
+            Side::Left => &item.expected.right,
+        };
+        let size = match src_outcome {
             ScanOutcome::Present { state } => state.size_bytes,
             _ => 0,
         };
@@ -487,7 +536,8 @@ pub fn execute_copies(
                         break;
                     }
                     let idx = next_index.fetch_add(1, Ordering::Relaxed);
-                    let Some((item, src, dst, src_dev, dst_dev)) = file_tasks.get(idx) else {
+                    let Some((item, target, src, dst, src_dev, dst_dev)) = file_tasks.get(idx)
+                    else {
                         break;
                     };
                     if halted.lock().unwrap().contains(&item.expected.key.pair_id) {
@@ -517,9 +567,16 @@ pub fn execute_copies(
                         remaining.fetch_sub(1, Ordering::AcqRel);
                         continue;
                     }
-                    let (_, right_root) = pair_map[&item.expected.key.pair_id];
-                    let expected_vol = identities.get(&item.expected.key.pair_id);
-                    let expected_mtime = match &item.expected.left {
+                    let (left_root, right_root) = pair_map[&item.expected.key.pair_id];
+                    let (dst_root, expected_vol, src_outcome) = match target {
+                        Side::Right => (
+                            right_root,
+                            identities.get(&item.expected.key.pair_id),
+                            &item.expected.left,
+                        ),
+                        Side::Left => (left_root, None, &item.expected.right),
+                    };
+                    let expected_mtime = match src_outcome {
                         ScanOutcome::Present { state } => {
                             state.modified_unix_ns.and_then(unix_ns_to_time)
                         }
@@ -530,7 +587,7 @@ pub fn execute_copies(
                         &item.expected.key,
                         src,
                         dst,
-                        right_root,
+                        dst_root,
                         expected_vol,
                         expected_mtime,
                         verify,

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    ComparisonReport, DeletionPolicy, Difference, EntryKind, ErrorCode, ErrorLocation, Profile,
-    ScanEntry, ScanOutcome, Side, SyncError, SyncMode,
+    ComparisonReport, DeletionPolicy, Difference, EntryKind, ErrorCode, ErrorLocation,
+    PairBaseline, PairId, Profile, ScanEntry, ScanOutcome, Side, SyncError, SyncMode,
+    classify_two_way,
 };
 
 pub const DEFAULT_PLAN_LIFETIME_S: i64 = 15 * 60;
@@ -239,13 +240,12 @@ impl Plan {
             let mut deletes = Vec::new();
             for item in pair_items {
                 match item.action {
-                    Action::Create {
-                        target: Side::Right,
-                    }
-                    | Action::Update {
-                        target: Side::Right,
-                    } => {
-                        if let ScanOutcome::Present { state } = &item.expected.left
+                    Action::Create { target } | Action::Update { target } => {
+                        let src_outcome = match target {
+                            Side::Right => &item.expected.left,
+                            Side::Left => &item.expected.right,
+                        };
+                        if let ScanOutcome::Present { state } = src_outcome
                             && state.kind == EntryKind::File
                         {
                             transfer_bytes = transfer_bytes.saturating_add(state.size_bytes);
@@ -451,15 +451,28 @@ impl Plan {
 }
 
 impl ComparisonReport {
-    /// Build a deterministic, immutable Update or Mirror plan from a complete
-    /// comparison. Incomplete scans and unsupported modes fail closed.
+    /// Build a deterministic, immutable Update, Mirror or Two-way plan from a
+    /// complete comparison without persisted baselines (first-run safe for Two-way).
     pub fn plan(&self, options: PlanOptions) -> Result<Plan, SyncError> {
+        self.plan_with_baselines(options, &HashMap::new())
+    }
+
+    /// Build a deterministic, immutable plan using persisted per-pair baselines
+    /// when `profile.mode == SyncMode::TwoWay`.
+    pub fn plan_with_baselines(
+        &self,
+        options: PlanOptions,
+        baselines: &HashMap<PairId, PairBaseline>,
+    ) -> Result<Plan, SyncError> {
         self.scan().require_complete()?;
         let profile = self.scan().profile();
-        if !matches!(profile.mode, SyncMode::Update | SyncMode::Mirror) {
+        if !matches!(
+            profile.mode,
+            SyncMode::Update | SyncMode::Mirror | SyncMode::TwoWay
+        ) {
             return Err(SyncError::new(
                 ErrorCode::InvalidArguments,
-                "Only Update and Mirror modes are currently supported for sync planning",
+                "Custom mode requires explicit custom rules or overrides (see N26)",
             ));
         }
 
@@ -515,6 +528,11 @@ impl ComparisonReport {
                     Action::Skip
                 } else if ancestor_conflict {
                     Action::Conflict
+                } else if profile.mode == SyncMode::TwoWay {
+                    let base_entry = baselines
+                        .get(&pair.pair_id)
+                        .and_then(|b| b.entries.get(&row.key.relative_path));
+                    classify_two_way(row, diff, base_entry, profile.safety.deletion_policy)
                 } else {
                     classify_action(profile.mode, diff, profile.safety.deletion_policy)
                 };
@@ -550,13 +568,12 @@ impl ComparisonReport {
 
             for (row, action) in classified {
                 match action {
-                    Action::Create {
-                        target: Side::Right,
-                    }
-                    | Action::Update {
-                        target: Side::Right,
-                    } => {
-                        if let ScanOutcome::Present { state } = &row.left
+                    Action::Create { target } | Action::Update { target } => {
+                        let src_outcome = match target {
+                            Side::Right => &row.left,
+                            Side::Left => &row.right,
+                        };
+                        if let ScanOutcome::Present { state } = src_outcome
                             && state.kind == EntryKind::File
                         {
                             transfer_bytes = transfer_bytes.saturating_add(state.size_bytes);
@@ -595,7 +612,7 @@ impl ComparisonReport {
             items.extend(non_deletes);
             items.extend(deletes);
 
-            if pair_source_present == 0 && pair_deletes > 0 {
+            if profile.mode == SyncMode::Mirror && pair_source_present == 0 && pair_deletes > 0 {
                 empty_source_warning = true;
                 warnings.push(SyncError {
                     code: ErrorCode::SafetyCheckFailed,

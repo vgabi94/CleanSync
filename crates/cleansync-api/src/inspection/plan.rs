@@ -235,7 +235,12 @@ impl CreatePlanInput {
         } else {
             report?
         };
-        let plan = report.plan(PlanOptions::default())?;
+        let baselines = if report.scan().profile().mode == SyncMode::TwoWay {
+            crate::BaselineStore::open(data_dir)?.load_for_profile(report.scan().profile())?
+        } else {
+            std::collections::HashMap::new()
+        };
+        let plan = report.plan_with_baselines(PlanOptions::default(), &baselines)?;
         let store = PlanStore::open(data_dir)?;
         let stored = store.save(&plan)?;
         summarize_stored(&stored, false, now_unix_s())

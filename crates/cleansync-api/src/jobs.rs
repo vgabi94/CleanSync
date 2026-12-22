@@ -684,5 +684,9 @@ pub fn execute_validated_plan(
     };
     record.outcome = RunOutcome::classify(cancelled, record.failed.len(), record.warnings.len());
     history.save_run(&record)?;
+    if plan.profile.mode == crate::SyncMode::TwoWay && !record.dry_run {
+        let baselines = crate::BaselineStore::open(data_dir)?;
+        baselines.advance_from_execution(plan, &record, finish_s)?;
+    }
     Ok(record)
 }

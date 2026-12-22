@@ -5,6 +5,7 @@ use std::{collections::BTreeSet, path::Path};
 use serde::{Deserialize, Serialize};
 
 pub mod adaptive_store;
+pub mod baseline_store;
 pub mod history;
 pub mod inspection;
 pub mod jobs;
@@ -13,6 +14,7 @@ pub mod policy;
 mod portable;
 pub mod profiles_store;
 pub use adaptive_store::{AdaptiveHintStore, current_machine_id};
+pub use baseline_store::BaselineStore;
 pub use history::{
     HistoryStore, JobState, OVERDUE_THRESHOLD_SECS, ProfileRunSummary, RunOutcome, RunRecord,
 };
@@ -39,7 +41,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use cleansync_core::{
     ADAPTIVE_CONTROLLER_VERSION, Action, AdaptiveConfig, AdaptiveCoordinator,
-    AdaptiveDecisionEvent, AdaptiveReason, AdmissionEvent, AdmissionPermit,
+    AdaptiveDecisionEvent, AdaptiveReason, AdmissionEvent, AdmissionPermit, BaselineEntry,
     COPY_BUFFER_RESERVATION_BYTES, CachedHint, CancellationToken, CompareOptions, CompareProgress,
     Comparison, ComparisonReport, CompleteScan, ConflictReason, CopyBackend, CopyConcurrency,
     CopyOptions, CopyReport, DEFAULT_AUTO_MAX_LIMIT, DEFAULT_BACKOFF_DROP_RATIO,
@@ -50,12 +52,12 @@ pub use cleansync_core::{
     EndpointResolver, EntryKey, EntryKind, ErrorCode, ErrorLocation, Exclusion, FileState,
     FilterDecision, FilterOptions, Filters, FolderPair, HintKey, LARGE_DELETE_WARNING_THRESHOLD,
     LARGE_FILE_MIN_BYTES, MAX_FIXED_COPY_CONCURRENCY, OperationCounts, OsCopyBackend,
-    OsEndpointResolver, OsTrashAdapter, PairController, PairId, PairScan, Performance, Plan,
-    PlanItem, PlanOptions, Profile, RelativePath, RemoveOptions, RemoveReport, ResourceLimits,
-    STAGING_PREFIX, Safety, ScanEntry, ScanOutcome, ScanProgress, ScanReport, Side, StagedFile,
-    SyncError, SyncMode, TINY_FILE_MAX_BYTES, TrashAdapter, VolumeIdentity, WindowObservation,
-    WorkloadClass, cleanup_staging_files, execute_copies, execute_deletions,
-    preflight_destinations, resolve_copy_concurrency, validate_copy_concurrency,
+    OsEndpointResolver, OsTrashAdapter, PairBaseline, PairController, PairId, PairScan,
+    Performance, Plan, PlanItem, PlanOptions, Profile, RelativePath, RemoveOptions, RemoveReport,
+    ResourceLimits, STAGING_PREFIX, Safety, ScanEntry, ScanOutcome, ScanProgress, ScanReport, Side,
+    StagedFile, SyncError, SyncMode, TINY_FILE_MAX_BYTES, TrashAdapter, VolumeIdentity,
+    WindowObservation, WorkloadClass, classify_two_way, cleanup_staging_files, execute_copies,
+    execute_deletions, preflight_destinations, resolve_copy_concurrency, validate_copy_concurrency,
 };
 
 /// Temporary selections belong to one invocation and never change the saved profile.

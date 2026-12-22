@@ -327,18 +327,16 @@ fn incomplete_scans_unsupported_modes_and_protected_roots_fail_safely() {
     .unwrap_err();
     assert_eq!(err.code, ErrorCode::PartialCompletion);
 
-    // Two-way and Custom modes are rejected until N25/N26.
+    // Custom mode is rejected until N26.
     let clean_left = dir.path().join("clean_src");
     fs::create_dir(&clean_left).unwrap();
-    for mode in [SyncMode::TwoWay, SyncMode::Custom] {
-        let err = build_plan(
-            dir.path(),
-            basic_profile(mode, &clean_left, &right),
-            PlanOptions::default(),
-        )
-        .unwrap_err();
-        assert_eq!(err.code, ErrorCode::InvalidArguments);
-    }
+    let err = build_plan(
+        dir.path(),
+        basic_profile(SyncMode::Custom, &clean_left, &right),
+        PlanOptions::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArguments);
 
     // Protected root produces zero actions and a warning.
     write_at(

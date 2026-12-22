@@ -384,6 +384,17 @@ resolution, override precedence, fixed range validation, single-charging on
 shared devices, deadlock-free opposite-direction reservations, limit-decrease
 gating, global worker/open-file/memory ceilings and permit cleanup.
 
+## N25 Two-way baselines
+
+Run `cargo test --locked -p cleansync-api --test two_way_baselines`. The
+[two-way baseline tests](../crates/cleansync-api/tests/two_way_baselines.rs)
+verify durable per-pair baselines under `<data-dir>/baselines/`, safe first-run
+behavior (never inferring deletion from missing history and flagging differing
+files as conflicts), bidirectional edits and deletions after a settled baseline,
+edit-vs-delete and simultaneous-edit conflicts, `.gitignore` protection on both
+sides, partial-failure isolation (advancing baseline strictly for succeeded
+items), and zero-write reruns.
+
 ## Isolated fixtures
 
 The [startup tests](../crates/cleansync-cli/tests/startup.rs) use a shared

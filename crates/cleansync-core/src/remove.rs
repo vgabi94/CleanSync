@@ -62,11 +62,11 @@ pub fn execute_deletions(
     cancel: &CancellationToken,
 ) -> Result<RemoveReport, SyncError> {
     cancel.check()?;
-    let pair_map: HashMap<PairId, &Path> = plan
+    let pair_map: HashMap<PairId, (&Path, &Path)> = plan
         .profile
         .folders
         .iter()
-        .map(|p| (p.id, p.right.as_path()))
+        .map(|p| (p.id, (p.left.as_path(), p.right.as_path())))
         .collect();
 
     let mut report = RemoveReport {
@@ -76,18 +76,14 @@ pub fn execute_deletions(
 
     for item in &plan.items {
         cancel.check()?;
-        let Action::Delete {
-            target: Side::Right,
-            method,
-        } = item.action
-        else {
+        let Action::Delete { target, method } = item.action else {
             continue;
         };
         let key = &item.expected.key;
         let loc = || {
             Some(ErrorLocation {
                 pair_id: key.pair_id,
-                side: Some(Side::Right),
+                side: Some(target),
                 relative_path: Some(key.relative_path.clone()),
             })
         };
@@ -97,12 +93,18 @@ pub fn execute_deletions(
             continue;
         }
 
-        let right_root = pair_map[&key.pair_id];
-        let dst = right_root.join(key.relative_path.as_path());
+        let (left_root, right_root) = pair_map[&key.pair_id];
+        let (target_root, target_expected) = match target {
+            Side::Right => (right_root, &item.expected.right),
+            Side::Left => (left_root, &item.expected.left),
+        };
+        let dst = target_root.join(key.relative_path.as_path());
 
         // 1. Confirm destination volume identity before every deletion.
-        if let Some(expected_vol) = options.expected_volumes.get(&key.pair_id) {
-            match copy_backend.volume_identity(right_root) {
+        if target == Side::Right
+            && let Some(expected_vol) = options.expected_volumes.get(&key.pair_id)
+        {
+            match copy_backend.volume_identity(target_root) {
                 Ok(current) if current == *expected_vol => {}
                 Ok(_) => {
                     report.halted_pairs.insert(key.pair_id);
@@ -112,7 +114,7 @@ pub fn execute_deletions(
                             code: ErrorCode::SafetyCheckFailed,
                             message: format!(
                                 "Destination volume identity changed for {}; blocking deletions.",
-                                right_root.display()
+                                target_root.display()
                             ),
                             location: loc(),
                         },
@@ -195,7 +197,7 @@ pub fn execute_deletions(
             continue;
         }
 
-        let expected_state = match &item.expected.right {
+        let expected_state = match target_expected {
             ScanOutcome::Present { state } => state,
             _ => {
                 report.failed.push((

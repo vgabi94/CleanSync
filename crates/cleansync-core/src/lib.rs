@@ -2,6 +2,7 @@
 //! Keep interface-specific concerns out of the engine.
 
 mod adaptive;
+mod baseline;
 mod budget;
 mod compare;
 mod copy;
@@ -20,6 +21,7 @@ pub use adaptive::{
     LARGE_FILE_MIN_BYTES, PairController, TINY_FILE_MAX_BYTES, WindowObservation, WorkloadClass,
     current_machine_id,
 };
+pub use baseline::{BaselineEntry, PairBaseline, classify_two_way};
 pub use budget::{
     AdmissionEvent, AdmissionPermit, COPY_BUFFER_RESERVATION_BYTES, DEFAULT_GLOBAL_WORKERS,
     DEFAULT_MAX_BUFFER_BYTES, DEFAULT_MAX_OPEN_FILES, DeviceBudget, DeviceClass, DeviceId,
