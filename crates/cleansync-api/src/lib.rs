@@ -6,9 +6,14 @@ use serde::{Deserialize, Serialize};
 
 pub mod inspection;
 pub mod plan_store;
+pub mod policy;
 mod portable;
 pub use plan_store::{
     ApprovalActor, PlanApproval, PlanStore, StoredPlan, ValidatedPlan, WriteLockGuard,
+};
+pub use policy::{
+    AuditEntry, AuditLog, AuditOutcome, DEFAULT_MAX_FILES_PER_OPERATION, DEFAULT_MAX_TRANSFER_MB,
+    McpAccess, McpPolicy, audit_mcp_tool, authorize_mcp_plan_execution,
 };
 pub use portable::{DesktopLayout, PortableState, SETTINGS_VERSION, Settings};
 

@@ -126,7 +126,7 @@ fn main() -> ExitCode {
         }
         Some(Command::Mcp(Mcp::Serve)) => {
             tracing::info!("Starting MCP stdio");
-            cleansync_mcp::serve(state.settings.filter_options(None))
+            cleansync_mcp::serve(state.root, state.settings.filter_options(None))
         }
         Some(
             command @ (Command::Scan(_)

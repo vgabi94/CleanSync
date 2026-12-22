@@ -85,6 +85,7 @@ pub struct Settings {
     pub respect_gitignore: bool,
     pub check_for_updates_on_startup: bool,
     pub desktop: DesktopLayout,
+    pub mcp: crate::McpPolicy,
 }
 
 impl Settings {
@@ -137,9 +138,20 @@ impl PortableState {
     pub fn save_layout(&self, layout: DesktopLayout) -> io::Result<()> {
         if self.settings.desktop != layout {
             // Merge with the current document under the same lock as startup.
-            settings_transaction(&self.root, Some(layout))?;
+            settings_transaction(&self.root, Some(layout), None)?;
         }
         Ok(())
+    }
+
+    pub fn save_mcp_policy(&self, policy: crate::McpPolicy) -> io::Result<()> {
+        settings_transaction(&self.root, None, Some(policy))?;
+        Ok(())
+    }
+
+    /// Reload effective MCP policy directly from `settings.toml` so permission
+    /// changes take effect immediately, including for plans created earlier.
+    pub fn load_mcp_policy(root: &Path) -> io::Result<crate::McpPolicy> {
+        Ok(settings_transaction(root, None, None)?.mcp)
     }
 }
 
@@ -151,10 +163,14 @@ fn invalid(message: impl std::fmt::Display) -> io::Error {
 }
 
 fn load_settings(root: &Path) -> io::Result<Settings> {
-    settings_transaction(root, None)
+    settings_transaction(root, None, None)
 }
 
-fn settings_transaction(root: &Path, layout: Option<DesktopLayout>) -> io::Result<Settings> {
+fn settings_transaction(
+    root: &Path,
+    layout: Option<DesktopLayout>,
+    mcp_update: Option<crate::McpPolicy>,
+) -> io::Result<Settings> {
     // Lock a stable sibling because replacing settings changes its file identity.
     // The OS releases this lock even when a process exits during migration.
     let lock = File::options()
@@ -201,7 +217,8 @@ fn settings_transaction(root: &Path, layout: Option<DesktopLayout>) -> io::Resul
     };
     let check_for_updates_on_startup = preference("check_for_updates_on_startup")?;
     let respect_gitignore = preference("respect_gitignore")?;
-    if version == 0 || layout.is_some() {
+    let mut mcp = crate::McpPolicy::read_from_doc(&doc)?;
+    if version == 0 || layout.is_some() || mcp_update.is_some() {
         if read_only {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -217,6 +234,10 @@ fn settings_transaction(root: &Path, layout: Option<DesktopLayout>) -> io::Resul
         if let Some(layout) = layout {
             layout.write(&mut doc)?;
         }
+        if let Some(policy) = mcp_update {
+            policy.write_to_doc(&mut doc)?;
+            mcp = policy;
+        }
         // Validate first, then replace in one step on the same filesystem.
         let mut staged = NamedTempFile::new_in(root)?;
         staged.write_all(doc.to_string().as_bytes())?;
@@ -227,6 +248,7 @@ fn settings_transaction(root: &Path, layout: Option<DesktopLayout>) -> io::Resul
         respect_gitignore,
         check_for_updates_on_startup,
         desktop: DesktopLayout::read(&doc),
+        mcp,
     })
 }
 

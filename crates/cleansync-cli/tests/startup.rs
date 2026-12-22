@@ -233,6 +233,44 @@ fn mcp_discovers_only_callable_tools_and_rejects_invalid_requests() -> io::Resul
         serde_json::from_slice::<Value>(&doctor.stdout)?["mcp"],
         *capabilities
     );
+    // Verify MCP tool calls (both allowed and denied) were audited without modifying settings.
+    let audit = fs::read_to_string(sandbox.data.join("logs/mcp-audit.jsonl"))?;
+    let records: Vec<Value> = audit
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert!(
+        records
+            .iter()
+            .any(|r| r["tool"] == "get_capabilities" && r["outcome"] == "allowed")
+    );
+    assert!(
+        records
+            .iter()
+            .any(|r| r["tool"] == "apply_sync_plan" && r["outcome"] == "denied")
+    );
+
+    // Updating [mcp] in settings.toml updates effective access reported by get_capabilities and doctor.
+    fs::write(
+        sandbox.data.join("settings.toml"),
+        "schema_version = 1\n[mcp]\naccess = \"update\"\n",
+    )?;
+    let updated = mcp_session(
+        &mut sandbox.command()?,
+        &[(
+            "tools/call",
+            json!({"name":"get_capabilities","arguments":{}}),
+        )],
+    )?;
+    assert_eq!(
+        updated[0]["result"]["structuredContent"]["access"],
+        "update"
+    );
+    let doctor_updated = sandbox.command()?.args(["doctor", "--json"]).output()?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&doctor_updated.stdout)?["mcp"]["access"],
+        "update"
+    );
     sandbox.assert_sentinel_intact();
     Ok(())
 }

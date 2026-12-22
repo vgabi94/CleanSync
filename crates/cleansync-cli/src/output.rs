@@ -121,7 +121,7 @@ impl Body {
             data_dir: path.to_owned(),
             settings_schema_version: SETTINGS_VERSION,
             check_for_updates_on_startup: state.settings.check_for_updates_on_startup,
-            mcp: cleansync_mcp::capabilities(),
+            mcp: cleansync_mcp::capabilities(&state.settings.mcp),
         })
     }
 

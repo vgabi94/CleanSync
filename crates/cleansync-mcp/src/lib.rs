@@ -1,7 +1,10 @@
 //! Model Context Protocol adapter for the CleanSync application API.
 
+use std::path::PathBuf;
+
 use cleansync_api::{
-    ErrorCode, FilterOptions, SCHEMA_VERSION, SyncError, VERSION,
+    ErrorCode, FilterOptions, McpAccess, McpPolicy, PortableState, SCHEMA_VERSION, SyncError,
+    VERSION, audit_mcp_tool,
     inspection::{
         self, CompareInput, CompareResult, ExplainInput, Explanation, ScanInput, ScanResult,
         VerifyInput, VerifyResult,
@@ -30,27 +33,21 @@ const GET_CAPABILITIES: &str = "get_capabilities";
 #[serde(deny_unknown_fields)]
 struct CapabilitiesInput {}
 
-#[derive(Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-enum Access {
-    ReadOnly,
-}
-
 /// Only currently callable tools and the permissions effective in this server.
 #[derive(Serialize, JsonSchema)]
 pub struct Capabilities {
     #[schemars(extend("const" = SCHEMA_VERSION))]
     schema_version: u8,
     version: &'static str,
-    access: Access,
+    access: McpAccess,
     tools: &'static [&'static str],
 }
 
-pub fn capabilities() -> Capabilities {
+pub fn capabilities(policy: &McpPolicy) -> Capabilities {
     Capabilities {
         schema_version: SCHEMA_VERSION,
         version: VERSION,
-        access: Access::ReadOnly,
+        access: policy.access,
         tools: &[GET_CAPABILITIES, SCAN, COMPARE, EXPLAIN, VERIFY],
     }
 }
@@ -72,8 +69,15 @@ fn invalid_params(message: &'static str) -> ErrorData {
 }
 
 struct CleanSync {
+    data_dir: PathBuf,
     options: FilterOptions,
     scans: tokio::sync::Semaphore,
+}
+
+impl CleanSync {
+    fn current_policy(&self) -> McpPolicy {
+        PortableState::load_mcp_policy(&self.data_dir).unwrap_or_default()
+    }
 }
 
 fn parse<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, SyncError> {
@@ -93,7 +97,8 @@ impl CleanSync {
         match name {
             GET_CAPABILITIES => {
                 parse::<CapabilitiesInput>(args)?;
-                Ok(json!(capabilities()))
+                let policy = self.current_policy();
+                Ok(json!(capabilities(&policy)))
             }
             SCAN => {
                 let input: ScanInput = parse(args)?;
@@ -200,13 +205,26 @@ impl ServerHandler for CleanSync {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        if !capabilities().tools.contains(&request.name.as_ref()) {
+        let policy = self.current_policy();
+        if !capabilities(&policy).tools.contains(&request.name.as_ref()) {
+            let err = SyncError::new(
+                ErrorCode::InvalidArguments,
+                "Unknown tool. Use tools/list for available tools.",
+            );
+            audit_mcp_tool(&self.data_dir, &request.name, policy.access, &Err(err));
             return Err(invalid_params(
                 "Unknown tool. Use tools/list for available tools.",
             ));
         }
         let args = Value::Object(request.arguments.unwrap_or_default());
-        Ok(match self.inspect(&request.name, args, context).await {
+        let outcome = self.inspect(&request.name, args, context).await;
+        audit_mcp_tool(
+            &self.data_dir,
+            &request.name,
+            policy.access,
+            &outcome.as_ref().map(|_| ()).map_err(Clone::clone),
+        );
+        Ok(match outcome {
             Ok(value) => CallToolResult::structured(value),
             Err(error) => CallToolResult::structured_error(json!(error)),
         }
@@ -215,12 +233,13 @@ impl ServerHandler for CleanSync {
 }
 
 /// Keep the async runtime local to MCP. Only rmcp may write to stdout.
-pub fn serve(options: FilterOptions) -> Result<(), Box<dyn std::error::Error>> {
+pub fn serve(data_dir: PathBuf, options: FilterOptions) -> Result<(), Box<dyn std::error::Error>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
         let service = CleanSync {
+            data_dir,
             options,
             scans: tokio::sync::Semaphore::new(1),
         }

@@ -255,18 +255,12 @@
     "verification_failed": 9
   },
   "$defs": {
-    "Access": {
-      "type": "string",
-      "enum": [
-        "read_only"
-      ]
-    },
     "Capabilities": {
       "description": "Only currently callable tools and the permissions effective in this server.",
       "type": "object",
       "properties": {
         "access": {
-          "$ref": "#/$defs/Access"
+          "$ref": "#/$defs/McpAccess"
         },
         "schema_version": {
           "type": "integer",
@@ -813,6 +807,15 @@
         "path",
         "left",
         "right"
+      ]
+    },
+    "McpAccess": {
+      "type": "string",
+      "enum": [
+        "read_only",
+        "additive",
+        "update",
+        "full_sync"
       ]
     },
     "Observation": {

@@ -1,22 +1,19 @@
 {
-  "annotations": {
-    "destructiveHint": false,
-    "idempotentHint": true,
-    "openWorldHint": false,
-    "readOnlyHint": true
-  },
+  "name": "get_capabilities",
   "description": "Report the CleanSync version, effective MCP access and available tools. Takes no arguments.",
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
     "type": "object"
   },
-  "name": "get_capabilities",
   "outputSchema": {
     "$defs": {
-      "Access": {
+      "McpAccess": {
         "enum": [
-          "read_only"
+          "read_only",
+          "additive",
+          "update",
+          "full_sync"
         ],
         "type": "string"
       }
@@ -24,7 +21,7 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
       "access": {
-        "$ref": "#/$defs/Access"
+        "$ref": "#/$defs/McpAccess"
       },
       "schema_version": {
         "const": 1,
@@ -50,5 +47,11 @@
       "tools"
     ],
     "type": "object"
+  },
+  "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
   }
 }

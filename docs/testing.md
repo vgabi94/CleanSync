@@ -130,6 +130,9 @@ the paths it describes.
 | N16 | `plans_are_immutable_bind_approvals_and_reject_overrides_without_new_plan` | Saved plans refuse overwrite, bind approvals to exact BLAKE3 action digests, reject protected-path overrides and require a fresh plan ID on action changes without carrying approvals. | Windows, Linux, macOS |
 | N16 | `revalidation_rejects_expired_plans_stale_files_and_changed_filters` | Revalidation returns stale_plan after expiry, file modification or .gitignore edits and rejects tampered stored snapshots. | Windows, Linux, macOS |
 | N16 | `write_locks_block_overlapping_roots_across_processes_and_recover_after_crash` | A separate OS process holding a write lock blocks duplicate, nested and destination-as-source runs while allowing independent sibling destinations, and crash-killing the holder releases the lock cleanly. | Windows, Linux, macOS |
+| N17 | `default_mcp_policy_is_read_only_and_enforces_each_access_level_and_limit` | MCP policy defaults to read_only with deletions, profile edits and disabling .gitignore denied, enforces additive/update/full_sync permissions and file/transfer caps. | Windows, Linux, macOS |
+| N17 | `permission_change_between_planning_and_execution_is_rechecked_and_audited` | Live policy reload denies execution after allow_delete is revoked post-planning, enforces human approval even when confirm_deletions is off, and appends structured JSONL audit records. | Windows, Linux, macOS |
+| N17 | `invalid_mcp_policy_in_settings_stops_startup` | An invalid `[mcp]` value in settings.toml fails startup with InvalidData instead of falling back. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 
@@ -296,6 +299,16 @@ immutable plan storage under `<data-dir>/plans/`, BLAKE3 digest-bound approvals,
 derived override plans with fresh IDs, live revalidation against file edits and
 changed `.gitignore` rules, expired plans, tamper checks and real cross-process
 write locks including crash recovery after killing the lock-holding child process.
+
+## N17 MCP policy enforcement and auditing
+
+Run `cargo test --locked -p cleansync-api --test mcp_policy` and
+`cargo test --locked -p cleansync-cli --test startup`. The
+[MCP policy tests](../crates/cleansync-api/tests/mcp_policy.rs) verify default
+`read_only` access, `additive`/`update`/`full_sync` boundaries, deletion and
+profile permissions, `allow_disable_gitignore`, file and transfer caps, human
+approval binding, live policy reloads between planning and execution, and
+append-only JSONL audit logging in `<data-dir>/logs/mcp-audit.jsonl`.
 
 ## Isolated fixtures
 
