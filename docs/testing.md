@@ -148,6 +148,10 @@ the paths it describes.
 | N21a | `copy_concurrency_override_precedence_and_bounds_are_enforced` | Validates job > profile > app override precedence and enforces 1..=64 fixed copy ceiling. | Windows, Linux, macOS |
 | N21a | `shared_device_charges_once_opposite_directions_never_deadlock_and_decreases_gate_new_work` | Same-device copies charge one slot, limit decreases gate new work without aborting active copies, opposite-direction copies never deadlock and every admission stays within ceilings. | Windows, Linux, macOS |
 | N21a | `endpoint_resolver_groups_unc_shares_and_shares_conservative_unknown_budget` | Resolves case-folded UNC shares to one device ID, shares one conservative budget for unknown endpoints and enforces global open-file ceilings with full cleanup on drop. | Windows, Linux, macOS |
+| N21b | `trace_matrix_stable_plateau_gain_boundaries_and_cooldown` | Replays 320/485/540/545 MiB/s rates to reach 3, probe 4, revert to 3 and enforce the 15s cooldown and exact 5% gain boundaries. | Windows, Linux, macOS |
+| N21b | `trace_matrix_noisy_falling_and_stall_backoff_then_recovery` | Noisy/alternating windows stay conservative; stalls and pressure back off toward 1 and resume exploration only after cooldown and stable demand. | Windows, Linux, macOS |
+| N21b | `trace_matrix_edge_jobs_mixed_workloads_and_distorted_windows` | Empty/single-file/zero-duration jobs never divide by zero or pollute hints; TinyFiles uses files/s; distorted, workload-changed and draining windows reset safely. | Windows, Linux, macOS |
+| N21b | `trace_matrix_shared_endpoints_manual_isolation_and_hint_cache_validation` | Serializes probes sharing endpoints, caps HDD/unknown devices at 1, keeps manual/cancelled/failed runs out of Auto hints and rejects expired, cross-host, swapped-device or corrupt hints. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 

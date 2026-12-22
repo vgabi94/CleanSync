@@ -4,12 +4,14 @@ use std::{collections::BTreeSet, path::Path};
 
 use serde::{Deserialize, Serialize};
 
+pub mod adaptive_store;
 pub mod history;
 pub mod inspection;
 pub mod jobs;
 pub mod plan_store;
 pub mod policy;
 mod portable;
+pub use adaptive_store::{AdaptiveHintStore, current_machine_id};
 pub use history::{
     HistoryStore, JobState, OVERDUE_THRESHOLD_SECS, ProfileRunSummary, RunOutcome, RunRecord,
 };
@@ -31,19 +33,24 @@ pub const SCHEMA_VERSION: u8 = 1;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use cleansync_core::{
-    Action, AdmissionEvent, AdmissionPermit, COPY_BUFFER_RESERVATION_BYTES, CancellationToken,
-    CompareOptions, CompareProgress, Comparison, ComparisonReport, CompleteScan, ConflictReason,
-    CopyBackend, CopyConcurrency, CopyOptions, CopyReport, DEFAULT_GLOBAL_WORKERS,
-    DEFAULT_MAX_BUFFER_BYTES, DEFAULT_MAX_OPEN_FILES, DEFAULT_PLAN_LIFETIME_S, DeletionPolicy,
-    DeviceBudget, DeviceClass, DeviceId, Difference, DirectoryFilter, EndpointDevice,
+    ADAPTIVE_CONTROLLER_VERSION, Action, AdaptiveConfig, AdaptiveCoordinator,
+    AdaptiveDecisionEvent, AdaptiveReason, AdmissionEvent, AdmissionPermit,
+    COPY_BUFFER_RESERVATION_BYTES, CachedHint, CancellationToken, CompareOptions, CompareProgress,
+    Comparison, ComparisonReport, CompleteScan, ConflictReason, CopyBackend, CopyConcurrency,
+    CopyOptions, CopyReport, DEFAULT_AUTO_MAX_LIMIT, DEFAULT_BACKOFF_DROP_RATIO,
+    DEFAULT_CACHE_TTL_SECS, DEFAULT_COOLDOWN_MS, DEFAULT_GLOBAL_WORKERS, DEFAULT_MAX_BUFFER_BYTES,
+    DEFAULT_MAX_OPEN_FILES, DEFAULT_MIN_GAIN_RATIO, DEFAULT_NOISE_SPREAD_RATIO,
+    DEFAULT_PLAN_LIFETIME_S, DEFAULT_WARMUP_MS, DEFAULT_WINDOW_MS, DeletionPolicy, DeviceBudget,
+    DeviceClass, DeviceId, Difference, DirectedPair, DirectoryFilter, EndpointDevice,
     EndpointResolver, EntryKey, EntryKind, ErrorCode, ErrorLocation, Exclusion, FileState,
-    FilterDecision, FilterOptions, Filters, FolderPair, LARGE_DELETE_WARNING_THRESHOLD,
-    MAX_FIXED_COPY_CONCURRENCY, OperationCounts, OsCopyBackend, OsEndpointResolver, OsTrashAdapter,
-    PairId, PairScan, Performance, Plan, PlanItem, PlanOptions, Profile, RelativePath,
-    RemoveOptions, RemoveReport, ResourceLimits, STAGING_PREFIX, Safety, ScanEntry, ScanOutcome,
-    ScanProgress, ScanReport, Side, StagedFile, SyncError, SyncMode, TrashAdapter, VolumeIdentity,
-    cleanup_staging_files, execute_copies, execute_deletions, preflight_destinations,
-    resolve_copy_concurrency, validate_copy_concurrency,
+    FilterDecision, FilterOptions, Filters, FolderPair, HintKey, LARGE_DELETE_WARNING_THRESHOLD,
+    LARGE_FILE_MIN_BYTES, MAX_FIXED_COPY_CONCURRENCY, OperationCounts, OsCopyBackend,
+    OsEndpointResolver, OsTrashAdapter, PairController, PairId, PairScan, Performance, Plan,
+    PlanItem, PlanOptions, Profile, RelativePath, RemoveOptions, RemoveReport, ResourceLimits,
+    STAGING_PREFIX, Safety, ScanEntry, ScanOutcome, ScanProgress, ScanReport, Side, StagedFile,
+    SyncError, SyncMode, TINY_FILE_MAX_BYTES, TrashAdapter, VolumeIdentity, WindowObservation,
+    WorkloadClass, cleanup_staging_files, execute_copies, execute_deletions,
+    preflight_destinations, resolve_copy_concurrency, validate_copy_concurrency,
 };
 
 /// Temporary selections belong to one invocation and never change the saved profile.

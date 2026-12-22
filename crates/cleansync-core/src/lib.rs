@@ -1,6 +1,7 @@
 //! Filesystem scanning, comparison, synchronization plans and execution.
 //! Keep interface-specific concerns out of the engine.
 
+mod adaptive;
 mod budget;
 mod compare;
 mod copy;
@@ -11,6 +12,14 @@ mod profile;
 mod remove;
 mod scan;
 
+pub use adaptive::{
+    ADAPTIVE_CONTROLLER_VERSION, AdaptiveConfig, AdaptiveCoordinator, AdaptiveDecisionEvent,
+    AdaptiveReason, CachedHint, DEFAULT_AUTO_MAX_LIMIT, DEFAULT_BACKOFF_DROP_RATIO,
+    DEFAULT_CACHE_TTL_SECS, DEFAULT_COOLDOWN_MS, DEFAULT_MIN_GAIN_RATIO,
+    DEFAULT_NOISE_SPREAD_RATIO, DEFAULT_WARMUP_MS, DEFAULT_WINDOW_MS, DirectedPair, HintKey,
+    LARGE_FILE_MIN_BYTES, PairController, TINY_FILE_MAX_BYTES, WindowObservation, WorkloadClass,
+    current_machine_id,
+};
 pub use budget::{
     AdmissionEvent, AdmissionPermit, COPY_BUFFER_RESERVATION_BYTES, DEFAULT_GLOBAL_WORKERS,
     DEFAULT_MAX_BUFFER_BYTES, DEFAULT_MAX_OPEN_FILES, DeviceBudget, DeviceClass, DeviceId,
