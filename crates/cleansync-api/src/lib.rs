@@ -13,6 +13,7 @@ pub mod plan_store;
 pub mod policy;
 mod portable;
 pub mod profiles_store;
+pub mod updates;
 pub use adaptive_store::{AdaptiveHintStore, current_machine_id};
 pub use baseline_store::BaselineStore;
 pub use history::{
@@ -34,6 +35,10 @@ pub use portable::{
     parse_copy_concurrency_str,
 };
 pub use profiles_store::{ProfileStore, SavedProfile};
+pub use updates::{
+    DEFAULT_RELEASES_URL, GitHubAsset, GitHubRelease, HttpReleaseTransport, ReleaseOffer,
+    ReleaseTarget, ReleaseTransport, SemVer, UpdateCheckOutcome, UpdateError, check_for_updates,
+};
 
 /// Wire format version, independent of the settings file and app release.
 pub const SCHEMA_VERSION: u8 = 1;

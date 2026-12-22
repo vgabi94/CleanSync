@@ -15,8 +15,9 @@ mod transfer;
 mod workspace;
 
 use cleansync_api::{
-    DesktopLayout, HistoryStore, OsTrashAdapter, PortableState, ProfileStore, TrashAdapter,
-    plan_store::now_unix_s,
+    DEFAULT_RELEASES_URL, DesktopLayout, HistoryStore, HttpReleaseTransport, OsTrashAdapter,
+    PortableState, ProfileStore, ReleaseOffer, ReleaseTarget, ReleaseTransport, TrashAdapter,
+    UpdateCheckOutcome, check_for_updates, plan_store::now_unix_s,
 };
 use controls::Icon;
 use eframe::egui::{self, Frame, Ui, Vec2, vec2};
@@ -70,6 +71,7 @@ enum Dialog {
     Interrupted(transfer::InterruptedDraft),
     Report(cleansync_api::RunRecord),
     History(Vec<cleansync_api::RunRecord>),
+    UpdateAvailable(ReleaseOffer),
     Ignored(scan::Explanation),
     NewProfile(String),
     Message(String, String),
@@ -92,6 +94,22 @@ impl Session {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum UpdateUiStatus {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available(ReleaseOffer),
+    Unsupported(String),
+    Error(String),
+}
+
+struct UpdateCheckJob {
+    manual: bool,
+    worker: std::thread::JoinHandle<UpdateCheckOutcome>,
+}
+
 struct Desktop {
     state: Result<PortableState, String>,
     profiles: Vec<Session>,
@@ -107,6 +125,14 @@ struct Desktop {
     table: table::Table,
     dialog: Option<Dialog>,
     settings_draft: dialogs::SettingsDraft,
+    update_transport: Arc<dyn ReleaseTransport>,
+    update_endpoint: String,
+    update_target: ReleaseTarget,
+    installed_version: String,
+    startup_update_checked: bool,
+    update_job: Option<UpdateCheckJob>,
+    update_status: UpdateUiStatus,
+    dismissed_update_version: Option<String>,
     #[cfg(test)]
     now_override_unix_s: Option<i64>,
 }
@@ -173,8 +199,88 @@ impl Desktop {
             table,
             dialog: None,
             settings_draft,
+            update_transport: Arc::new(HttpReleaseTransport::default()),
+            update_endpoint: DEFAULT_RELEASES_URL.to_owned(),
+            update_target: ReleaseTarget::current(),
+            installed_version: cleansync_api::VERSION.to_owned(),
+            startup_update_checked: false,
+            update_job: None,
+            update_status: UpdateUiStatus::Idle,
+            dismissed_update_version: None,
             #[cfg(test)]
             now_override_unix_s: None,
+        }
+    }
+
+    fn start_update_check(&mut self, ctx: &egui::Context, manual: bool) {
+        if self.update_job.is_some() {
+            return;
+        }
+        if manual {
+            self.update_status = UpdateUiStatus::Checking;
+        }
+        let transport = self.update_transport.clone();
+        let endpoint = self.update_endpoint.clone();
+        let target = self.update_target;
+        let installed = self.installed_version.clone();
+        let ctx = ctx.clone();
+        if let Ok(worker) = std::thread::Builder::new()
+            .name("update-check".into())
+            .spawn(move || {
+                let outcome = check_for_updates(&installed, target, &endpoint, transport.as_ref());
+                ctx.request_repaint();
+                outcome
+            })
+        {
+            self.update_job = Some(UpdateCheckJob { manual, worker });
+        }
+    }
+
+    fn poll_updates(&mut self, ctx: &egui::Context) {
+        if !self.startup_update_checked {
+            self.startup_update_checked = true;
+            if let Ok(state) = &self.state
+                && state.settings.check_for_updates_on_startup
+            {
+                self.start_update_check(ctx, false);
+            }
+        }
+        if self
+            .update_job
+            .as_ref()
+            .is_some_and(|j| j.worker.is_finished())
+        {
+            let job = self.update_job.take().unwrap();
+            let outcome = job.worker.join().unwrap_or(UpdateCheckOutcome::Error(
+                cleansync_api::UpdateError::Offline("update worker stopped".into()),
+            ));
+            match outcome {
+                UpdateCheckOutcome::UpToDate { .. } => {
+                    if job.manual {
+                        self.update_status = UpdateUiStatus::UpToDate;
+                    }
+                }
+                UpdateCheckOutcome::Available(offer) => {
+                    let dismissed =
+                        self.dismissed_update_version.as_deref() == Some(offer.version.as_str());
+                    self.update_status = UpdateUiStatus::Available(offer.clone());
+                    if job.manual || (!dismissed && self.dialog.is_none()) {
+                        self.dialog = Some(Dialog::UpdateAvailable(offer));
+                    }
+                }
+                UpdateCheckOutcome::UnsupportedTarget { target, .. } => {
+                    if job.manual {
+                        self.update_status = UpdateUiStatus::Unsupported(target);
+                    }
+                }
+                UpdateCheckOutcome::Error(err) => {
+                    if job.manual {
+                        self.update_status = UpdateUiStatus::Error(err.to_string());
+                    }
+                }
+            }
+        } else if self.update_job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
     }
 
@@ -310,6 +416,7 @@ impl Desktop {
         }
         self.poll_scan(ui.ctx());
         self.poll_transfer(ui.ctx());
+        self.poll_updates(ui.ctx());
         self.handle_shortcuts_and_drops(ui.ctx());
         if let Some(view) = &mut self.preview.scan
             && let Err(message) = view.poll(ui.ctx())

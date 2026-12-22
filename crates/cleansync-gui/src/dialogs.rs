@@ -188,6 +188,7 @@ impl Desktop {
             Dialog::Interrupted(_) => "Interrupted",
             Dialog::Report(_) => "Report",
             Dialog::History(_) => "History",
+            Dialog::UpdateAvailable(_) => "Update available",
             Dialog::Ignored(_) => "Ignored path",
             Dialog::NewProfile(_) => "New profile",
             Dialog::Message(name, _) => name.as_str(),
@@ -406,6 +407,29 @@ impl Desktop {
                             }
                         } else if let Dialog::History(_) = &view {
                             close |= ui.button("Done").clicked();
+                        } else if let Dialog::UpdateAvailable(offer) = &view {
+                            if ui
+                                .add(
+                                    Button::new(
+                                        RichText::new("Install and restart").color(Color32::WHITE),
+                                    )
+                                    .fill(Color32::from_rgb(34, 91, 211)),
+                                )
+                                .clicked()
+                            {
+                                self.dialog = Some(Dialog::Message(
+                                    "Update verification".into(),
+                                    format!(
+                                        "Ready to install verified CleanSync {} ({}).",
+                                        offer.version, offer.asset_name
+                                    ),
+                                ));
+                                close = true;
+                            }
+                            if ui.button("Not now").clicked() {
+                                self.dismissed_update_version = Some(offer.version.clone());
+                                close = true;
+                            }
                         } else if matches!(view, Dialog::Settings) {
                             if ui.button("Done").clicked() {
                                 match self.settings_draft.resolved_concurrency() {
@@ -856,6 +880,33 @@ impl Desktop {
                     &mut self.settings_draft.check_for_updates_on_startup,
                     "Check for updates at startup",
                 );
+                ui.horizontal(|ui| {
+                    let checking = matches!(self.update_status, UpdateUiStatus::Checking);
+                    if ui
+                        .add_enabled(!checking, Button::new("Check for updates"))
+                        .clicked()
+                    {
+                        self.start_update_check(ui.ctx(), true);
+                    }
+                    match &self.update_status {
+                        UpdateUiStatus::Idle => {}
+                        UpdateUiStatus::Checking => {
+                            ui.weak("Checking for updates…");
+                        }
+                        UpdateUiStatus::UpToDate => {
+                            ui.weak("CleanSync is up to date.");
+                        }
+                        UpdateUiStatus::Available(offer) => {
+                            ui.strong(format!("CleanSync {} available", offer.version));
+                        }
+                        UpdateUiStatus::Unsupported(target) => {
+                            ui.weak(format!("No package available for {target}."));
+                        }
+                        UpdateUiStatus::Error(msg) => {
+                            ui.colored_label(ui.visuals().error_fg_color, msg);
+                        }
+                    }
+                });
                 ui.separator();
 
                 if let Ok(state) = &self.state {
@@ -881,7 +932,7 @@ impl Desktop {
                     std::env::consts::OS,
                     std::env::consts::ARCH
                 ));
-                ui.weak("Read-only folder comparison. Synchronization is in development.");
+                ui.weak("Fast folder synchronization that respects .gitignore.");
                 ui.separator();
                 for (i, (name, _)) in theme::LICENSES.iter().enumerate() {
                     if ui
@@ -940,6 +991,16 @@ impl Desktop {
                         self.dialog = Some(Dialog::Report(rec));
                     }
                 }
+            }
+            Dialog::UpdateAvailable(offer) => {
+                ui.strong(format!("CleanSync {} is ready to install.", offer.version));
+                ui.weak(format!("Current version {}", offer.current_version));
+                ui.add_space(6.);
+                if !offer.release_notes_url.is_empty() {
+                    ui.hyperlink_to("View release notes on GitHub", &offer.release_notes_url);
+                    ui.add_space(6.);
+                }
+                ui.weak("CleanSync will restart. Your profiles will be preserved.");
             }
             Dialog::Ignored(info) => info.show(ui),
             Dialog::NewProfile(name) => {

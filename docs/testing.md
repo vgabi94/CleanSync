@@ -407,6 +407,18 @@ explicit conflict resolution across GUI Frame 08, CLI `plan resolve` and MCP
 `create_sync_plan` `resolutions`, and proof that unresolved conflicts never
 overwrite or delete data.
 
+## N27 GitHub release checking
+
+Run `cargo test --locked -p cleansync-api --test updates` and
+`cargo test --locked -p cleansync-gui reviewing`. The
+[update tests](../crates/cleansync-api/tests/updates.rs) run against an isolated
+local HTTP fixture server with zero external network access. They verify SemVer
+ordering, draft/prerelease filtering, OS/arch asset matching, unsupported target
+detection, rate-limit and offline error handling, default-on desktop startup
+checks, explicit opt-out making zero requests, quiet offline startup, Frame 13
+manual inline status, Frame 17 `Not now` dismissal with zero downloads, and no
+CLI or MCP startup update checks.
+
 ## Isolated fixtures
 
 The [startup tests](../crates/cleansync-cli/tests/startup.rs) use a shared

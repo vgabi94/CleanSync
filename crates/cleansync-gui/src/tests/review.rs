@@ -624,3 +624,129 @@ fn two_way_conflict_resolution_frame_08_and_custom_mode() {
     click(&ctx, &mut app, 1120., "Apply", 0);
     assert_eq!(app.preview.mode, cleansync_api::SyncMode::Custom);
 }
+
+struct MockUpdateTransport {
+    fetches: std::sync::atomic::AtomicUsize,
+    downloads: std::sync::atomic::AtomicUsize,
+    response: std::sync::Mutex<Result<cleansync_api::GitHubRelease, cleansync_api::UpdateError>>,
+}
+
+impl cleansync_api::ReleaseTransport for MockUpdateTransport {
+    fn fetch_latest_release(
+        &self,
+        _endpoint: &str,
+    ) -> Result<cleansync_api::GitHubRelease, cleansync_api::UpdateError> {
+        self.fetches
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.response.lock().unwrap().clone()
+    }
+
+    fn download_bytes(
+        &self,
+        _url: &str,
+        _cancel: &cleansync_api::CancellationToken,
+        _on_progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<Vec<u8>, cleansync_api::UpdateError> {
+        self.downloads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Vec::new())
+    }
+}
+
+fn drain_update_check(ctx: &egui::Context, app: &mut Desktop) {
+    for _ in 0..80 {
+        let _ = window(ctx, app, 1120., 660., 1., vec![]);
+        if app.update_job.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn update_checks_respect_opt_out_quiet_offline_manual_inline_and_not_now_dismissal() {
+    use std::sync::{Arc, Mutex, atomic::Ordering};
+
+    let target = cleansync_api::ReleaseTarget::current();
+    let offer_release = cleansync_api::GitHubRelease {
+        tag_name: "v9.9.9".into(),
+        draft: false,
+        prerelease: false,
+        html_url: "https://github.com/cleansync/cleansync/releases/tag/v9.9.9".into(),
+        body: "Release notes".into(),
+        assets: vec![cleansync_api::GitHubAsset {
+            name: format!("cleansync-9.9.9-{}", target.expected_asset_suffix()),
+            browser_download_url: "http://127.0.0.1/asset".into(),
+            size: 12_500_000,
+        }],
+    };
+
+    // 1. Default-on startup check opens Frame 17; "Not now" dismisses with ZERO downloads.
+    let (ctx, mut app, _tmp1) = setup();
+    let mock = Arc::new(MockUpdateTransport {
+        fetches: 0.into(),
+        downloads: 0.into(),
+        response: Mutex::new(Ok(offer_release.clone())),
+    });
+    app.update_transport = mock.clone();
+    app.installed_version = "1.0.0".into();
+    app.startup_update_checked = false;
+    drain_update_check(&ctx, &mut app);
+    assert_eq!(mock.fetches.load(Ordering::SeqCst), 1);
+    assert!(matches!(&app.dialog, Some(Dialog::UpdateAvailable(o)) if o.version == "9.9.9"));
+    click(&ctx, &mut app, 1120., "Not now", 0);
+    assert!(app.dialog.is_none());
+    assert_eq!(mock.downloads.load(Ordering::SeqCst), 0);
+
+    // 2. Explicit opt-out makes ZERO startup requests!
+    let (ctx2, mut app2, tmp2) = setup();
+    app2.state
+        .as_mut()
+        .unwrap()
+        .save_general_settings(true, false, cleansync_api::CopyConcurrency::Auto)
+        .unwrap();
+    let (reopened, _lock) = PortableState::open(tmp2.path().to_path_buf()).unwrap();
+    let mut app2 = Desktop::new(Ok(reopened));
+    let mock2 = Arc::new(MockUpdateTransport {
+        fetches: 0.into(),
+        downloads: 0.into(),
+        response: Mutex::new(Ok(offer_release)),
+    });
+    app2.update_transport = mock2.clone();
+    drain_update_check(&ctx2, &mut app2);
+    assert_eq!(mock2.fetches.load(Ordering::SeqCst), 0);
+    assert!(app2.dialog.is_none());
+
+    // 3. Offline startup stays quiet; manual check in Frame 13 Settings shows inline result.
+    let (ctx3, mut app3, _tmp3) = setup();
+    let mock3 = Arc::new(MockUpdateTransport {
+        fetches: 0.into(),
+        downloads: 0.into(),
+        response: Mutex::new(Err(cleansync_api::UpdateError::Offline("offline".into()))),
+    });
+    app3.update_transport = mock3.clone();
+    app3.startup_update_checked = false;
+    drain_update_check(&ctx3, &mut app3);
+    assert_eq!(mock3.fetches.load(Ordering::SeqCst), 1);
+    assert!(app3.dialog.is_none(), "offline startup must remain quiet");
+    assert_eq!(app3.update_status, UpdateUiStatus::Idle);
+
+    // Open Settings and trigger manual "Check for updates" -> shows inline Error, then UpToDate!
+    click(&ctx3, &mut app3, 1120., "Settings", 0);
+    click(&ctx3, &mut app3, 1120., "Check for updates", 0);
+    drain_update_check(&ctx3, &mut app3);
+    assert!(matches!(app3.update_status, UpdateUiStatus::Error(_)));
+
+    *mock3.response.lock().unwrap() = Ok(cleansync_api::GitHubRelease {
+        tag_name: "v1.0.0".into(),
+        draft: false,
+        prerelease: false,
+        html_url: String::new(),
+        body: String::new(),
+        assets: Vec::new(),
+    });
+    app3.installed_version = "1.0.0".into();
+    click(&ctx3, &mut app3, 1120., "Check for updates", 0);
+    drain_update_check(&ctx3, &mut app3);
+    assert_eq!(app3.update_status, UpdateUiStatus::UpToDate);
+}
