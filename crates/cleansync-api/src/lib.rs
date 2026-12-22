@@ -1,6 +1,6 @@
 //! Shared application commands, job coordination and results for all interfaces.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -29,23 +29,31 @@ pub struct RunRequest {
 impl RunRequest {
     /// Resolve the selection before opening any root. A stale selection must
     /// never silently include a pair the caller intended to skip.
-    pub fn into_selected_profile(mut self) -> Result<Profile, SyncError> {
-        FolderPair::check_ids(&self.profile.folders).map_err(|message| SyncError {
-            code: ErrorCode::InvalidArguments,
-            message: message.into(),
-            location: None,
-        })?;
+    pub fn into_selected_profile(self) -> Result<Profile, SyncError> {
+        let profile = self.select_pairs()?;
+        profile.validate()?;
+        Ok(profile)
+    }
+
+    fn select_pairs(mut self) -> Result<Profile, SyncError> {
+        FolderPair::check_ids(&self.profile.folders)
+            .map_err(|message| SyncError::new(ErrorCode::InvalidArguments, message))?;
         self.profile
             .folders
             .retain(|pair| !self.excluded_pairs.remove(&pair.id));
         if !self.excluded_pairs.is_empty() || self.profile.folders.is_empty() {
-            return Err(SyncError {
-                code: ErrorCode::InvalidArguments,
-                message: "Select at least one pair and exclude only known pair IDs".into(),
-                location: None,
-            });
+            return Err(SyncError::new(
+                ErrorCode::InvalidArguments,
+                "Select at least one pair and exclude only known pair IDs",
+            ));
         }
         Ok(self.profile)
+    }
+
+    /// Resolve only the selected pairs. For saved profiles, pass the absolute
+    /// directory containing the profile, never an implicit working directory.
+    pub fn into_resolved_profile(self, base: &Path) -> Result<Profile, SyncError> {
+        self.select_pairs()?.resolve_roots(base)
     }
 }
 

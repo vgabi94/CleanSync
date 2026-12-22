@@ -51,6 +51,17 @@ the paths it describes.
 | N06 | `structured_errors_match_exit_codes_and_preserve_invalid_settings` | Invalid commands, conflicting flags, unavailable paths, read-only migration and unsafe settings return codes 2, 4, 3 and 7 with clean JSON or JSONL. Malformed TOML stays untouched and its source line is omitted. | Windows, Linux, macOS |
 | N06 | `mcp_rejects_cli_format_flags_without_writing_stdout` | Both CLI formats fail before server startup, with diagnostics confined to stderr. | Windows, Linux, macOS |
 | N06 | `mcp_discovers_only_callable_tools_and_rejects_invalid_requests` | A real stdio client checks the tool snapshot, calls discovery, rejects policy arguments, unknown tools and cursors, and compares unchanged capabilities with doctor. | Windows, Linux, macOS |
+| N07 | `portable_profile_preserves_pair_order_ids_and_paths` | The example loads offline. Renaming, reordering, editing paths and saving twice preserve pair UUIDs and the new order. | Windows, Linux, macOS |
+| N07 | `profile_defaults_and_explicit_settings_round_trip` | Minimal and customized profiles preserve defaults, flags, ordered patterns with spaces, Unicode and both forms of the copy limit. | Windows, Linux, macOS |
+| N07 | `invalid_toml_and_run_only_fields_are_rejected` | Syntax, unknown keys, approval or exclusion fields, invalid IDs, malformed roots and unsupported settings fail validation. | Windows, Linux, macOS |
+| N07 | `overlapping_writes_are_rejected_on_load_save_and_selection` | Nested roots, identical destinations and cross-pair read/write collisions return a safety error with pair ID and side. | Windows, Linux, macOS |
+| N07 | `windows_destination_aliases_collide_even_offline` | Different drive and UNC spellings, case, trailing dots, separators and extended prefixes cannot disguise duplicate destinations. | Windows, Linux, macOS |
+| N07 | `one_way_profiles_allow_shared_sources_and_sibling_targets` | Distinct sibling destinations can share a source in Update and Mirror. Two-way and Custom protect both sides. | Windows, Linux, macOS |
+| N07 | `missing_source_is_valid_offline_but_cannot_start_a_run` | A profile with a missing source round-trips offline. Resolution returns a path error and leaves the tree empty. | Windows, Linux, macOS |
+| N07 | `selection_omits_offline_pairs_without_changing_saved_data` | An excluded unusable pair is skipped during resolution and included again on reload. | Windows, Linux, macOS |
+| N07 | `matching_filenames_and_missing_destinations_are_safe_to_resolve` | An explicit profile base resolves relative paths, detects absolute aliases, preserves same-named files and leaves missing targets absent. | Windows, Linux, macOS |
+| N07 | `directory_aliases_cannot_hide_overlap_under_missing_targets` | A Windows junction or Unix symlink reveals a nested write and duplicate missing destinations without creating them. | Windows, Linux, macOS |
+| N07 | `unix_rejects_foreign_drive_roots_and_unencodable_profile_paths` | Windows drives cannot become Unix relative paths and non-UTF-8 paths fail before serialization. | Linux, macOS |
 
 ## N03 desktop smoke test
 
@@ -101,6 +112,14 @@ For independent validation, use a JSON Schema Draft 2020-12 validator on
 the results of `version`, `schema`, `doctor`, help and an invalid command in
 both machine formats. Validate the successful MCP `structuredContent` against
 `outputSchema` and check that `inputSchema` rejects extra arguments.
+
+## N07 multi-pair profiles
+
+Run `cargo test --locked -p cleansync-api --test profiles`. The
+[example profile](../fixtures/two-pair-profile.toml) uses synthetic Windows
+paths and only exercises parsing and offline checks. Native filesystem
+checks run entirely inside temporary directories. The Windows junction
+test uses the built-in `mklink /J` with fixed names in its own directory.
 
 ## Isolated fixtures
 

@@ -109,6 +109,38 @@ opt-outs and unrelated settings. Invalid or newer settings stop startup and
 leave the original file intact. The persistent `settings.lock` file can stay in
 place between launches.
 
+## Portable sync profiles
+
+The [two-pair TOML example](fixtures/two-pair-profile.toml) shows the format
+used by the shared Rust API. Profile editing and execution in the desktop,
+CLI and MCP are still in development.
+
+- Use `Profile::from_toml` and `Profile::to_toml` to validate and round-trip
+  the ordered `[[folders]]` entries without accessing either drive. Each pair
+  needs its own non-nil UUID. `FolderPair::new` creates one. Keep it when
+  renaming the profile, reordering pairs or editing a path.
+- Omitting settings selects Update, time and size comparison, Git ignore
+  rules with parent inheritance, separate Git metadata exclusion, confirmed
+  Trash deletion, parallel scanning and automatic copy concurrency. Global
+  Git rules, repository-local info excludes and copy verification are opt-in.
+  Supply each include or exclude pattern as a separate array entry. Order
+  and whitespace are preserved. A fixed copy limit is a positive integer.
+- Keep the original profile for saving. Put temporary pair IDs in
+  `RunRequest::excluded_pairs` and use the selected copy for that run only.
+  `into_selected_profile` validates the selection offline.
+  `into_resolved_profile` also checks the filesystem. Pass the absolute
+  directory containing the profile as the base for relative paths.
+
+Update and Mirror allow a shared source with independent destinations.
+Identical or nested roots that involve a write fail validation, including
+destinations inside another pair's source. Two-way and Custom treat both
+sides as potential write targets. Windows paths are compared conservatively
+without regard to case. Run preparation checks existing paths for aliases
+such as junctions. It requires the selected source to exist and checks
+missing destinations through their nearest existing parent without creating
+anything. These checks do not authorize a transfer. The executor must
+recheck the actual volumes, paths and approved operations before writing.
+
 ## Try the desktop preview
 
 - Resize the window below 996 logical points at the default sidebar width.

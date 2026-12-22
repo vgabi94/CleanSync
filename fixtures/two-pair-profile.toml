@@ -1,0 +1,28 @@
+name = "Projects Backup"
+mode = "mirror"
+comparison = "time_and_size"
+
+[[folders]]
+id = "1276fb05-7834-45e6-bd5b-e628337ba801"
+left = 'D:\Projects'
+right = 'E:\Backup\Projects'
+
+[[folders]]
+id = "7eb39824-6c47-4b79-9d7d-6a71cb8d0402"
+left = 'D:\Docs'
+right = 'E:\Backup\Docs'
+
+[filters]
+respect_gitignore = true
+exclude_git_directory = true
+use_global_gitignore = false
+exclude = ["*.tmp", "Thumbs.db", "desktop.ini"]
+
+[safety]
+deletion_policy = "trash"
+confirm_deletions = true
+verify_after_copy = false
+
+[performance]
+parallel_scanning = true
+copy_concurrency = "auto"

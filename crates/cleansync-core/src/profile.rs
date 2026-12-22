@@ -1,7 +1,11 @@
+mod roots;
+
 use std::{collections::HashSet, num::NonZeroUsize, path::PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize, de};
 use uuid::Uuid;
+
+use crate::{ErrorCode, SyncError};
 
 /// Generated once when a pair is added. Reordering or editing its roots keeps this ID.
 #[derive(
@@ -43,6 +47,9 @@ impl FolderPair {
             return Err("expected at least one folder pair");
         }
         let mut ids = HashSet::with_capacity(folders.len());
+        if folders.iter().any(|pair| pair.id.0.is_nil()) {
+            return Err("nil folder pair ID");
+        }
         if folders.iter().any(|pair| !ids.insert(pair.id)) {
             return Err("duplicate folder pair ID");
         }
@@ -66,6 +73,61 @@ pub struct Profile {
     pub safety: Safety,
     #[serde(default)]
     pub performance: Performance,
+}
+
+impl Profile {
+    /// Decode without accessing any endpoint. A removable drive may be offline.
+    pub fn from_toml(text: &str) -> Result<Self, SyncError> {
+        let profile: Self = toml::from_str(text).map_err(|error: toml::de::Error| {
+            let line = error
+                .span()
+                .map(|span| {
+                    let n = text
+                        .bytes()
+                        .take(span.start)
+                        .filter(|&b| b == b'\n')
+                        .count()
+                        + 1;
+                    format!(" on line {n}")
+                })
+                .unwrap_or_default();
+            invalid(format!("Invalid profile{line}: {}", error.message()))
+        })?;
+        profile.validate()?;
+        Ok(profile)
+    }
+
+    /// Serialize only profile data. Run selections and approvals are separate types.
+    pub fn to_toml(&self) -> Result<String, SyncError> {
+        self.validate()?;
+        toml::to_string_pretty(self).map_err(|error| invalid(error.to_string()))
+    }
+
+    /// Validate both imported profiles and edits made directly in memory.
+    pub fn validate(&self) -> Result<(), SyncError> {
+        if self.name.trim().is_empty() || self.name.contains('\0') {
+            return Err(invalid("Expected a nonblank profile name without NUL"));
+        }
+        FolderPair::check_ids(&self.folders).map_err(invalid)?;
+        for (field, patterns) in [
+            ("include", &self.filters.include),
+            ("exclude", &self.filters.exclude),
+        ] {
+            for (index, pattern) in patterns.iter().enumerate() {
+                if pattern.contains(['\0', '\n', '\r']) {
+                    return Err(invalid(format!(
+                        "filters.{field} line {} must contain a single pattern without NUL",
+                        index + 1
+                    )));
+                }
+            }
+        }
+        self.check_configured_paths()
+    }
+}
+
+fn invalid(message: impl Into<String>) -> SyncError {
+    SyncError::new(ErrorCode::InvalidArguments, message)
 }
 
 fn read_pairs<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<FolderPair>, D::Error> {
@@ -146,7 +208,10 @@ impl Default for Safety {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(
+    rename_all = "snake_case",
+    expecting = "\"auto\" or a positive integer for copy_concurrency"
+)]
 pub enum CopyConcurrency {
     Auto,
     #[serde(untagged)]

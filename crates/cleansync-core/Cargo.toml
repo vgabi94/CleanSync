@@ -7,4 +7,5 @@ publish.workspace = true
 [dependencies]
 schemars.workspace = true
 serde.workspace = true
+toml.workspace = true
 uuid.workspace = true
