@@ -59,6 +59,7 @@ enum Dialog {
     Comparison(cleansync_api::Comparison),
     SyncSettings(dialogs::SyncDraft),
     ConfirmSync(dialogs::ConfirmDraft),
+    Conflict(dialogs::ConflictDraft),
     McpPolicy(cleansync_api::McpPolicy),
     About,
     License(usize),

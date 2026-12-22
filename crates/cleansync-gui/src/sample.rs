@@ -1,6 +1,6 @@
 //! Editable session state and comparison counts.
 use crate::review::ScanView;
-use cleansync_api::{Filters, FolderPair, PairId, SyncMode};
+use cleansync_api::{CustomRules, Filters, FolderPair, PairId, SyncMode};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Outcome {
@@ -136,6 +136,7 @@ impl Totals {
 pub struct Preview {
     pub pairs: Vec<Pair>,
     pub mode: SyncMode,
+    pub custom_rules: CustomRules,
     pub safety: cleansync_api::Safety,
     pub ready: bool,
     #[cfg(test)]
@@ -152,6 +153,7 @@ impl Preview {
         Self {
             pairs: vec![Pair::default()],
             mode: SyncMode::Update,
+            custom_rules: CustomRules::default(),
             safety: cleansync_api::Safety::default(),
             ready: false,
             #[cfg(test)]
@@ -199,6 +201,7 @@ impl Preview {
                 })
                 .collect(),
             mode: profile.mode,
+            custom_rules: profile.custom_rules.unwrap_or_default(),
             safety: profile.safety.clone(),
             ready: false,
             #[cfg(test)]
@@ -227,6 +230,7 @@ impl Preview {
             filters: self.filters.clone(),
             safety: self.safety.clone(),
             performance: Default::default(),
+            custom_rules: (self.mode == SyncMode::Custom).then_some(self.custom_rules),
         }
     }
 

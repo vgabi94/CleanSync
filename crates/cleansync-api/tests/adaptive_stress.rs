@@ -364,6 +364,7 @@ fn seeded_randomized_trees_agree_across_serial_fixed_and_auto() {
                         parallel_scanning: true,
                         copy_concurrency: concurrency,
                     },
+                    custom_rules: None,
                 };
                 let cancel = CancellationToken::default();
                 let scan = RunRequest {
@@ -499,6 +500,7 @@ fn fault_injection_cancellation_and_recovery_preserve_data_and_reclaim_resources
             parallel_scanning: true,
             copy_concurrency: CopyConcurrency::Auto,
         },
+        custom_rules: None,
     };
     let cancel = CancellationToken::default();
     let scan = RunRequest {
@@ -648,6 +650,7 @@ fn multi_pair_soak_pause_resume_cancel_and_competing_destinations() {
             parallel_scanning: true,
             copy_concurrency: CopyConcurrency::Fixed(NonZeroUsize::new(2).unwrap()),
         },
+        custom_rules: None,
     };
 
     // 1. Repeated pause/resume + mid-run cancel cycles reclaim every budget permit cleanly.

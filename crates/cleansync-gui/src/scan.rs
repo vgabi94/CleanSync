@@ -31,6 +31,8 @@ impl Preview {
                 filters: self.filters.clone(),
                 safety: self.safety.clone(),
                 performance: Default::default(),
+                custom_rules: (self.mode == cleansync_api::SyncMode::Custom)
+                    .then_some(self.custom_rules),
             },
             excluded_pairs: self
                 .pairs
@@ -109,6 +111,13 @@ impl Desktop {
         let worker = thread::Builder::new()
             .name("desktop-scan".into())
             .spawn(move || {
+                let baselines = if request.profile.mode == cleansync_api::SyncMode::TwoWay {
+                    cleansync_api::BaselineStore::open(&base)
+                        .and_then(|s| s.load_for_profile(&request.profile))
+                        .unwrap_or_default()
+                } else {
+                    std::collections::HashMap::new()
+                };
                 let result = request
                     .scan(&base, &options, &token, |p| {
                         progress.lock().unwrap().scan = p;
@@ -120,7 +129,7 @@ impl Desktop {
                             ctx.request_repaint();
                         })
                     })
-                    .and_then(|report| ScanView::new(report, numbers, &token));
+                    .and_then(|report| ScanView::new(report, numbers, baselines, &token));
                 ctx.request_repaint();
                 result
             });

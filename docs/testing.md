@@ -395,6 +395,18 @@ edit-vs-delete and simultaneous-edit conflicts, `.gitignore` protection on both
 sides, partial-failure isolation (advancing baseline strictly for succeeded
 items), and zero-write reruns.
 
+## N26 Conflict resolution, Custom rules and rename detection
+
+Run `cargo test --locked -p cleansync-api --test conflicts_and_custom` and
+`cargo test --locked -p cleansync-gui reviewing`. The
+[conflict and custom tests](../crates/cleansync-api/tests/conflicts_and_custom.rs)
+and GUI tests verify Custom mode per-category rules and TOML round-trips,
+unambiguous 1:1 BLAKE3 rename/move detection, ambiguous multi-candidate rename
+escalation to Conflict, disconnected share rejection (`PathUnavailable`),
+explicit conflict resolution across GUI Frame 08, CLI `plan resolve` and MCP
+`create_sync_plan` `resolutions`, and proof that unresolved conflicts never
+overwrite or delete data.
+
 ## Isolated fixtures
 
 The [startup tests](../crates/cleansync-cli/tests/startup.rs) use a shared

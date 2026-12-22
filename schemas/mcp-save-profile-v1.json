@@ -27,6 +27,43 @@
           }
         ]
       },
+      "CustomAction": {
+        "enum": [
+          "copy_to_right",
+          "copy_to_left",
+          "delete_right",
+          "delete_left",
+          "skip",
+          "conflict"
+        ],
+        "type": "string"
+      },
+      "CustomRules": {
+        "additionalProperties": false,
+        "properties": {
+          "destination_only": {
+            "$ref": "#/$defs/CustomAction",
+            "default": "skip"
+          },
+          "equal_time_different": {
+            "$ref": "#/$defs/CustomAction",
+            "default": "conflict"
+          },
+          "left_newer": {
+            "$ref": "#/$defs/CustomAction",
+            "default": "copy_to_right"
+          },
+          "right_newer": {
+            "$ref": "#/$defs/CustomAction",
+            "default": "skip"
+          },
+          "source_only": {
+            "$ref": "#/$defs/CustomAction",
+            "default": "copy_to_right"
+          }
+        },
+        "type": "object"
+      },
       "DeletionPolicy": {
         "enum": [
           "trash",
@@ -126,6 +163,16 @@
           "comparison": {
             "$ref": "#/$defs/Comparison",
             "default": "time_and_size"
+          },
+          "custom_rules": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CustomRules"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "filters": {
             "$ref": "#/$defs/Filters",
@@ -248,6 +295,50 @@
           }
         ]
       },
+      "CustomAction": {
+        "enum": [
+          "copy_to_right",
+          "copy_to_left",
+          "delete_right",
+          "delete_left",
+          "skip",
+          "conflict"
+        ],
+        "type": "string"
+      },
+      "CustomRules": {
+        "additionalProperties": false,
+        "properties": {
+          "destination_only": {
+            "$ref": "#/$defs/CustomAction",
+            "default": "skip"
+          },
+          "equal_time_different": {
+            "$ref": "#/$defs/CustomAction",
+            "default": "conflict"
+          },
+          "left_newer": {
+            "$ref": "#/$defs/CustomAction",
+            "default": "copy_to_right"
+          },
+          "right_newer": {
+            "$ref": "#/$defs/CustomAction",
+            "default": "skip"
+          },
+          "source_only": {
+            "$ref": "#/$defs/CustomAction",
+            "default": "copy_to_right"
+          }
+        },
+        "required": [
+          "source_only",
+          "destination_only",
+          "left_newer",
+          "right_newer",
+          "equal_time_different"
+        ],
+        "type": "object"
+      },
       "DeletionPolicy": {
         "enum": [
           "trash",
@@ -360,6 +451,16 @@
           "comparison": {
             "$ref": "#/$defs/Comparison",
             "default": "time_and_size"
+          },
+          "custom_rules": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CustomRules"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "filters": {
             "$ref": "#/$defs/Filters",

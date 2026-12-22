@@ -216,7 +216,12 @@ right = "../missing-dst"
             call("list_changes", json!({"plan_id": "../escape"})),
             call(
                 "create_sync_plan",
-                json!({"left":"source","right":"destination","mode":"custom"}),
+                json!({
+                    "left":"source",
+                    "right":"destination",
+                    "mode":"custom",
+                    "custom_rules": {"source_only":"copy_to_left"}
+                }),
             ),
         ],
     )?;

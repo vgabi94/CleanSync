@@ -15,10 +15,10 @@ use super::{
     unavailable,
 };
 use crate::{
-    Action, ApprovalActor, CancellationToken, CompareOptions, Comparison, DeletionPolicy,
-    FilterOptions, Filters, FolderPair, OperationCounts, PairId, Performance, PlanOptions,
-    PlanStore, Profile, RelativePath, RunRequest, SCHEMA_VERSION, Safety, SyncError, SyncMode,
-    plan_store::now_unix_s,
+    Action, ApprovalActor, CancellationToken, CompareOptions, Comparison, CustomRules,
+    DeletionPolicy, DetectedRename, EntryKey, FilterOptions, Filters, FolderPair, OperationCounts,
+    PairId, Performance, PlanOptions, PlanStore, Profile, RelativePath, RunRequest, SCHEMA_VERSION,
+    Safety, Side, SyncError, SyncMode, plan_store::now_unix_s,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -48,6 +48,27 @@ impl ActionFilter {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ResolutionChoice {
+    Skip,
+    ReplaceDestination,
+    ReplaceSource,
+    DeleteDestination,
+    DeleteSource,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ActionOverride {
+    /// Pair UUID (optional when the plan has only one folder pair).
+    pub pair_id: Option<PairId>,
+    /// Relative path inside the folder pair.
+    pub path: RelativePath,
+    /// Action to apply for this path.
+    pub action: ResolutionChoice,
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreatePlanInput {
@@ -60,7 +81,7 @@ pub struct CreatePlanInput {
     /// Skip these profile pair IDs before accessing their folders.
     #[serde(default)]
     pub exclude_pairs: BTreeSet<PairId>,
-    /// Override synchronization mode (update or mirror). Defaults to profile mode or update.
+    /// Override synchronization mode (update, mirror, two_way, custom).
     pub mode: Option<SyncMode>,
     /// Override comparison method (time_and_size, size_only, blake3, byte_by_byte).
     pub method: Option<Comparison>,
@@ -68,6 +89,11 @@ pub struct CreatePlanInput {
     pub deletion_policy: Option<DeletionPolicy>,
     /// Override whether deletions require confirmation.
     pub confirm_deletions: Option<bool>,
+    /// Custom per-category rules when mode is custom.
+    pub custom_rules: Option<CustomRules>,
+    /// Optional explicit per-path conflict or action overrides.
+    #[serde(default)]
+    pub resolutions: Vec<ActionOverride>,
     #[serde(flatten)]
     pub overrides: Overrides,
 }
@@ -109,6 +135,8 @@ pub struct PlanSummary {
     pub requires_approval: bool,
     pub approved: bool,
     pub warnings: Vec<SyncError>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub detected_renames: Vec<DetectedRename>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -152,7 +180,67 @@ fn summarize_stored(
         requires_approval: plan.requires_approval,
         approved,
         warnings: plan.warnings.clone(),
+        detected_renames: plan.detected_renames.clone(),
     })
+}
+
+fn map_resolution_overrides(
+    plan: &crate::Plan,
+    resolutions: &[ActionOverride],
+) -> Result<Vec<(EntryKey, Action)>, SyncError> {
+    let policy = plan.profile.safety.deletion_policy;
+    let mut out = Vec::with_capacity(resolutions.len());
+    for res in resolutions {
+        let pair_id = match res.pair_id {
+            Some(id) => id,
+            None if plan.profile.folders.len() == 1 => plan.profile.folders[0].id,
+            None => {
+                return Err(invalid(
+                    "pair_id is required when resolving overrides on a multi-pair plan",
+                ));
+            }
+        };
+        let key = EntryKey {
+            pair_id,
+            relative_path: res.path.clone(),
+        };
+        let item = plan
+            .items
+            .iter()
+            .find(|i| i.expected.key == key)
+            .ok_or_else(|| invalid("Override path was not found in the plan"))?;
+        let action = match res.action {
+            ResolutionChoice::Skip => Action::Skip,
+            ResolutionChoice::ReplaceDestination => {
+                if matches!(item.expected.right, crate::ScanOutcome::Missing) {
+                    Action::Create {
+                        target: Side::Right,
+                    }
+                } else {
+                    Action::Update {
+                        target: Side::Right,
+                    }
+                }
+            }
+            ResolutionChoice::ReplaceSource => {
+                if matches!(item.expected.left, crate::ScanOutcome::Missing) {
+                    Action::Create { target: Side::Left }
+                } else {
+                    Action::Update { target: Side::Left }
+                }
+            }
+            ResolutionChoice::DeleteDestination => Action::Delete {
+                target: Side::Right,
+                method: policy,
+            },
+            ResolutionChoice::DeleteSource => Action::Delete {
+                target: Side::Left,
+                method: policy,
+            },
+        };
+        out.push((key, action));
+    }
+    Ok(out)
 }
 
 impl CreatePlanInput {
@@ -180,6 +268,7 @@ impl CreatePlanInput {
                         verify_after_copy: false,
                     },
                     performance: Performance::default(),
+                    custom_rules: self.custom_rules,
                 };
                 self.overrides.apply(&mut options, &mut profile.filters);
                 profile.validate().map_err(single_error)?;
@@ -207,6 +296,10 @@ impl CreatePlanInput {
                 }
                 if let Some(confirm) = self.confirm_deletions {
                     profile.safety.confirm_deletions = confirm;
+                }
+                if let Some(rules) = self.custom_rules {
+                    rules.validate()?;
+                    profile.custom_rules = Some(rules);
                 }
                 self.overrides.apply(&mut options, &mut profile.filters);
                 (profile, base, false)
@@ -240,11 +333,33 @@ impl CreatePlanInput {
         } else {
             std::collections::HashMap::new()
         };
-        let plan = report.plan_with_baselines(PlanOptions::default(), &baselines)?;
+        let mut plan = report.plan_with_baselines(PlanOptions::default(), &baselines)?;
+        if !self.resolutions.is_empty() {
+            let mapped = map_resolution_overrides(&plan, &self.resolutions)?;
+            plan = plan.with_overrides(&mapped, PlanOptions::default())?;
+        }
         let store = PlanStore::open(data_dir)?;
         let stored = store.save(&plan)?;
         summarize_stored(&stored, false, now_unix_s())
     }
+}
+
+pub fn resolve_plan_cli(
+    data_dir: &Path,
+    plan_id: &str,
+    resolutions: &[ActionOverride],
+) -> Result<PlanSummary, SyncError> {
+    if resolutions.is_empty() {
+        return Err(invalid("Provide at least one path resolution override"));
+    }
+    let store = PlanStore::open(data_dir)?;
+    let stored = store.load(plan_id)?;
+    let mapped = map_resolution_overrides(&stored.plan, resolutions)?;
+    let derived = stored
+        .plan
+        .with_overrides(&mapped, PlanOptions::default())?;
+    let saved = store.save(&derived)?;
+    summarize_stored(&saved, false, now_unix_s())
 }
 
 impl GetPlanInput {

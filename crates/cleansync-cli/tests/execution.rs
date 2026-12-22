@@ -235,6 +235,7 @@ fn mcp_apply_sync_plan_policy_status_cancel_and_competing_jobs() -> io::Result<(
         filters: Default::default(),
         safety: Default::default(),
         performance: Default::default(),
+        custom_rules: None,
     };
     let held = store.acquire_write_lock(&lock_profile).unwrap();
     let busy = mcp_session(

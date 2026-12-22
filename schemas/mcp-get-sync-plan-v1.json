@@ -33,6 +33,39 @@
         ],
         "type": "string"
       },
+      "DetectedRename": {
+        "properties": {
+          "blake3": {
+            "type": "string"
+          },
+          "from": {
+            "$ref": "#/$defs/RelativePath"
+          },
+          "pair_id": {
+            "$ref": "#/$defs/PairId"
+          },
+          "size_bytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "target": {
+            "$ref": "#/$defs/Side"
+          },
+          "to": {
+            "$ref": "#/$defs/RelativePath"
+          }
+        },
+        "required": [
+          "pair_id",
+          "target",
+          "from",
+          "to",
+          "size_bytes",
+          "blake3"
+        ],
+        "type": "object"
+      },
       "ErrorCode": {
         "enum": [
           "unexpected",
@@ -190,6 +223,12 @@
       },
       "deletion_policy": {
         "$ref": "#/$defs/DeletionPolicy"
+      },
+      "detected_renames": {
+        "items": {
+          "$ref": "#/$defs/DetectedRename"
+        },
+        "type": "array"
       },
       "expired": {
         "type": "boolean"

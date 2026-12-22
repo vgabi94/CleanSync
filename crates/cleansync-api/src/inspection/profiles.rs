@@ -258,6 +258,7 @@ pub fn create_profile_cli(
             copy_concurrency: conc,
             ..Performance::default()
         },
+        custom_rules: None,
     };
     SaveProfileInput {
         profile_id: None,

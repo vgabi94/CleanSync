@@ -48,6 +48,7 @@ fn basic_profile(mode: SyncMode, left: &Path, right: &Path) -> Profile {
         filters: Filters::default(),
         safety: Safety::default(),
         performance: Performance::default(),
+        custom_rules: None,
     }
 }
 
@@ -327,15 +328,15 @@ fn incomplete_scans_unsupported_modes_and_protected_roots_fail_safely() {
     .unwrap_err();
     assert_eq!(err.code, ErrorCode::PartialCompletion);
 
-    // Custom mode is rejected until N26.
+    // Invalid custom rules are rejected before planning.
     let clean_left = dir.path().join("clean_src");
     fs::create_dir(&clean_left).unwrap();
-    let err = build_plan(
-        dir.path(),
-        basic_profile(SyncMode::Custom, &clean_left, &right),
-        PlanOptions::default(),
-    )
-    .unwrap_err();
+    let mut bad_custom = basic_profile(SyncMode::Custom, &clean_left, &right);
+    bad_custom.custom_rules = Some(cleansync_api::CustomRules {
+        source_only: cleansync_api::CustomAction::CopyToLeft,
+        ..cleansync_api::CustomRules::default()
+    });
+    let err = build_plan(dir.path(), bad_custom, PlanOptions::default()).unwrap_err();
     assert_eq!(err.code, ErrorCode::InvalidArguments);
 
     // Protected root produces zero actions and a warning.
@@ -384,6 +385,7 @@ fn multi_pair_plans_are_deterministic_and_preserve_pair_identity() {
         filters: Filters::default(),
         safety: Safety::default(),
         performance: Performance::default(),
+        custom_rules: None,
     };
     let opts = PlanOptions {
         now_unix_s: 1_700_000_000,

@@ -149,6 +149,7 @@ fn external_scheduling_from_unrelated_dir_with_closed_stdin() -> io::Result<()> 
             filters: Default::default(),
             safety: Default::default(),
             performance: Default::default(),
+            custom_rules: None,
         })
         .unwrap();
     let busy = s

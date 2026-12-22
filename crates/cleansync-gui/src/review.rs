@@ -4,8 +4,9 @@ use crate::{
     sample::{Tab, Totals},
 };
 use cleansync_api::{
-    Action, CancellationToken, ComparisonReport, ConflictReason, Difference, EntryKey, EntryKind,
-    Plan, PlanOptions, ScanOutcome, Side, SyncError, SyncMode,
+    Action, CancellationToken, ComparisonReport, ConflictReason, CustomAction, CustomRules,
+    DeletionPolicy, Difference, EntryKey, EntryKind, PairBaseline, PairId, Plan, PlanOptions,
+    ScanEntry, ScanOutcome, Side, SyncError, SyncMode, classify_two_way,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -75,26 +76,100 @@ pub fn problem(diff: Difference) -> &'static str {
     }
 }
 
-fn classify(diff: Difference, mode: SyncMode) -> Kind {
+fn classify_node(
+    row: &ScanEntry,
+    diff: Difference,
+    mode: SyncMode,
+    policy: DeletionPolicy,
+    rules: CustomRules,
+    baseline: Option<&cleansync_api::BaselineEntry>,
+) -> (Kind, Option<Side>) {
     use Difference::*;
     match diff {
-        Protected => Kind::Ignored,
-        Identical => Kind::Same,
-        _ if matches!(mode, SyncMode::TwoWay | SyncMode::Custom) => Kind::Conflict,
-        SourceOnly => Kind::Create,
-        DestinationOnly if mode == SyncMode::Mirror => Kind::Delete,
-        DestinationOnly => Kind::Keep,
-        Changed { newer } if mode == SyncMode::Mirror || newer == Some(Side::Left) => Kind::Update,
-        Changed {
-            newer: Some(Side::Right),
-        } => Kind::Keep,
-        _ => Kind::Conflict,
+        Protected => return (Kind::Ignored, None),
+        Identical => return (Kind::Same, None),
+        _ => {}
+    }
+    let action = match mode {
+        SyncMode::TwoWay => classify_two_way(row, diff, baseline, policy),
+        SyncMode::Custom => {
+            let map = |ca: CustomAction, is_create: bool| match ca {
+                CustomAction::CopyToRight => {
+                    if is_create {
+                        Action::Create {
+                            target: Side::Right,
+                        }
+                    } else {
+                        Action::Update {
+                            target: Side::Right,
+                        }
+                    }
+                }
+                CustomAction::CopyToLeft => {
+                    if is_create {
+                        Action::Create { target: Side::Left }
+                    } else {
+                        Action::Update { target: Side::Left }
+                    }
+                }
+                CustomAction::DeleteRight => Action::Delete {
+                    target: Side::Right,
+                    method: policy,
+                },
+                CustomAction::DeleteLeft => Action::Delete {
+                    target: Side::Left,
+                    method: policy,
+                },
+                CustomAction::Skip => Action::Skip,
+                CustomAction::Conflict => Action::Conflict,
+            };
+            match diff {
+                SourceOnly => map(rules.source_only, true),
+                DestinationOnly => map(rules.destination_only, true),
+                Changed {
+                    newer: Some(Side::Left),
+                } => map(rules.left_newer, false),
+                Changed {
+                    newer: Some(Side::Right),
+                } => map(rules.right_newer, false),
+                Changed { newer: None } => map(rules.equal_time_different, false),
+                _ => Action::Conflict,
+            }
+        }
+        SyncMode::Update | SyncMode::Mirror => match diff {
+            SourceOnly => Action::Create {
+                target: Side::Right,
+            },
+            DestinationOnly if mode == SyncMode::Mirror => Action::Delete {
+                target: Side::Right,
+                method: policy,
+            },
+            DestinationOnly => Action::Skip,
+            Changed { newer } if mode == SyncMode::Mirror || newer == Some(Side::Left) => {
+                Action::Update {
+                    target: Side::Right,
+                }
+            }
+            Changed {
+                newer: Some(Side::Right),
+            } => Action::Skip,
+            _ => Action::Conflict,
+        },
+    };
+    match action {
+        Action::Create { target } => (Kind::Create, Some(target)),
+        Action::Update { target } => (Kind::Update, Some(target)),
+        Action::Delete { target, .. } => (Kind::Delete, Some(target)),
+        Action::Unchanged => (Kind::Same, None),
+        Action::Skip => (Kind::Keep, None),
+        Action::Conflict => (Kind::Conflict, None),
     }
 }
 
 #[derive(Clone, Copy)]
 pub struct Node {
     pub kind: Kind,
+    pub target: Option<Side>,
     pub diff: Difference,
     pub parent: usize,
     pub branch: bool,
@@ -113,15 +188,20 @@ impl Review {
     fn new(
         report: ComparisonReport,
         numbers: Vec<usize>,
+        baselines: &HashMap<PairId, PairBaseline>,
         token: &CancellationToken,
     ) -> Result<Self, SyncError> {
-        let mode = report.scan().profile().mode;
+        let profile = report.scan().profile();
+        let mode = profile.mode;
+        let policy = profile.safety.deletion_policy;
+        let rules = profile.custom_rules.unwrap_or_default();
         let mut totals = Totals::default();
         let mut per_pair = Vec::new();
         let mut nodes = Vec::new();
         for (pair, differences) in report.pairs() {
             let mut list: Vec<Node> = Vec::with_capacity(pair.entries.len());
             let mut dirs = HashMap::new();
+            let pair_base = baselines.get(&pair.pair_id);
             for (j, (row, &diff)) in pair.entries.iter().zip(differences).enumerate() {
                 token.check()?;
                 let path = row.key.relative_path.as_path();
@@ -135,9 +215,12 @@ impl Review {
                 if directory(&row.left) || directory(&row.right) {
                     dirs.insert(path, j);
                 }
+                let base_entry = pair_base.and_then(|b| b.entries.get(&row.key.relative_path));
+                let (kind, target) = classify_node(row, diff, mode, policy, rules, base_entry);
                 list.push(Node {
                     parent,
-                    kind: classify(diff, mode),
+                    kind,
+                    target,
                     diff,
                     branch: false,
                 });
@@ -176,7 +259,11 @@ impl Review {
                         t.observed += 1;
                     }
                     if matches!(node.kind, Kind::Create | Kind::Update) {
-                        t.bytes = t.bytes.saturating_add(size(&row.left).unwrap_or_default());
+                        let src = match node.target {
+                            Some(Side::Left) => &row.right,
+                            _ => &row.left,
+                        };
+                        t.bytes = t.bytes.saturating_add(size(src).unwrap_or_default());
                     }
                 }
             }
@@ -365,6 +452,8 @@ pub struct ScanView {
     pub data: Arc<Review>,
     pub query: Query,
     pub skipped: HashSet<(usize, usize)>,
+    pub resolutions: HashMap<(usize, usize), Action>,
+    baselines: HashMap<PairId, PairBaseline>,
     pages: Pages,
     dirty: bool,
     task: Option<Rebuild>,
@@ -374,15 +463,18 @@ impl ScanView {
     pub fn new(
         report: ComparisonReport,
         numbers: Vec<usize>,
+        baselines: HashMap<PairId, PairBaseline>,
         token: &CancellationToken,
     ) -> Result<Self, SyncError> {
-        let data = Arc::new(Review::new(report, numbers, token)?);
+        let data = Arc::new(Review::new(report, numbers, &baselines, token)?);
         let query = Query::default();
         let pages = query.build(&data, token)?;
         Ok(Self {
             data,
             query,
             skipped: HashSet::new(),
+            resolutions: HashMap::new(),
+            baselines,
             pages,
             task: None,
             dirty: false,
@@ -390,42 +482,74 @@ impl ScanView {
     }
 
     pub fn effective_totals(&self) -> Totals {
-        if self.skipped.is_empty() {
+        if self.skipped.is_empty() && self.resolutions.is_empty() {
             return self.data.totals;
         }
         let mut t = self.data.totals;
         for &(i, j) in &self.skipped {
             let node = self.data.nodes[i][j];
             let row = &self.data.report.scan().pairs()[i].entries[j];
+            let src = match node.target {
+                Some(Side::Left) => &row.right,
+                _ => &row.left,
+            };
             match node.kind {
                 Kind::Create => {
                     t.new = t.new.saturating_sub(1);
-                    t.bytes = t.bytes.saturating_sub(size(&row.left).unwrap_or_default());
+                    t.bytes = t.bytes.saturating_sub(size(src).unwrap_or_default());
                 }
                 Kind::Update => {
                     t.updates = t.updates.saturating_sub(1);
-                    t.bytes = t.bytes.saturating_sub(size(&row.left).unwrap_or_default());
+                    t.bytes = t.bytes.saturating_sub(size(src).unwrap_or_default());
                 }
                 Kind::Delete => t.deletes = t.deletes.saturating_sub(1),
                 _ => {}
+            }
+        }
+        for (&(i, j), &action) in &self.resolutions {
+            let node = self.data.nodes[i][j];
+            let row = &self.data.report.scan().pairs()[i].entries[j];
+            if node.kind == Kind::Conflict {
+                t.conflicts = t.conflicts.saturating_sub(1);
+                match action {
+                    Action::Create { target } => {
+                        t.new += 1;
+                        let src = match target {
+                            Side::Right => &row.left,
+                            Side::Left => &row.right,
+                        };
+                        t.bytes = t.bytes.saturating_add(size(src).unwrap_or_default());
+                    }
+                    Action::Update { target } => {
+                        t.updates += 1;
+                        let src = match target {
+                            Side::Right => &row.left,
+                            Side::Left => &row.right,
+                        };
+                        t.bytes = t.bytes.saturating_add(size(src).unwrap_or_default());
+                    }
+                    Action::Delete { .. } => t.deletes += 1,
+                    _ => {}
+                }
             }
         }
         t
     }
 
     pub fn can_plan(&self) -> bool {
-        let mode = self.data.report.scan().profile().mode;
-        matches!(mode, SyncMode::Update | SyncMode::Mirror)
-            && self.data.report.scan().require_complete().is_ok()
+        self.data.report.scan().require_complete().is_ok()
             && self.effective_totals().count(Tab::Changes) > 0
     }
 
     pub fn build_plan(&self, options: PlanOptions) -> Result<Plan, SyncError> {
-        let base = self.data.report.plan(options)?;
-        if self.skipped.is_empty() {
+        let base = self
+            .data
+            .report
+            .plan_with_baselines(options, &self.baselines)?;
+        if self.skipped.is_empty() && self.resolutions.is_empty() {
             return Ok(base);
         }
-        let overrides: Vec<(EntryKey, Action)> = self
+        let mut overrides: Vec<(EntryKey, Action)> = self
             .skipped
             .iter()
             .map(|&(i, j)| {
@@ -435,6 +559,10 @@ impl ScanView {
                 )
             })
             .collect();
+        for (&(i, j), &action) in &self.resolutions {
+            let key = self.data.report.scan().pairs()[i].entries[j].key.clone();
+            overrides.push((key, action));
+        }
         base.with_overrides(&overrides, options)
     }
 

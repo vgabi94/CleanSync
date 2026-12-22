@@ -42,6 +42,7 @@ fn plan_for(base: &Path, left: &Path, right: &Path, verify: bool) -> cleansync_a
             ..Safety::default()
         },
         performance: Performance::default(),
+        custom_rules: None,
     };
     let cancel = CancellationToken::default();
     let scan = RunRequest {

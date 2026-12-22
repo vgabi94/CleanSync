@@ -9,14 +9,14 @@ use cleansync_api::{
     ErrorCode, Exclusion, FilterOptions, PairId, PortableState, ProfileStore, SCHEMA_VERSION, Side,
     SyncError, SyncMode,
     inspection::{
-        self, ActionFilter, ApplyPlanInput, CancelJobInput, CompareFilter, CompareInput,
-        CompareItem, CompareResult, ComparisonCounts, ConfigResult, CreatePlanInput,
+        self, ActionFilter, ActionOverride, ApplyPlanInput, CancelJobInput, CompareFilter,
+        CompareInput, CompareItem, CompareResult, ComparisonCounts, ConfigResult, CreatePlanInput,
         ExecutionResult, ExplainInput, GetPlanInput, GetProfileInput, GetSyncHistoryInput,
         JobStatusInput, JobStatusResult, JobsListInput, JobsListResult, ListChangesInput,
         ListProfilesInput, Observation, Overrides, PlanChangesResult, PlanSummary,
-        ProfileDeletedResult, ProfileDetailResult, ProfileListResult, SaveProfileInput, ScanInput,
-        ScanResult, SyncHistoryResult, SyncInput, VerifyInput, VerifyMethod, VerifyResult,
-        approve_plan_cli, create_profile_cli,
+        ProfileDeletedResult, ProfileDetailResult, ProfileListResult, ResolutionChoice,
+        SaveProfileInput, ScanInput, ScanResult, SyncHistoryResult, SyncInput, VerifyInput,
+        VerifyMethod, VerifyResult, approve_plan_cli, create_profile_cli, resolve_plan_cli,
     },
     validate_copy_concurrency,
 };
@@ -311,6 +311,31 @@ pub struct PlanCmd {
     options: Options,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum CliResolution {
+    Skip,
+    #[value(alias = "replace_destination")]
+    ReplaceDestination,
+    #[value(alias = "replace_source")]
+    ReplaceSource,
+    #[value(alias = "delete_destination")]
+    DeleteDestination,
+    #[value(alias = "delete_source")]
+    DeleteSource,
+}
+
+impl From<CliResolution> for ResolutionChoice {
+    fn from(value: CliResolution) -> Self {
+        match value {
+            CliResolution::Skip => Self::Skip,
+            CliResolution::ReplaceDestination => Self::ReplaceDestination,
+            CliResolution::ReplaceSource => Self::ReplaceSource,
+            CliResolution::DeleteDestination => Self::DeleteDestination,
+            CliResolution::DeleteSource => Self::DeleteSource,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum PlanSubcommand {
     /// Inspect a stored plan summary or paginate its actions.
@@ -337,6 +362,20 @@ enum PlanSubcommand {
         /// Optional expected action digest to verify before approving.
         #[arg(long)]
         digest: Option<String>,
+    },
+    /// Derive a new immutable plan with an explicit conflict or action override.
+    Resolve {
+        /// Source plan identifier returned by `cleansync plan`.
+        plan_id: String,
+        /// Optional pair UUID (required for multi-pair plans).
+        #[arg(long)]
+        pair: Option<PairId>,
+        /// Relative path inside the folder pair.
+        #[arg(long)]
+        path: String,
+        /// Explicit resolution action.
+        #[arg(long, value_enum)]
+        action: CliResolution,
     },
 }
 
@@ -659,6 +698,8 @@ pub fn run(command: Command, data_dir: PathBuf, options: FilterOptions) -> Resul
                     method: plan.method.map(Into::into),
                     deletion_policy: plan.deletion_policy.map(Into::into),
                     confirm_deletions: None,
+                    custom_rules: None,
+                    resolutions: Vec::new(),
                     overrides: plan.options.into(),
                 };
                 runtime.block_on(inspection::run(
@@ -696,6 +737,25 @@ pub fn run(command: Command, data_dir: PathBuf, options: FilterOptions) -> Resul
             Some(PlanSubcommand::Approve { plan_id, digest }) => {
                 approve_plan_cli(&data_dir, &plan_id, digest.as_deref())
                     .map(|result| Body::Plan { result })
+            }
+            Some(PlanSubcommand::Resolve {
+                plan_id,
+                pair,
+                path,
+                action,
+            }) => {
+                let rel = cleansync_api::RelativePath::try_from(path)
+                    .map_err(|e| SyncError::new(ErrorCode::InvalidArguments, e))?;
+                resolve_plan_cli(
+                    &data_dir,
+                    &plan_id,
+                    &[ActionOverride {
+                        pair_id: pair,
+                        path: rel,
+                        action: action.into(),
+                    }],
+                )
+                .map(|result| Body::Plan { result })
             }
         },
         Command::Apply(apply) => {

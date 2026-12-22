@@ -14,8 +14,8 @@ pub use execute::{
 };
 pub use page::{Item, Observation, ScanResult};
 pub use plan::{
-    ActionFilter, CreatePlanInput, GetPlanInput, ListChangesInput, PlanChangeItem,
-    PlanChangesResult, PlanSummary, approve_plan_cli,
+    ActionFilter, ActionOverride, CreatePlanInput, GetPlanInput, ListChangesInput, PlanChangeItem,
+    PlanChangesResult, PlanSummary, ResolutionChoice, approve_plan_cli, resolve_plan_cli,
 };
 pub use profiles::{
     ConfigResult, GetProfileInput, GetSyncHistoryInput, HistoryRunItem, ListProfilesInput,

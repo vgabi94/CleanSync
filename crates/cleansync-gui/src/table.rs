@@ -377,13 +377,19 @@ fn scanned_row(
     let entry = entry.unwrap();
     let node = view.data.nodes[i][j];
     if tab == Tab::Conflicts {
+        let resolved = view.resolutions.get(&(i, j)).copied();
+        let mode = report.profile().mode;
         return Some(detail(
             ui,
             cells,
             entry,
             node.diff,
             dialog,
+            i,
+            j,
             view.data.numbers[i],
+            mode,
+            resolved,
         ));
     }
     let folded = view.query.folded.contains(&(i, j));
@@ -548,19 +554,40 @@ fn file(
     let (icon, label, fg, bg) = if skipped && actionable {
         (Icon::Dash, "Skipped (override)", muted(ui), clear)
     } else {
+        let to_left = node.target == Some(cleansync_api::Side::Left);
         match node.kind {
             Kind::Folder if branch => return (focus, toggle, false),
             Kind::Folder | Kind::Same => (Icon::Equal, "No change", muted(ui), clear),
             Kind::Create => (
                 Icon::Plus,
-                "Create on destination",
+                if to_left {
+                    "Create on source"
+                } else {
+                    "Create on destination"
+                },
                 color(ui, 0x00845d, 0x68e4b7),
                 color(ui, 0xe0f8ed, 0x174838),
             ),
-            Kind::Update => (Icon::Edit, "Update destination", accent(ui), tint(ui)),
+            Kind::Update => (
+                Icon::Edit,
+                if to_left {
+                    "Update source"
+                } else {
+                    "Update destination"
+                },
+                accent(ui),
+                tint(ui),
+            ),
             Kind::Delete => (
                 Icon::Delete,
-                delete_label,
+                if to_left {
+                    match policy {
+                        cleansync_api::DeletionPolicy::Trash => "Move source to Trash",
+                        cleansync_api::DeletionPolicy::Permanent => "Permanently delete on source",
+                    }
+                } else {
+                    delete_label
+                },
                 ui.visuals().error_fg_color,
                 color(ui, 0xffe9ee, 0x502634),
             ),
@@ -601,13 +628,18 @@ fn describe(state: &ScanOutcome) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn detail(
     ui: &mut Ui,
     cells: [Rect; 5],
     entry: &ScanEntry,
     diff: cleansync_api::Difference,
     dialog: &mut Option<Dialog>,
+    pair_idx: usize,
+    entry_idx: usize,
     pair: usize,
+    mode: cleansync_api::SyncMode,
+    resolved: Option<cleansync_api::Action>,
 ) -> egui::Response {
     let path = entry.key.relative_path.as_path().to_str().unwrap();
     let problem = review::problem(diff);
@@ -645,21 +677,75 @@ fn detail(
             ink(ui),
         );
     }
+    let btn_text = match resolved {
+        Some(cleansync_api::Action::Skip) => "Skipped",
+        Some(cleansync_api::Action::Create {
+            target: cleansync_api::Side::Right,
+        })
+        | Some(cleansync_api::Action::Update {
+            target: cleansync_api::Side::Right,
+        }) => "To dest",
+        Some(cleansync_api::Action::Create {
+            target: cleansync_api::Side::Left,
+        })
+        | Some(cleansync_api::Action::Update {
+            target: cleansync_api::Side::Left,
+        }) => "To source",
+        _ => "Resolve",
+    };
     let response = ui.place(
         Rect::from_center_size(cells[3].center(), vec2(90., 30.)),
-        egui::Button::new("Resolve"),
+        egui::Button::new(btn_text),
     );
     let label = format!("Resolve {path}");
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_label(label));
     tip(&response, &format!("{path}\n{problem}"));
     if response.clicked() {
-        *dialog = Some(Dialog::Message(
-            "Review conflict".into(),
-            format!(
-                "Pair {pair} · {path}\n{problem}\n\nSource     {left}\nDestination     {right}\n\nBoth sides are protected. Correct the conflict in the folders and compare again."
-            ),
-        ));
+        let structural = matches!(
+            diff,
+            cleansync_api::Difference::Ambiguous {
+                reason: cleansync_api::ConflictReason::NameCollision
+                    | cleansync_api::ConflictReason::TypeMismatch
+            } | cleansync_api::Difference::Inaccessible
+                | cleansync_api::Difference::Unknown
+        );
+        let left_present = matches!(entry.left, ScanOutcome::Present { .. });
+        let right_present = matches!(entry.right, ScanOutcome::Present { .. });
+        let can_replace_dest = !structural && left_present;
+        let can_replace_source = !structural
+            && right_present
+            && matches!(
+                mode,
+                cleansync_api::SyncMode::TwoWay | cleansync_api::SyncMode::Custom
+            );
+        let choice = match resolved {
+            Some(cleansync_api::Action::Create {
+                target: cleansync_api::Side::Right,
+            })
+            | Some(cleansync_api::Action::Update {
+                target: cleansync_api::Side::Right,
+            }) => dialogs::ConflictChoice::ReplaceDestination,
+            Some(cleansync_api::Action::Create {
+                target: cleansync_api::Side::Left,
+            })
+            | Some(cleansync_api::Action::Update {
+                target: cleansync_api::Side::Left,
+            }) => dialogs::ConflictChoice::ReplaceSource,
+            _ => dialogs::ConflictChoice::Skip,
+        };
+        *dialog = Some(Dialog::Conflict(dialogs::ConflictDraft {
+            pair_idx,
+            entry_idx,
+            pair_number: pair,
+            path: path.into(),
+            problem: problem.into(),
+            left_detail: left,
+            right_detail: right,
+            can_replace_dest,
+            can_replace_source,
+            choice,
+        }));
     }
     rule(ui, ui.max_rect().shrink2(vec2(PAD, 0.)));
     response

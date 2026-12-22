@@ -319,6 +319,8 @@ impl SyncInput {
             method: self.method,
             deletion_policy: self.deletion_policy,
             confirm_deletions: self.confirm_deletions,
+            custom_rules: None,
+            resolutions: Vec::new(),
             overrides: self.overrides,
         };
         let summary = plan_input.execute(data_dir, filter_options.clone(), cancel)?;

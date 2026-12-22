@@ -36,12 +36,13 @@ pub use copy::{
 pub use filter::{DirectoryFilter, FilterDecision, FilterOptions};
 pub use job::{CancellationToken, ErrorCode, ErrorLocation, SyncError};
 pub use plan::{
-    Action, DEFAULT_PLAN_LIFETIME_S, LARGE_DELETE_WARNING_THRESHOLD, OperationCounts, Plan,
-    PlanItem, PlanOptions,
+    Action, DEFAULT_PLAN_LIFETIME_S, DetectedRename, LARGE_DELETE_WARNING_THRESHOLD,
+    OperationCounts, Plan, PlanItem, PlanOptions,
 };
 pub use profile::{
-    Comparison, CopyConcurrency, DeletionPolicy, Filters, FolderPair, PairId, Performance, Profile,
-    Safety, SyncMode, resolve_lock_path, resolved_paths_overlap, roots_overlap,
+    Comparison, CopyConcurrency, CustomAction, CustomRules, DeletionPolicy, Filters, FolderPair,
+    PairId, Performance, Profile, Safety, SyncMode, resolve_lock_path, resolved_paths_overlap,
+    roots_overlap,
 };
 pub use remove::{OsTrashAdapter, RemoveOptions, RemoveReport, TrashAdapter, execute_deletions};
 pub use scan::{

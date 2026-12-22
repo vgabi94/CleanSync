@@ -255,6 +255,7 @@ fn execute_plan_handles_dry_run_overlap_rejection_and_partial_failure_reporting(
         filters: Filters::default(),
         safety: Safety::default(),
         performance: Performance::default(),
+        custom_rules: None,
     };
     let cancel = CancellationToken::default();
     let scan = RunRequest {

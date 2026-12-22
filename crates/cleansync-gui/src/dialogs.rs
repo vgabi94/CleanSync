@@ -1,7 +1,8 @@
 use super::*;
 use cleansync_api::{
-    ApprovalActor, Comparison, CopyConcurrency, DeletionPolicy, McpAccess, Plan, PlanOptions,
-    PlanStore, Safety, Settings, SyncMode, parse_copy_concurrency_str,
+    Action, ApprovalActor, Comparison, CopyConcurrency, CustomAction, CustomRules, DeletionPolicy,
+    McpAccess, Plan, PlanOptions, PlanStore, Safety, Settings, Side, SyncMode,
+    parse_copy_concurrency_str,
 };
 use egui::{Align, Button, Color32, ComboBox, Layout, RichText, ScrollArea};
 
@@ -59,7 +60,28 @@ impl SettingsDraft {
 
 pub(super) struct SyncDraft {
     pub mode: SyncMode,
+    pub custom_rules: CustomRules,
     pub safety: Safety,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ConflictChoice {
+    Skip,
+    ReplaceDestination,
+    ReplaceSource,
+}
+
+pub(super) struct ConflictDraft {
+    pub pair_idx: usize,
+    pub entry_idx: usize,
+    pub pair_number: usize,
+    pub path: String,
+    pub problem: String,
+    pub left_detail: String,
+    pub right_detail: String,
+    pub can_replace_dest: bool,
+    pub can_replace_source: bool,
+    pub choice: ConflictChoice,
 }
 
 pub(super) struct ConfirmDraft {
@@ -121,8 +143,16 @@ impl Desktop {
                 } else {
                     path
                 };
-                let size_text = review::size(&item.expected.right)
-                    .map_or_else(|| "Folder".into(), review::bytes);
+                let size_text = match item.action {
+                    Action::Delete {
+                        target: Side::Left, ..
+                    } => review::size(&item.expected.left).map_or_else(
+                        || "Folder (source)".into(),
+                        |n| format!("{} (source)", review::bytes(n)),
+                    ),
+                    _ => review::size(&item.expected.right)
+                        .map_or_else(|| "Folder".into(), review::bytes),
+                };
                 (label, size_text)
             })
             .collect();
@@ -143,8 +173,11 @@ impl Desktop {
             Dialog::SyncSettings(_) => "Synchronization",
             Dialog::ConfirmSync(draft) => match draft.plan.profile.mode {
                 SyncMode::Mirror => "Review Mirror changes",
-                _ => "Review Update changes",
+                SyncMode::TwoWay => "Review Two-way changes",
+                SyncMode::Custom => "Review Custom changes",
+                SyncMode::Update => "Review Update changes",
             },
+            Dialog::Conflict(_) => "Both copies changed",
             Dialog::McpPolicy(_) => "MCP permissions",
             Dialog::About => "About CleanSync",
             Dialog::License(index) => theme::LICENSES[*index].0,
@@ -221,12 +254,58 @@ impl Desktop {
                                 .clicked()
                             {
                                 if draft.mode != self.preview.mode
+                                    || draft.custom_rules != self.preview.custom_rules
                                     || draft.safety != self.preview.safety
                                 {
                                     self.preview.mode = draft.mode;
+                                    self.preview.custom_rules = draft.custom_rules;
                                     self.preview.safety = draft.safety.clone();
                                     self.preview.invalidate();
                                     self.table.reset_scroll();
+                                }
+                                close = true;
+                            }
+                            close |= ui.button("Cancel").clicked();
+                        } else if let Dialog::Conflict(draft) = &view {
+                            if ui
+                                .add(
+                                    Button::new(RichText::new("Resolve").color(Color32::WHITE))
+                                        .fill(Color32::from_rgb(34, 91, 211)),
+                                )
+                                .clicked()
+                            {
+                                if let Some(scan) = &mut self.preview.scan {
+                                    let entry = &scan.data.report.scan().pairs()[draft.pair_idx]
+                                        .entries[draft.entry_idx];
+                                    let action = match draft.choice {
+                                        ConflictChoice::Skip => Action::Skip,
+                                        ConflictChoice::ReplaceDestination => {
+                                            if matches!(
+                                                entry.right,
+                                                cleansync_api::ScanOutcome::Missing
+                                            ) {
+                                                Action::Create {
+                                                    target: Side::Right,
+                                                }
+                                            } else {
+                                                Action::Update {
+                                                    target: Side::Right,
+                                                }
+                                            }
+                                        }
+                                        ConflictChoice::ReplaceSource => {
+                                            if matches!(
+                                                entry.left,
+                                                cleansync_api::ScanOutcome::Missing
+                                            ) {
+                                                Action::Create { target: Side::Left }
+                                            } else {
+                                                Action::Update { target: Side::Left }
+                                            }
+                                        }
+                                    };
+                                    scan.resolutions
+                                        .insert((draft.pair_idx, draft.entry_idx), action);
                                 }
                                 close = true;
                             }
@@ -481,6 +560,125 @@ impl Desktop {
                     );
                 }
                 ui.checkbox(&mut draft.safety.confirm_deletions, "Confirm deletions");
+                if draft.mode == SyncMode::Custom {
+                    ui.separator();
+                    ui.strong("Custom actions");
+                    let action_name = |a: CustomAction| match a {
+                        CustomAction::CopyToRight => "Copy to destination",
+                        CustomAction::CopyToLeft => "Copy to source",
+                        CustomAction::DeleteRight => "Delete on destination",
+                        CustomAction::DeleteLeft => "Delete on source",
+                        CustomAction::Skip => "Skip",
+                        CustomAction::Conflict => "Conflict",
+                    };
+                    let mut row =
+                        |id: &str, label: &str, val: &mut CustomAction, opts: &[CustomAction]| {
+                            ui.horizontal(|ui| {
+                                ui.label(label);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ComboBox::from_id_salt(id)
+                                        .selected_text(action_name(*val))
+                                        .show_ui(ui, |ui| {
+                                            for &opt in opts {
+                                                ui.selectable_value(val, opt, action_name(opt));
+                                            }
+                                        });
+                                });
+                            });
+                        };
+                    row(
+                        "custom source only",
+                        "Source only",
+                        &mut draft.custom_rules.source_only,
+                        &[
+                            CustomAction::CopyToRight,
+                            CustomAction::DeleteLeft,
+                            CustomAction::Skip,
+                            CustomAction::Conflict,
+                        ],
+                    );
+                    row(
+                        "custom dest only",
+                        "Destination only",
+                        &mut draft.custom_rules.destination_only,
+                        &[
+                            CustomAction::CopyToLeft,
+                            CustomAction::DeleteRight,
+                            CustomAction::Skip,
+                            CustomAction::Conflict,
+                        ],
+                    );
+                    row(
+                        "custom left newer",
+                        "Source newer",
+                        &mut draft.custom_rules.left_newer,
+                        &[
+                            CustomAction::CopyToRight,
+                            CustomAction::CopyToLeft,
+                            CustomAction::Skip,
+                            CustomAction::Conflict,
+                        ],
+                    );
+                    row(
+                        "custom right newer",
+                        "Destination newer",
+                        &mut draft.custom_rules.right_newer,
+                        &[
+                            CustomAction::CopyToRight,
+                            CustomAction::CopyToLeft,
+                            CustomAction::Skip,
+                            CustomAction::Conflict,
+                        ],
+                    );
+                    row(
+                        "custom equal diff",
+                        "Same time, different",
+                        &mut draft.custom_rules.equal_time_different,
+                        &[
+                            CustomAction::CopyToRight,
+                            CustomAction::CopyToLeft,
+                            CustomAction::Skip,
+                            CustomAction::Conflict,
+                        ],
+                    );
+                }
+            }
+            Dialog::Conflict(draft) => {
+                ui.strong(format!("Pair {} · {}", draft.pair_number, draft.path));
+                ui.weak(&draft.problem);
+                ui.add_space(6.);
+                ui.horizontal(|ui| {
+                    ui.label("Source");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.weak(&draft.left_detail);
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Destination");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.weak(&draft.right_detail);
+                    });
+                });
+                ui.separator();
+                ui.radio_value(&mut draft.choice, ConflictChoice::Skip, "Skip this file");
+                ui.add_enabled(
+                    draft.can_replace_dest,
+                    egui::RadioButton::new(
+                        draft.choice == ConflictChoice::ReplaceDestination,
+                        "Replace destination",
+                    ),
+                )
+                .clicked()
+                .then(|| draft.choice = ConflictChoice::ReplaceDestination);
+                ui.add_enabled(
+                    draft.can_replace_source,
+                    egui::RadioButton::new(
+                        draft.choice == ConflictChoice::ReplaceSource,
+                        "Replace source",
+                    ),
+                )
+                .clicked()
+                .then(|| draft.choice = ConflictChoice::ReplaceSource);
             }
             Dialog::ConfirmSync(draft) => {
                 let counts = draft.plan.counts();

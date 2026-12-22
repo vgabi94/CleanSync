@@ -150,6 +150,7 @@ impl Desktop {
                 if ui.button("Synchronization settings…").clicked() {
                     self.dialog = Some(Dialog::SyncSettings(dialogs::SyncDraft {
                         mode: self.preview.mode,
+                        custom_rules: self.preview.custom_rules,
                         safety: self.preview.safety.clone(),
                     }));
                     ui.close();

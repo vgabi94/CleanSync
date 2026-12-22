@@ -126,9 +126,9 @@ fn all_review_tabs_preserve_preview_and_expose_real_details_in_both_layouts() {
                 Tab::Conflicts => {
                     click(&ctx, &mut app, width, "Resolve assets", 0);
                     assert!(
-                        matches!(&app.dialog,Some(Dialog::Message(_,m)) if m.contains("Folder") && m.contains("File, 6.0 KiB"))
+                        matches!(&app.dialog,Some(Dialog::Conflict(c)) if c.left_detail.contains("Folder") && c.right_detail.contains("File, 6.0 KiB") && !c.can_replace_dest && !c.can_replace_source)
                     );
-                    click(&ctx, &mut app, width, "Done", 0);
+                    click(&ctx, &mut app, width, "Cancel", 0);
                 }
                 Tab::Ignored => {
                     click(&ctx, &mut app, width, "Explain ignored path build.tmp", 0);
@@ -559,4 +559,68 @@ fn profiles_settings_history_and_overdue_boundary_persist_across_restart() {
     let log_label = format!("Untitled · {age} · Completed successfully");
     click(&ctx, &mut app2, 1120., &log_label, 0);
     assert!(matches!(app2.dialog, Some(Dialog::Report(_))));
+}
+
+#[test]
+fn two_way_conflict_resolution_frame_08_and_custom_mode() {
+    let (ctx, mut app, temp) = setup();
+    let left = temp.path().join("left");
+    let right = temp.path().join("right");
+    fs::create_dir_all(&left).unwrap();
+    fs::create_dir_all(&right).unwrap();
+    fs::write(left.join("shared.txt"), b"left-version").unwrap();
+    fs::write(right.join("shared.txt"), b"right-version-longer").unwrap();
+    fs::write(left.join("left_only.txt"), b"new-left").unwrap();
+
+    app.preview.pairs[0].source = left.display().to_string();
+    app.preview.pairs[0].destination = right.display().to_string();
+    app.preview.mode = cleansync_api::SyncMode::TwoWay;
+
+    // Run Compare in Two-way mode: shared.txt is a conflict on first run.
+    click(&ctx, &mut app, 1120., "Compare", 0);
+    scanning::finish(&ctx, &mut app);
+    assert_eq!(app.preview.totals().conflicts, 1);
+
+    // Switch to Conflicts tab and click "Resolve shared.txt" to open Frame 08.
+    click(&ctx, &mut app, 1120., "Conflicts 1", 0);
+    click(&ctx, &mut app, 1120., "Resolve shared.txt", 0);
+    assert!(matches!(
+        &app.dialog,
+        Some(Dialog::Conflict(c)) if c.can_replace_dest && c.can_replace_source
+    ));
+    // Choose "Replace source" and click "Resolve".
+    click(&ctx, &mut app, 1120., "Replace source", 0);
+    click(&ctx, &mut app, 1120., "Resolve", 0);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.preview.totals().conflicts, 0);
+
+    // Build plan from the resolved ScanView and confirm shared.txt updates Side::Left!
+    let plan = app
+        .preview
+        .scan
+        .as_ref()
+        .unwrap()
+        .build_plan(cleansync_api::PlanOptions::default())
+        .unwrap();
+    let resolved_item = plan
+        .items
+        .iter()
+        .find(|i| i.expected.key.relative_path.as_path() == std::path::Path::new("shared.txt"))
+        .unwrap();
+    assert_eq!(
+        resolved_item.action,
+        cleansync_api::Action::Update {
+            target: cleansync_api::Side::Left
+        }
+    );
+
+    // Verify Frame 04 Custom mode rules UI opens cleanly.
+    app.dialog = Some(Dialog::SyncSettings(dialogs::SyncDraft {
+        mode: cleansync_api::SyncMode::Custom,
+        custom_rules: cleansync_api::CustomRules::default(),
+        safety: app.preview.safety.clone(),
+    }));
+    let _ = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    click(&ctx, &mut app, 1120., "Apply", 0);
+    assert_eq!(app.preview.mode, cleansync_api::SyncMode::Custom);
 }

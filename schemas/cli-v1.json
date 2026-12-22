@@ -878,11 +878,88 @@
         }
       ]
     },
+    "CustomAction": {
+      "type": "string",
+      "enum": [
+        "copy_to_right",
+        "copy_to_left",
+        "delete_right",
+        "delete_left",
+        "skip",
+        "conflict"
+      ]
+    },
+    "CustomRules": {
+      "type": "object",
+      "properties": {
+        "destination_only": {
+          "$ref": "#/$defs/CustomAction",
+          "default": "skip"
+        },
+        "equal_time_different": {
+          "$ref": "#/$defs/CustomAction",
+          "default": "conflict"
+        },
+        "left_newer": {
+          "$ref": "#/$defs/CustomAction",
+          "default": "copy_to_right"
+        },
+        "right_newer": {
+          "$ref": "#/$defs/CustomAction",
+          "default": "skip"
+        },
+        "source_only": {
+          "$ref": "#/$defs/CustomAction",
+          "default": "copy_to_right"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source_only",
+        "destination_only",
+        "left_newer",
+        "right_newer",
+        "equal_time_different"
+      ]
+    },
     "DeletionPolicy": {
       "type": "string",
       "enum": [
         "trash",
         "permanent"
+      ]
+    },
+    "DetectedRename": {
+      "type": "object",
+      "properties": {
+        "blake3": {
+          "type": "string"
+        },
+        "from": {
+          "$ref": "#/$defs/RelativePath"
+        },
+        "pair_id": {
+          "$ref": "#/$defs/PairId"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "target": {
+          "$ref": "#/$defs/Side"
+        },
+        "to": {
+          "$ref": "#/$defs/RelativePath"
+        }
+      },
+      "required": [
+        "pair_id",
+        "target",
+        "from",
+        "to",
+        "size_bytes",
+        "blake3"
       ]
     },
     "Difference": {
@@ -1937,6 +2014,12 @@
         "deletion_policy": {
           "$ref": "#/$defs/DeletionPolicy"
         },
+        "detected_renames": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DetectedRename"
+          }
+        },
         "expired": {
           "type": "boolean"
         },
@@ -1997,6 +2080,16 @@
         "comparison": {
           "$ref": "#/$defs/Comparison",
           "default": "time_and_size"
+        },
+        "custom_rules": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CustomRules"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "filters": {
           "$ref": "#/$defs/Filters",

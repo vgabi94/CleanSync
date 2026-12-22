@@ -89,6 +89,8 @@ pub struct Profile {
     pub safety: Safety,
     #[serde(default)]
     pub performance: Performance,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_rules: Option<CustomRules>,
 }
 
 impl Profile {
@@ -126,6 +128,9 @@ impl Profile {
         }
         FolderPair::check_ids(&self.folders).map_err(invalid)?;
         self.filters.validate()?;
+        if let Some(rules) = &self.custom_rules {
+            rules.validate()?;
+        }
         self.check_configured_paths()
     }
 }
@@ -150,6 +155,84 @@ pub enum SyncMode {
     Mirror,
     TwoWay,
     Custom,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CustomAction {
+    CopyToRight,
+    CopyToLeft,
+    DeleteRight,
+    DeleteLeft,
+    Skip,
+    Conflict,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct CustomRules {
+    pub source_only: CustomAction,
+    pub destination_only: CustomAction,
+    pub left_newer: CustomAction,
+    pub right_newer: CustomAction,
+    pub equal_time_different: CustomAction,
+}
+
+impl Default for CustomRules {
+    fn default() -> Self {
+        Self {
+            source_only: CustomAction::CopyToRight,
+            destination_only: CustomAction::Skip,
+            left_newer: CustomAction::CopyToRight,
+            right_newer: CustomAction::Skip,
+            equal_time_different: CustomAction::Conflict,
+        }
+    }
+}
+
+impl CustomRules {
+    pub fn validate(&self) -> Result<(), SyncError> {
+        if !matches!(
+            self.source_only,
+            CustomAction::CopyToRight
+                | CustomAction::DeleteLeft
+                | CustomAction::Skip
+                | CustomAction::Conflict
+        ) {
+            return Err(invalid(
+                "source_only custom rule must be copy_to_right, delete_left, skip, or conflict",
+            ));
+        }
+        if !matches!(
+            self.destination_only,
+            CustomAction::CopyToLeft
+                | CustomAction::DeleteRight
+                | CustomAction::Skip
+                | CustomAction::Conflict
+        ) {
+            return Err(invalid(
+                "destination_only custom rule must be copy_to_left, delete_right, skip, or conflict",
+            ));
+        }
+        for (name, action) in [
+            ("left_newer", self.left_newer),
+            ("right_newer", self.right_newer),
+            ("equal_time_different", self.equal_time_different),
+        ] {
+            if !matches!(
+                action,
+                CustomAction::CopyToRight
+                    | CustomAction::CopyToLeft
+                    | CustomAction::Skip
+                    | CustomAction::Conflict
+            ) {
+                return Err(invalid(format!(
+                    "{name} custom rule must be copy_to_right, copy_to_left, skip, or conflict"
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(

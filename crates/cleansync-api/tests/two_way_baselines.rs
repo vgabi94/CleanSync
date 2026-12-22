@@ -114,6 +114,7 @@ fn two_way_profile(pair_id: PairId, left: &Path, right: &Path) -> Profile {
             copy_concurrency: CopyConcurrency::Fixed(NonZeroUsize::new(1).unwrap()),
             ..Performance::default()
         },
+        custom_rules: None,
     }
 }
 

@@ -35,6 +35,7 @@ fn mirror_profile(left: &Path, right: &Path) -> Profile {
         filters: Filters::default(),
         safety: Safety::default(),
         performance: Performance::default(),
+        custom_rules: None,
     }
 }
 

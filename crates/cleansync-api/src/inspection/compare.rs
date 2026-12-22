@@ -230,6 +230,7 @@ fn run_comparison(
                 filters: Filters::default(),
                 safety: Safety::default(),
                 performance: Performance::default(),
+                custom_rules: None,
             };
             spec.overrides.apply(&mut options, &mut profile.filters);
             profile.validate().map_err(single_error)?;
