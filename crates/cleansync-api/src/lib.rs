@@ -5,7 +5,11 @@ use std::{collections::BTreeSet, path::Path};
 use serde::{Deserialize, Serialize};
 
 pub mod inspection;
+pub mod plan_store;
 mod portable;
+pub use plan_store::{
+    ApprovalActor, PlanApproval, PlanStore, StoredPlan, ValidatedPlan, WriteLockGuard,
+};
 pub use portable::{DesktopLayout, PortableState, SETTINGS_VERSION, Settings};
 
 /// Wire format version, independent of the settings file and app release.

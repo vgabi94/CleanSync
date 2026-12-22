@@ -208,6 +208,29 @@ impl Key {
     }
 }
 
+/// Resolve a folder root (or nearest existing ancestor for a missing destination)
+/// and check whether two roots overlap on the filesystem.
+pub fn roots_overlap(
+    left_a: &Path,
+    side_a: Side,
+    left_b: &Path,
+    side_b: Side,
+) -> Result<bool, SyncError> {
+    let a = Key::new(&resolved_path(left_a, side_a)?)?;
+    let b = Key::new(&resolved_path(left_b, side_b)?)?;
+    Ok(a.overlaps(&b))
+}
+
+/// Resolve a root path for cross-process lock comparison.
+pub fn resolve_lock_path(path: &Path, side: Side) -> Result<PathBuf, SyncError> {
+    resolved_path(path, side)
+}
+
+/// Compare two already-resolved root paths for overlap (identical or nested).
+pub fn resolved_paths_overlap(a: &Path, b: &Path) -> Result<bool, SyncError> {
+    Ok(Key::new(a)?.overlaps(&Key::new(b)?))
+}
+
 /// A missing final component is valid. Only peel a component if it truly is
 /// missing, never on a permission error or a dangling link.
 pub(crate) fn resolved_path(path: &Path, side: Side) -> Result<PathBuf, SyncError> {

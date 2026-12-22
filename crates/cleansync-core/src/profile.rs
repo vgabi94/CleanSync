@@ -1,5 +1,6 @@
 mod roots;
 pub(crate) use roots::resolved_path;
+pub use roots::{resolve_lock_path, resolved_paths_overlap, roots_overlap};
 
 use std::{collections::HashSet, num::NonZeroUsize, path::PathBuf};
 

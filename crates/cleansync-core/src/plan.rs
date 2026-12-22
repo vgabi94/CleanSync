@@ -123,6 +123,212 @@ impl Plan {
         now_unix_s >= self.expires_at_unix_s
     }
 
+    /// Derive a new immutable plan with explicit per-entry action overrides.
+    /// Produces a fresh plan_id and recomputes totals, warnings, protected
+    /// ancestors and approval requirements; prior approvals never carry over.
+    pub fn with_overrides(
+        &self,
+        overrides: &[(crate::EntryKey, Action)],
+        options: PlanOptions,
+    ) -> Result<Plan, SyncError> {
+        let mut items = self.items.clone();
+        for (key, new_action) in overrides {
+            let item = items
+                .iter_mut()
+                .find(|i| &i.expected.key == key)
+                .ok_or_else(|| SyncError {
+                    code: ErrorCode::InvalidArguments,
+                    message: "Action override references a path not in this plan".into(),
+                    location: Some(ErrorLocation {
+                        pair_id: key.pair_id,
+                        side: None,
+                        relative_path: Some(key.relative_path.clone()),
+                    }),
+                })?;
+            // Protected entries can never be overridden into writes or deletions.
+            if matches!(
+                (&item.expected.left, &item.expected.right),
+                (ScanOutcome::Excluded { .. }, _) | (_, ScanOutcome::Excluded { .. })
+            ) && new_action.is_write()
+            {
+                return Err(SyncError {
+                    code: ErrorCode::SafetyCheckFailed,
+                    message: "Ignored or protected paths cannot be overridden to write or delete"
+                        .into(),
+                    location: Some(ErrorLocation {
+                        pair_id: key.pair_id,
+                        side: None,
+                        relative_path: Some(key.relative_path.clone()),
+                    }),
+                });
+            }
+            if matches!(
+                new_action,
+                Action::Create { target: Side::Left }
+                    | Action::Update { target: Side::Left }
+                    | Action::Delete {
+                        target: Side::Left,
+                        ..
+                    }
+            ) && matches!(self.profile.mode, SyncMode::Update | SyncMode::Mirror)
+            {
+                return Err(SyncError::new(
+                    ErrorCode::InvalidArguments,
+                    "One-way plans only allow changes on the destination side",
+                ));
+            }
+            item.action = *new_action;
+        }
+
+        // Re-enforce bottom-up ancestor protection per pair in case a file was skipped.
+        for pair in &self.profile.folders {
+            let mut kept_ancestors: HashSet<std::path::PathBuf> = HashSet::new();
+            for item in items.iter().filter(|i| i.expected.key.pair_id == pair.id) {
+                if !item.action.is_delete() {
+                    for ancestor in item
+                        .expected
+                        .key
+                        .relative_path
+                        .as_path()
+                        .ancestors()
+                        .skip(1)
+                    {
+                        if !ancestor.as_os_str().is_empty() {
+                            kept_ancestors.insert(ancestor.to_path_buf());
+                        }
+                    }
+                }
+            }
+            for item in items
+                .iter_mut()
+                .filter(|i| i.expected.key.pair_id == pair.id)
+            {
+                if item.action.is_delete()
+                    && kept_ancestors.contains(item.expected.key.relative_path.as_path())
+                {
+                    item.action = Action::Skip;
+                }
+            }
+        }
+
+        // Reorder deterministically per pair (non-deletes ascending, deletes descending).
+        let mut ordered = Vec::with_capacity(items.len());
+        let mut transfer_bytes = 0u64;
+        let mut total_deletes = 0usize;
+        let mut total_conflicts = 0usize;
+        let mut warnings = Vec::new();
+        let mut empty_source_warning = false;
+
+        for pair in &self.profile.folders {
+            let mut pair_items: Vec<PlanItem> = items
+                .iter()
+                .filter(|i| i.expected.key.pair_id == pair.id)
+                .cloned()
+                .collect();
+            pair_items.sort_by(|a, b| {
+                a.expected
+                    .key
+                    .relative_path
+                    .cmp(&b.expected.key.relative_path)
+            });
+            let pair_source_present = pair_items
+                .iter()
+                .filter(|i| matches!(i.expected.left, ScanOutcome::Present { .. }))
+                .count();
+            let mut non_deletes = Vec::new();
+            let mut deletes = Vec::new();
+            for item in pair_items {
+                match item.action {
+                    Action::Create {
+                        target: Side::Right,
+                    }
+                    | Action::Update {
+                        target: Side::Right,
+                    } => {
+                        if let ScanOutcome::Present { state } = &item.expected.left
+                            && state.kind == EntryKind::File
+                        {
+                            transfer_bytes = transfer_bytes.saturating_add(state.size_bytes);
+                        }
+                        non_deletes.push(item);
+                    }
+                    Action::Delete { .. } => {
+                        total_deletes += 1;
+                        deletes.push(item);
+                    }
+                    Action::Conflict => {
+                        total_conflicts += 1;
+                        non_deletes.push(item);
+                    }
+                    _ => non_deletes.push(item),
+                }
+            }
+            if pair_source_present == 0 && !deletes.is_empty() {
+                empty_source_warning = true;
+                warnings.push(SyncError {
+                    code: ErrorCode::SafetyCheckFailed,
+                    message: format!(
+                        "Source folder is empty and plan would delete {} destination {}.",
+                        deletes.len(),
+                        if deletes.len() == 1 {
+                            "entry"
+                        } else {
+                            "entries"
+                        }
+                    ),
+                    location: Some(ErrorLocation {
+                        pair_id: pair.id,
+                        side: Some(Side::Left),
+                        relative_path: None,
+                    }),
+                });
+            }
+            deletes.reverse();
+            ordered.extend(non_deletes);
+            ordered.extend(deletes);
+        }
+
+        let large_delete_warning =
+            options.large_delete_threshold > 0 && total_deletes >= options.large_delete_threshold;
+        if large_delete_warning {
+            warnings.push(SyncError::new(
+                ErrorCode::SafetyCheckFailed,
+                format!(
+                    "Plan schedules {total_deletes} deletions (warning threshold: {}).",
+                    options.large_delete_threshold
+                ),
+            ));
+        }
+        if total_deletes > 0 && self.profile.safety.deletion_policy == DeletionPolicy::Permanent {
+            warnings.push(SyncError::new(
+                ErrorCode::SafetyCheckFailed,
+                format!("Permanent deletion is enabled for {total_deletes} entries."),
+            ));
+        }
+        if total_conflicts > 0 {
+            warnings.push(SyncError::new(
+                ErrorCode::Conflict,
+                format!("{total_conflicts} unresolved conflicts will be left untouched."),
+            ));
+        }
+
+        let requires_approval = total_deletes > 0
+            && (self.profile.safety.confirm_deletions
+                || self.profile.safety.deletion_policy == DeletionPolicy::Permanent
+                || empty_source_warning
+                || large_delete_warning);
+
+        Ok(Plan {
+            plan_id: format!("plan_{}", Uuid::new_v4().simple()),
+            expires_at_unix_s: options.now_unix_s.saturating_add(options.lifetime_s.max(1)),
+            profile: self.profile.clone(),
+            items: ordered,
+            transfer_bytes,
+            requires_approval,
+            warnings,
+        })
+    }
+
     /// Stable BLAKE3 digest binding approval to the exact ordered actions,
     /// roots, filter settings and deletion policy of this plan.
     pub fn action_digest(&self) -> String {
@@ -189,6 +395,7 @@ impl Plan {
             self.profile.safety.deletion_policy as u8,
             u8::from(self.profile.safety.confirm_deletions),
             u8::from(self.profile.safety.verify_after_copy),
+            u8::from(self.requires_approval),
         ]);
         h.update(&[
             match self.profile.filters.respect_gitignore {

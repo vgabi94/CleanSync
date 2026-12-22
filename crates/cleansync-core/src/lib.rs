@@ -17,7 +17,7 @@ pub use plan::{
 };
 pub use profile::{
     Comparison, CopyConcurrency, DeletionPolicy, Filters, FolderPair, PairId, Performance, Profile,
-    Safety, SyncMode,
+    Safety, SyncMode, resolve_lock_path, resolved_paths_overlap, roots_overlap,
 };
 pub use scan::{
     CompleteScan, EntryKey, EntryKind, Exclusion, FileState, PairScan, RelativePath, ScanEntry,

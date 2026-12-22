@@ -127,6 +127,9 @@ the paths it describes.
 | N15 | `empty_source_large_deletes_and_permanent_policy_emit_warnings_and_require_approval` | Empty sources, deletion counts meeting the threshold and Permanent deletion policy emit safety warnings and force approval even with confirm_deletions off. | Windows, Linux, macOS |
 | N15 | `incomplete_scans_unsupported_modes_and_protected_roots_fail_safely` | Incomplete scans return partial_completion, TwoWay/Custom return invalid_arguments and protected roots emit a warning with zero actions. | Windows, Linux, macOS |
 | N15 | `multi_pair_plans_are_deterministic_and_preserve_pair_identity` | Repeated multi-pair plans keep matching filenames distinct by pair UUID, emit identical ordered items and action digests, and assign distinct plan IDs. | Windows, Linux, macOS |
+| N16 | `plans_are_immutable_bind_approvals_and_reject_overrides_without_new_plan` | Saved plans refuse overwrite, bind approvals to exact BLAKE3 action digests, reject protected-path overrides and require a fresh plan ID on action changes without carrying approvals. | Windows, Linux, macOS |
+| N16 | `revalidation_rejects_expired_plans_stale_files_and_changed_filters` | Revalidation returns stale_plan after expiry, file modification or .gitignore edits and rejects tampered stored snapshots. | Windows, Linux, macOS |
+| N16 | `write_locks_block_overlapping_roots_across_processes_and_recover_after_crash` | A separate OS process holding a write lock blocks duplicate, nested and destination-as-source runs while allowing independent sibling destinations, and crash-killing the holder releases the lock cleanly. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 
@@ -284,6 +287,15 @@ Update defaults, Mirror deletions, protected-descendant ancestor preservation,
 conflict descendant protection, top-down create and bottom-up delete ordering,
 empty-source and large-deletion warnings, permanent-deletion warnings, incomplete
 scan rejection and deterministic multi-pair action digests.
+
+## N16 Plan persistence, revalidation and cross-process locks
+
+Run `cargo test --locked -p cleansync-api --test plan_store`. The
+[plan store tests](../crates/cleansync-api/tests/plan_store.rs) exercise atomic
+immutable plan storage under `<data-dir>/plans/`, BLAKE3 digest-bound approvals,
+derived override plans with fresh IDs, live revalidation against file edits and
+changed `.gitignore` rules, expired plans, tamper checks and real cross-process
+write locks including crash recovery after killing the lock-holding child process.
 
 ## Isolated fixtures
 
