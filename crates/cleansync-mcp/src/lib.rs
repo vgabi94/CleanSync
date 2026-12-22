@@ -6,7 +6,8 @@ use cleansync_api::{
     ErrorCode, FilterOptions, McpAccess, McpPolicy, PortableState, SCHEMA_VERSION, SyncError,
     VERSION, audit_mcp_tool,
     inspection::{
-        self, CompareInput, CompareResult, ExplainInput, Explanation, ScanInput, ScanResult,
+        self, CompareInput, CompareResult, CreatePlanInput, ExplainInput, Explanation,
+        GetPlanInput, ListChangesInput, PlanChangesResult, PlanSummary, ScanInput, ScanResult,
         VerifyInput, VerifyResult,
     },
 };
@@ -27,6 +28,9 @@ const SCAN: &str = "scan_folder";
 const COMPARE: &str = "compare_folders";
 const EXPLAIN: &str = "explain_ignore";
 const VERIFY: &str = "verify_sync";
+const CREATE_PLAN: &str = "create_sync_plan";
+const GET_PLAN: &str = "get_sync_plan";
+const LIST_CHANGES: &str = "list_changes";
 const GET_CAPABILITIES: &str = "get_capabilities";
 
 #[derive(Deserialize, JsonSchema)]
@@ -48,7 +52,16 @@ pub fn capabilities(policy: &McpPolicy) -> Capabilities {
         schema_version: SCHEMA_VERSION,
         version: VERSION,
         access: policy.access,
-        tools: &[GET_CAPABILITIES, SCAN, COMPARE, EXPLAIN, VERIFY],
+        tools: &[
+            GET_CAPABILITIES,
+            SCAN,
+            COMPARE,
+            EXPLAIN,
+            VERIFY,
+            CREATE_PLAN,
+            GET_PLAN,
+            LIST_CHANGES,
+        ],
     }
 }
 
@@ -141,6 +154,38 @@ impl CleanSync {
                 })
                 .await
             }
+            CREATE_PLAN => {
+                let input: CreatePlanInput = parse(args)?;
+                let data_dir = self.data_dir.clone();
+                let _permit = self.scans.try_acquire().map_err(|_| {
+                    SyncError::new(
+                        ErrorCode::Conflict,
+                        "A folder inspection is already running. Retry after it completes.",
+                    )
+                })?;
+                inspection::run(input.overrides.timeout, stop, move |cancel| {
+                    input
+                        .execute(&data_dir, options, cancel)
+                        .map(|result| json!(result))
+                })
+                .await
+            }
+            GET_PLAN => {
+                let input: GetPlanInput = parse(args)?;
+                let data_dir = self.data_dir.clone();
+                inspection::run(None, stop, move |_| {
+                    input.execute(&data_dir).map(|result| json!(result))
+                })
+                .await
+            }
+            LIST_CHANGES => {
+                let input: ListChangesInput = parse(args)?;
+                let data_dir = self.data_dir.clone();
+                inspection::run(None, stop, move |_| {
+                    input.execute(&data_dir).map(|result| json!(result))
+                })
+                .await
+            }
             EXPLAIN => {
                 let input: ExplainInput = parse(args)?;
                 inspection::run(input.overrides.timeout, stop, move |cancel| {
@@ -196,6 +241,24 @@ impl ServerHandler for CleanSync {
                 serde_json::Map::new())
                 .with_input_schema::<VerifyInput>()
                 .with_output_schema::<VerifyResult>()
+                .with_annotations(read_only.clone()),
+            Tool::new(CREATE_PLAN,
+                "Create and store an immutable expiring Update or Mirror sync plan without modifying either folder. Returns plan_id, action_digest, operation counts, transfer bytes, approval requirements and warnings.",
+                serde_json::Map::new())
+                .with_input_schema::<CreatePlanInput>()
+                .with_output_schema::<PlanSummary>()
+                .with_annotations(read_only.clone()),
+            Tool::new(GET_PLAN,
+                "Retrieve the summary, expiry, warnings and approval status of a stored sync plan by plan_id.",
+                serde_json::Map::new())
+                .with_input_schema::<GetPlanInput>()
+                .with_output_schema::<PlanSummary>()
+                .with_annotations(read_only.clone()),
+            Tool::new(LIST_CHANGES,
+                "List bounded pages of planned actions for a stored sync plan, optionally filtered by action kind (changes, create, update, delete, skip, conflict, unchanged).",
+                serde_json::Map::new())
+                .with_input_schema::<ListChangesInput>()
+                .with_output_schema::<PlanChangesResult>()
                 .with_annotations(read_only),
         ]))
     }

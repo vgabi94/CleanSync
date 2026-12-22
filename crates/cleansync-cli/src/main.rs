@@ -57,6 +57,8 @@ enum Command {
     Verify(inspection::Verify),
     /// Explain why a path is included or ignored.
     Explain(inspection::Explain),
+    /// Build, inspect or approve an immutable sync plan without modifying folders.
+    Plan(inspection::PlanCmd),
     /// Connect an AI client using the Model Context Protocol.
     #[command(subcommand)]
     Mcp(Mcp),
@@ -132,10 +134,12 @@ fn main() -> ExitCode {
             command @ (Command::Scan(_)
             | Command::Compare(_)
             | Command::Verify(_)
-            | Command::Explain(_)),
+            | Command::Explain(_)
+            | Command::Plan(_)),
         ) => {
             return format.finish(inspection::run(
                 command,
+                state.root,
                 state.settings.filter_options(None),
             ));
         }

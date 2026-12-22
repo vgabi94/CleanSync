@@ -360,3 +360,111 @@ fn multi_pair_grouping_hides_ignored_only_folders_and_supports_keyboard_tooltips
     );
     assert_eq!(app.preview.totals(), totals);
 }
+
+#[test]
+fn review_flow_supports_overrides_frames_01_04_14_and_explicit_approval() {
+    let (ctx, mut app, tree) = setup();
+    let root = tree.path();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("dst")).unwrap();
+    fs::write(root.join("src/new.txt"), "hello").unwrap();
+    fs::write(root.join("dst/delete_me.txt"), "goodbye").unwrap();
+    app.preview.pairs[0].source = "src".into();
+    app.preview.pairs[0].destination = "dst".into();
+
+    // Frame 04: switch mode to Mirror and verify deletion policy + cancel/apply.
+    click(&ctx, &mut app, 1120., "Synchronization mode · Update", 0);
+    click(&ctx, &mut app, 1120., "Synchronization settings…", 0);
+    assert!(matches!(app.dialog, Some(Dialog::SyncSettings(_))));
+    click(&ctx, &mut app, 1120., "Mirror", 0);
+    click(&ctx, &mut app, 1120., "Apply", 0);
+    assert_eq!(app.preview.mode, SyncMode::Mirror);
+
+    // Run Compare and verify initial plan totals.
+    click(&ctx, &mut app, 1120., "Compare", 0);
+    finish(&ctx, &mut app);
+    assert_eq!(
+        (app.preview.totals().new, app.preview.totals().deletes),
+        (1, 1)
+    );
+
+    // Toggle skip override on delete_me.txt -> deletes drops to 0, then restore -> back to 1.
+    let click_label = |app: &mut Desktop, text: &str| {
+        let _ = window(&ctx, app, 1120., 660., 1., vec![]);
+        let nodes = window(&ctx, app, 1120., 660., 1., vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes;
+        let bounds = nodes
+            .iter()
+            .find(|(_, n)| n.value() == Some(text) || n.label() == Some(text))
+            .unwrap_or_else(|| panic!("missing {text}"))
+            .1
+            .bounds()
+            .unwrap();
+        let pos = egui::pos2(
+            (bounds.x0 + bounds.x1) as f32 * 0.5,
+            (bounds.y0 + bounds.y1) as f32 * 0.5,
+        );
+        let p = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let _ = window(
+            &ctx,
+            app,
+            1120.,
+            660.,
+            1.,
+            vec![Event::PointerMoved(pos), p(true)],
+        );
+        let _ = window(&ctx, app, 1120., 660., 1., vec![p(false)]);
+    };
+    click_label(&mut app, "Move destination to Trash · delete_me.txt");
+    assert_eq!(app.preview.totals().deletes, 0);
+    click_label(&mut app, "Skipped (override) · delete_me.txt");
+    assert_eq!(app.preview.totals().deletes, 1);
+
+    // Frame 01: click Synchronize -> shows Recycle Bin deletion list; Cancel leaves plan unapproved.
+    click(&ctx, &mut app, 1120., "Synchronize", 0);
+    let plan_id = match &app.dialog {
+        Some(Dialog::ConfirmSync(draft)) => {
+            assert_eq!(draft.deletions.len(), 1);
+            assert!(draft.deletions[0].0.contains("delete_me.txt"));
+            draft.plan.plan_id.clone()
+        }
+        _ => panic!("expected ConfirmSync dialog"),
+    };
+    click(&ctx, &mut app, 1120., "Cancel", 0);
+    let store = cleansync_api::PlanStore::open(tree.path()).unwrap();
+    assert!(store.load_approval(&plan_id).unwrap().is_none());
+
+    // Open Frame 01 again and click Synchronize -> records human approval bound to action_digest!
+    click(&ctx, &mut app, 1120., "Synchronize", 0);
+    let (approved_id, digest) = match &app.dialog {
+        Some(Dialog::ConfirmSync(draft)) => {
+            (draft.plan.plan_id.clone(), draft.action_digest.clone())
+        }
+        _ => panic!("expected ConfirmSync dialog"),
+    };
+    // Click the modal's Synchronize button (second "Synchronize" button in accessibility tree).
+    click(&ctx, &mut app, 1120., "Synchronize", 1);
+    assert!(matches!(&app.dialog, Some(Dialog::Message(t, _)) if t == "Plan approved"));
+    click(&ctx, &mut app, 1120., "Done", 0);
+    let approval = store.load_approval(&approved_id).unwrap().unwrap();
+    assert_eq!(approval.action_digest, digest);
+    assert_eq!(approval.actor, cleansync_api::ApprovalActor::DesktopUser);
+
+    // Frame 14: Settings -> MCP permissions -> update and save policy to settings.toml.
+    click(&ctx, &mut app, 1120., "Settings", 0);
+    click(&ctx, &mut app, 1120., "MCP permissions", 0);
+    assert!(matches!(app.dialog, Some(Dialog::McpPolicy(_))));
+    click(&ctx, &mut app, 1120., "Allow profile changes", 0);
+    click(&ctx, &mut app, 1120., "Save policy", 0);
+    let saved_policy = cleansync_api::PortableState::load_mcp_policy(tree.path()).unwrap();
+    assert!(saved_policy.allow_profile_changes);
+    assert_eq!(saved_policy.access, cleansync_api::McpAccess::ReadOnly);
+}

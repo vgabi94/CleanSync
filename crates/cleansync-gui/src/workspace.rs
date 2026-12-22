@@ -146,6 +146,14 @@ impl Desktop {
                 ] {
                     ui.selectable_value(&mut self.preview.mode, choice, mode_name(choice));
                 }
+                ui.separator();
+                if ui.button("Synchronization settings…").clicked() {
+                    self.dialog = Some(Dialog::SyncSettings(dialogs::SyncDraft {
+                        mode: self.preview.mode,
+                        safety: self.preview.safety.clone(),
+                    }));
+                    ui.close();
+                }
             })
             .response;
         ui.ctx().accesskit_node_builder(mode_button.id, |node| {
@@ -154,14 +162,22 @@ impl Desktop {
         if mode != self.preview.mode {
             self.preview.invalidate();
         }
-        toolbar_button(
+        let can_sync = self.preview.ready
+            && self
+                .preview
+                .scan
+                .as_ref()
+                .is_some_and(review::ScanView::can_plan);
+        if toolbar_button(
             ui,
             rect(r.right() - BUTTON, y, BUTTON, 38.),
             Icon::Sync,
             "Synchronize",
             true,
-            false,
-        );
+            can_sync,
+        ) {
+            self.open_confirm_sync();
+        }
         y + 42.
     }
 

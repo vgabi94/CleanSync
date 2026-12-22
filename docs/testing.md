@@ -133,6 +133,9 @@ the paths it describes.
 | N17 | `default_mcp_policy_is_read_only_and_enforces_each_access_level_and_limit` | MCP policy defaults to read_only with deletions, profile edits and disabling .gitignore denied, enforces additive/update/full_sync permissions and file/transfer caps. | Windows, Linux, macOS |
 | N17 | `permission_change_between_planning_and_execution_is_rechecked_and_audited` | Live policy reload denies execution after allow_delete is revoked post-planning, enforces human approval even when confirm_deletions is off, and appends structured JSONL audit records. | Windows, Linux, macOS |
 | N17 | `invalid_mcp_policy_in_settings_stops_startup` | An invalid `[mcp]` value in settings.toml fails startup with InvalidData instead of falling back. | Windows, Linux, macOS |
+| N18 | `review_flow_supports_overrides_frames_01_04_14_and_explicit_approval` | Frame 04 sets mode and deletion policy, per-row skip overrides adjust totals, Frame 01 previews Recycle Bin deletions and records human approval on Synchronize (or leaves unapproved on Cancel), and Frame 14 saves MCP permissions to settings.toml. | Windows, Linux, macOS |
+| N18 | `cli_and_mcp_agree_on_mirror_and_update_plans_pagination_and_approval` | CLI `plan` / `plan show` / `plan approve` and MCP `create_sync_plan` / `get_sync_plan` / `list_changes` agree on actions, paginate cross-interface, record explicit approval and leave folders untouched. | Windows, Linux, macOS |
+| N18 | `adapters_agree_on_profile_plan_and_reject_invalid_plan_requests` | CLI and MCP multi-pair profile plans produce identical action digests while skipping excluded offline pairs and rejecting unknown IDs, traversal IDs and unsupported modes. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 
@@ -309,6 +312,15 @@ Run `cargo test --locked -p cleansync-api --test mcp_policy` and
 profile permissions, `allow_disable_gitignore`, file and transfer caps, human
 approval binding, live policy reloads between planning and execution, and
 append-only JSONL audit logging in `<data-dir>/logs/mcp-audit.jsonl`.
+
+## N18 Review, approval and planning across adapters
+
+Run `cargo test --locked -p cleansync-gui reviewing` and
+`cargo test --locked -p cleansync-cli --test planning`. The tests verify
+desktop frames 01 (Confirm deletions), 04 (Synchronization) and 14 (MCP
+permissions), per-row skip overrides, explicit approval and cancellation, CLI
+`plan` / `plan show` / `plan approve`, and MCP `create_sync_plan` /
+`get_sync_plan` / `list_changes` agreement on action sets and digests.
 
 ## Isolated fixtures
 

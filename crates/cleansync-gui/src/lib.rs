@@ -52,6 +52,9 @@ pub fn run(state: Result<PortableState, String>) -> eframe::Result {
 enum Dialog {
     Settings,
     Comparison(cleansync_api::Comparison),
+    SyncSettings(dialogs::SyncDraft),
+    ConfirmSync(dialogs::ConfirmDraft),
+    McpPolicy(cleansync_api::McpPolicy),
     About,
     License(usize),
     EditPairs(editors::Pairs),

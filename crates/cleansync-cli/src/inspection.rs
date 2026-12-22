@@ -3,14 +3,15 @@ use std::{
     path::PathBuf,
 };
 
-use clap::{Args, ValueEnum};
+use clap::{Args, Subcommand, ValueEnum};
 use cleansync_api::{
-    Comparison, ConflictReason, Difference, EntryKind, ErrorCode, Exclusion, FilterOptions, PairId,
-    Side, SyncError,
+    Action, Comparison, ConflictReason, DeletionPolicy, Difference, EntryKind, ErrorCode,
+    Exclusion, FilterOptions, PairId, Side, SyncError, SyncMode,
     inspection::{
-        self, CompareFilter, CompareInput, CompareItem, CompareResult, ComparisonCounts,
-        ExplainInput, Observation, Overrides, ScanInput, ScanResult, VerifyInput, VerifyMethod,
-        VerifyResult,
+        self, ActionFilter, CompareFilter, CompareInput, CompareItem, CompareResult,
+        ComparisonCounts, CreatePlanInput, ExplainInput, GetPlanInput, ListChangesInput,
+        Observation, Overrides, PlanChangesResult, PlanSummary, ScanInput, ScanResult, VerifyInput,
+        VerifyMethod, VerifyResult, approve_plan_cli,
     },
 };
 
@@ -214,6 +215,125 @@ pub struct Verify {
     options: Options,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum CliSyncMode {
+    Update,
+    Mirror,
+    #[value(alias = "two_way")]
+    TwoWay,
+    Custom,
+}
+
+impl From<CliSyncMode> for SyncMode {
+    fn from(value: CliSyncMode) -> Self {
+        match value {
+            CliSyncMode::Update => Self::Update,
+            CliSyncMode::Mirror => Self::Mirror,
+            CliSyncMode::TwoWay => Self::TwoWay,
+            CliSyncMode::Custom => Self::Custom,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CliDeletionPolicy {
+    Trash,
+    Permanent,
+}
+
+impl From<CliDeletionPolicy> for DeletionPolicy {
+    fn from(value: CliDeletionPolicy) -> Self {
+        match value {
+            CliDeletionPolicy::Trash => Self::Trash,
+            CliDeletionPolicy::Permanent => Self::Permanent,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CliActionFilter {
+    Changes,
+    Create,
+    Update,
+    Delete,
+    Unchanged,
+    Skip,
+    Conflict,
+}
+
+impl From<CliActionFilter> for ActionFilter {
+    fn from(value: CliActionFilter) -> Self {
+        match value {
+            CliActionFilter::Changes => Self::Changes,
+            CliActionFilter::Create => Self::Create,
+            CliActionFilter::Update => Self::Update,
+            CliActionFilter::Delete => Self::Delete,
+            CliActionFilter::Unchanged => Self::Unchanged,
+            CliActionFilter::Skip => Self::Skip,
+            CliActionFilter::Conflict => Self::Conflict,
+        }
+    }
+}
+
+#[derive(Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct PlanCmd {
+    #[command(subcommand)]
+    subcommand: Option<PlanSubcommand>,
+    /// Source folder to plan.
+    #[arg(requires = "right", conflicts_with = "profile")]
+    left: Option<PathBuf>,
+    /// Destination folder to plan.
+    #[arg(requires = "left", conflicts_with = "profile")]
+    right: Option<PathBuf>,
+    /// Read pairs and defaults from a TOML profile file.
+    #[arg(long, value_name = "FILE")]
+    profile: Option<PathBuf>,
+    /// Skip one profile pair by UUID. Repeat to skip more.
+    #[arg(long, requires = "profile")]
+    exclude_pair: Vec<PairId>,
+    /// Sync mode (update or mirror). Defaults to profile mode or update.
+    #[arg(long, value_enum)]
+    mode: Option<CliSyncMode>,
+    /// Override comparison method.
+    #[arg(long, value_enum)]
+    method: Option<CliComparison>,
+    /// Override deletion policy (trash or permanent).
+    #[arg(long, value_enum)]
+    deletion_policy: Option<CliDeletionPolicy>,
+    #[command(flatten)]
+    options: Options,
+}
+
+#[derive(Subcommand)]
+enum PlanSubcommand {
+    /// Inspect a stored plan summary or paginate its actions.
+    Show {
+        /// Plan identifier returned by `cleansync plan`.
+        plan_id: String,
+        /// Filter items by action kind.
+        #[arg(long, value_enum)]
+        action: Option<CliActionFilter>,
+        /// Print summary only (default unless --action or --limit is set).
+        #[arg(long, conflicts_with = "limit")]
+        summary: bool,
+        /// Return up to 1–200 planned actions.
+        #[arg(long)]
+        limit: Option<u16>,
+        /// Continue a previous page using its next_cursor.
+        #[arg(long, requires = "limit")]
+        cursor: Option<String>,
+    },
+    /// Explicitly approve a stored plan bound to its exact action digest.
+    Approve {
+        /// Plan identifier returned by `cleansync plan`.
+        plan_id: String,
+        /// Optional expected action digest to verify before approving.
+        #[arg(long)]
+        digest: Option<String>,
+    },
+}
+
 #[derive(Args)]
 pub struct Explain {
     /// Path within the selection. May be hypothetical.
@@ -228,7 +348,7 @@ pub struct Explain {
     options: Options,
 }
 
-pub fn run(command: Command, options: FilterOptions) -> Result<Body, SyncError> {
+pub fn run(command: Command, data_dir: PathBuf, options: FilterOptions) -> Result<Body, SyncError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -319,6 +439,56 @@ pub fn run(command: Command, options: FilterOptions) -> Result<Body, SyncError> 
                 },
             ))
         }
+        Command::Plan(plan) => match plan.subcommand {
+            None => {
+                let input = CreatePlanInput {
+                    left: plan.left,
+                    right: plan.right,
+                    profile: plan.profile,
+                    exclude_pairs: plan.exclude_pair.into_iter().collect(),
+                    mode: plan.mode.map(Into::into),
+                    method: plan.method.map(Into::into),
+                    deletion_policy: plan.deletion_policy.map(Into::into),
+                    confirm_deletions: None,
+                    overrides: plan.options.into(),
+                };
+                runtime.block_on(inspection::run(
+                    input.overrides.timeout,
+                    stop,
+                    move |cancel| {
+                        input
+                            .execute(&data_dir, options, cancel)
+                            .map(|result| Body::Plan { result })
+                    },
+                ))
+            }
+            Some(PlanSubcommand::Show {
+                plan_id,
+                action,
+                summary,
+                limit,
+                cursor,
+            }) => {
+                if summary || (action.is_none() && limit.is_none() && cursor.is_none()) {
+                    GetPlanInput { plan_id }
+                        .execute(&data_dir)
+                        .map(|result| Body::Plan { result })
+                } else {
+                    ListChangesInput {
+                        plan_id,
+                        action: action.map(Into::into),
+                        limit,
+                        cursor,
+                    }
+                    .execute(&data_dir)
+                    .map(|result| Body::PlanChanges { result })
+                }
+            }
+            Some(PlanSubcommand::Approve { plan_id, digest }) => {
+                approve_plan_cli(&data_dir, &plan_id, digest.as_deref())
+                    .map(|result| Body::Plan { result })
+            }
+        },
         _ => unreachable!("expected an inspection command"),
     }
 }
@@ -376,6 +546,75 @@ pub fn print_scan(out: &mut impl Write, result: &ScanResult) -> io::Result<()> {
             write!(out, "  {}", describe(right))?;
         }
         writeln!(out)?;
+    }
+    if let Some(cursor) = &result.next_cursor {
+        writeln!(out, "Next cursor: {cursor}")?;
+    }
+    Ok(())
+}
+
+fn describe_action(action: Action) -> String {
+    match action {
+        Action::Create { .. } => "create".into(),
+        Action::Update { .. } => "update".into(),
+        Action::Delete {
+            method: DeletionPolicy::Trash,
+            ..
+        } => "delete (trash)".into(),
+        Action::Delete {
+            method: DeletionPolicy::Permanent,
+            ..
+        } => "delete (permanent)".into(),
+        Action::Unchanged => "unchanged".into(),
+        Action::Skip => "skip".into(),
+        Action::Conflict => "conflict".into(),
+    }
+}
+
+pub fn print_plan_summary(out: &mut impl Write, result: &PlanSummary) -> io::Result<()> {
+    writeln!(
+        out,
+        "Plan {} ({} create, {} update, {} delete, {} conflict, {} bytes)",
+        result.plan_id,
+        result.operations.create,
+        result.operations.update,
+        result.operations.delete,
+        result.operations.conflict,
+        result.transfer_bytes
+    )?;
+    if result.requires_approval {
+        writeln!(
+            out,
+            "Approval: {}",
+            if result.approved {
+                "approved"
+            } else {
+                "required"
+            }
+        )?;
+    }
+    for warning in &result.warnings {
+        writeln!(out, "Warning: {warning}")?;
+    }
+    Ok(())
+}
+
+pub fn print_plan_changes(out: &mut impl Write, result: &PlanChangesResult) -> io::Result<()> {
+    writeln!(
+        out,
+        "Plan {} ({} matching of {} items)",
+        result.plan_id, result.matching_items, result.total_items
+    )?;
+    for item in &result.entries {
+        writeln!(
+            out,
+            "{}  {}  {}  {}  {}",
+            item.pair_id,
+            item.path.as_path().display(),
+            describe_action(item.action),
+            describe(&item.left),
+            describe(&item.right),
+        )?;
     }
     if let Some(cursor) = &result.next_cursor {
         writeln!(out, "Next cursor: {cursor}")?;

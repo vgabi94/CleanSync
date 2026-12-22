@@ -1,8 +1,86 @@
 use super::*;
-use cleansync_api::Comparison;
-use egui::{Align, Button, Layout, ScrollArea};
+use cleansync_api::{
+    ApprovalActor, Comparison, DeletionPolicy, McpAccess, Plan, PlanOptions, PlanStore, Safety,
+    SyncMode,
+};
+use egui::{Align, Button, Color32, ComboBox, Layout, RichText, ScrollArea};
+
+pub(super) struct SyncDraft {
+    pub mode: SyncMode,
+    pub safety: Safety,
+}
+
+pub(super) struct ConfirmDraft {
+    pub plan: Plan,
+    pub action_digest: String,
+    pub deletions: Vec<(String, String)>,
+}
 
 impl Desktop {
+    pub(super) fn open_confirm_sync(&mut self) {
+        let Some(view) = &self.preview.scan else {
+            return;
+        };
+        let Ok(state) = &self.state else {
+            return;
+        };
+        let plan = match view.build_plan(PlanOptions::default()) {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.dialog = Some(Dialog::Message("Cannot prepare plan".into(), error.message));
+                return;
+            }
+        };
+        let store = match PlanStore::open(&state.root) {
+            Ok(store) => store,
+            Err(error) => {
+                self.dialog = Some(Dialog::Message("Cannot save plan".into(), error.message));
+                return;
+            }
+        };
+        let stored = match store.save(&plan) {
+            Ok(stored) => stored,
+            Err(error) => {
+                self.dialog = Some(Dialog::Message("Cannot save plan".into(), error.message));
+                return;
+            }
+        };
+        let multi = plan.profile.folders.len() > 1;
+        let deletions: Vec<(String, String)> = plan
+            .items
+            .iter()
+            .filter(|item| item.action.is_delete())
+            .map(|item| {
+                let path = item
+                    .expected
+                    .key
+                    .relative_path
+                    .as_path()
+                    .display()
+                    .to_string();
+                let label = if multi {
+                    let pair_idx = plan
+                        .profile
+                        .folders
+                        .iter()
+                        .position(|p| p.id == item.expected.key.pair_id)
+                        .map_or(1, |i| i + 1);
+                    format!("Pair {pair_idx} · {path}")
+                } else {
+                    path
+                };
+                let size_text = review::size(&item.expected.right)
+                    .map_or_else(|| "Folder".into(), review::bytes);
+                (label, size_text)
+            })
+            .collect();
+        self.dialog = Some(Dialog::ConfirmSync(ConfirmDraft {
+            plan: stored.plan,
+            action_digest: stored.action_digest,
+            deletions,
+        }));
+    }
+
     pub(super) fn dialog(&mut self, ctx: &egui::Context) {
         let Some(mut view) = self.dialog.take() else {
             return;
@@ -10,6 +88,12 @@ impl Desktop {
         let title = match &view {
             Dialog::Settings => "Settings",
             Dialog::Comparison(_) => "Compare files",
+            Dialog::SyncSettings(_) => "Synchronization",
+            Dialog::ConfirmSync(draft) => match draft.plan.profile.mode {
+                SyncMode::Mirror => "Review Mirror changes",
+                _ => "Review Update changes",
+            },
+            Dialog::McpPolicy(_) => "MCP permissions",
             Dialog::About => "About CleanSync",
             Dialog::License(index) => theme::LICENSES[*index].0,
             Dialog::EditPairs(_) => "Edit profile",
@@ -66,6 +150,97 @@ impl Desktop {
                                     self.preview.comparison = *method;
                                     self.preview.invalidate();
                                     self.table.reset_scroll();
+                                }
+                                close = true;
+                            }
+                            close |= ui.button("Cancel").clicked();
+                        } else if let Dialog::SyncSettings(draft) = &view {
+                            if ui
+                                .add(
+                                    Button::new(RichText::new("Apply").color(Color32::WHITE))
+                                        .fill(Color32::from_rgb(34, 91, 211)),
+                                )
+                                .clicked()
+                            {
+                                if draft.mode != self.preview.mode
+                                    || draft.safety != self.preview.safety
+                                {
+                                    self.preview.mode = draft.mode;
+                                    self.preview.safety = draft.safety.clone();
+                                    self.preview.invalidate();
+                                    self.table.reset_scroll();
+                                }
+                                close = true;
+                            }
+                            close |= ui.button("Cancel").clicked();
+                        } else if let Dialog::ConfirmSync(draft) = &view {
+                            let destructive = !draft.deletions.is_empty();
+                            let fill = if destructive {
+                                Color32::from_rgb(206, 36, 56)
+                            } else {
+                                Color32::from_rgb(34, 91, 211)
+                            };
+                            if ui
+                                .add(
+                                    Button::new(RichText::new("Synchronize").color(Color32::WHITE))
+                                        .fill(fill),
+                                )
+                                .clicked()
+                            {
+                                if let Ok(state) = &self.state {
+                                    let now = cleansync_api::plan_store::now_unix_s();
+                                    match PlanStore::open(&state.root).and_then(|store| {
+                                        store.approve(
+                                            &draft.plan.plan_id,
+                                            &draft.action_digest,
+                                            ApprovalActor::DesktopUser,
+                                            now,
+                                        )
+                                    }) {
+                                        Ok(_) => {
+                                            self.dialog = Some(Dialog::Message(
+                                                "Plan approved".into(),
+                                                format!(
+                                                    "Plan {} approved for {} ({} changes, {} to transfer).\n\nFile transfer execution arrives in N19–N22.",
+                                                    draft.plan.plan_id,
+                                                    match draft.plan.profile.mode {
+                                                        SyncMode::Mirror => "Mirror",
+                                                        _ => "Update",
+                                                    },
+                                                    draft.plan.counts().total_changes(),
+                                                    review::bytes(draft.plan.transfer_bytes),
+                                                ),
+                                            ));
+                                        }
+                                        Err(error) => {
+                                            self.dialog = Some(Dialog::Message(
+                                                "Approval failed".into(),
+                                                error.message,
+                                            ));
+                                        }
+                                    }
+                                }
+                                close = true;
+                            }
+                            close |= ui.button("Cancel").clicked();
+                        } else if let Dialog::McpPolicy(policy) = &view {
+                            if ui
+                                .add(
+                                    Button::new(RichText::new("Save policy").color(Color32::WHITE))
+                                        .fill(Color32::from_rgb(34, 91, 211)),
+                                )
+                                .clicked()
+                            {
+                                if let Ok(state) = &mut self.state {
+                                    match state.save_mcp_policy(*policy) {
+                                        Ok(()) => state.settings.mcp = *policy,
+                                        Err(error) => {
+                                            self.dialog = Some(Dialog::Message(
+                                                "Cannot save policy".into(),
+                                                error.to_string(),
+                                            ));
+                                        }
+                                    }
                                 }
                                 close = true;
                             }
@@ -147,6 +322,141 @@ impl Desktop {
                 );
                 ui.weak("Symbolic links and junctions are always skipped.");
             }
+            Dialog::SyncSettings(draft) => {
+                ui.label("Choose how to handle differences.");
+                ui.add_space(6.);
+                for (choice, label, subtitle) in [
+                    (SyncMode::Update, "Update", "Keep extra files"),
+                    (SyncMode::Mirror, "Mirror", "Match source"),
+                    (SyncMode::TwoWay, "Two-way", "Track both sides"),
+                    (SyncMode::Custom, "Custom", "Edit actions"),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut draft.mode, choice, label);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.weak(subtitle);
+                        });
+                    });
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("Deletions");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let current = match draft.safety.deletion_policy {
+                            DeletionPolicy::Trash => "Recycle Bin",
+                            DeletionPolicy::Permanent => "Permanent deletion",
+                        };
+                        ComboBox::from_id_salt("deletion policy")
+                            .selected_text(current)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut draft.safety.deletion_policy,
+                                    DeletionPolicy::Trash,
+                                    "Recycle Bin",
+                                );
+                                ui.selectable_value(
+                                    &mut draft.safety.deletion_policy,
+                                    DeletionPolicy::Permanent,
+                                    "Permanent deletion",
+                                );
+                            });
+                    });
+                });
+                if draft.safety.deletion_policy == DeletionPolicy::Permanent {
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        "Permanent deletions cannot be recovered from Trash.",
+                    );
+                }
+                ui.checkbox(&mut draft.safety.confirm_deletions, "Confirm deletions");
+            }
+            Dialog::ConfirmSync(draft) => {
+                let counts = draft.plan.counts();
+                if !draft.deletions.is_empty() {
+                    let target_text = match draft.plan.profile.safety.deletion_policy {
+                        DeletionPolicy::Trash => format!(
+                            "Move {} destination {} to the Recycle Bin?",
+                            draft.deletions.len(),
+                            if draft.deletions.len() == 1 {
+                                "entry"
+                            } else {
+                                "entries"
+                            }
+                        ),
+                        DeletionPolicy::Permanent => format!(
+                            "Permanently delete {} destination {}? This cannot be undone.",
+                            draft.deletions.len(),
+                            if draft.deletions.len() == 1 {
+                                "entry"
+                            } else {
+                                "entries"
+                            }
+                        ),
+                    };
+                    ui.label(target_text);
+                    ui.add_space(4.);
+                    for (path, size) in &draft.deletions {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(ui.visuals().error_fg_color, path);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.weak(size);
+                            });
+                        });
+                        ui.separator();
+                    }
+                }
+                ui.horizontal(|ui| {
+                    ui.strong("Other changes");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.weak(format!(
+                            "{} new, {} updates · {}",
+                            counts.create,
+                            counts.update,
+                            review::bytes(draft.plan.transfer_bytes)
+                        ));
+                    });
+                });
+                for warning in &draft.plan.warnings {
+                    ui.colored_label(ui.visuals().warn_fg_color, &warning.message);
+                }
+            }
+            Dialog::McpPolicy(policy) => {
+                ui.label("Choose what agents can do through MCP.");
+                ui.add_space(6.);
+                ui.horizontal(|ui| {
+                    ui.label("Transport");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.weak("Standard I/O");
+                    });
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("Access level");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let label = |a: McpAccess| match a {
+                            McpAccess::ReadOnly => "Read only",
+                            McpAccess::Additive => "Additive",
+                            McpAccess::Update => "Update",
+                            McpAccess::FullSync => "Full sync",
+                        };
+                        ComboBox::from_id_salt("mcp access level")
+                            .selected_text(label(policy.access))
+                            .show_ui(ui, |ui| {
+                                for level in [
+                                    McpAccess::ReadOnly,
+                                    McpAccess::Additive,
+                                    McpAccess::Update,
+                                    McpAccess::FullSync,
+                                ] {
+                                    ui.selectable_value(&mut policy.access, level, label(level));
+                                }
+                            });
+                    });
+                });
+                ui.add_space(4.);
+                ui.checkbox(&mut policy.allow_profile_changes, "Allow profile changes");
+                ui.checkbox(&mut policy.allow_delete, "Allow deletions");
+            }
             Dialog::Settings => {
                 ui.horizontal(|ui| {
                     ui.label("Appearance");
@@ -155,6 +465,17 @@ impl Desktop {
                 ui.separator();
 
                 if let Ok(state) = &self.state {
+                    ui.horizontal(|ui| {
+                        ui.label("Agent access");
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("MCP permissions").clicked() {
+                                let current = PortableState::load_mcp_policy(&state.root)
+                                    .unwrap_or(state.settings.mcp);
+                                self.dialog = Some(Dialog::McpPolicy(current));
+                            }
+                        });
+                    });
+                    ui.separator();
                     ui.label("Portable data");
                     ui.label(state.root.display().to_string());
                 }

@@ -1,11 +1,16 @@
 //! Shared read-only requests for the CLI and the stdio server.
 mod compare;
 mod page;
+mod plan;
 pub use compare::{
     CompareFilter, CompareInput, CompareItem, CompareResult, CompareRootSummary, ComparisonCounts,
     VerifyInput, VerifyMethod, VerifyResult,
 };
 pub use page::{Item, Observation, ScanResult};
+pub use plan::{
+    ActionFilter, CreatePlanInput, GetPlanInput, ListChangesInput, PlanChangeItem,
+    PlanChangesResult, PlanSummary, approve_plan_cli,
+};
 
 use std::{
     collections::BTreeSet,

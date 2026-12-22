@@ -142,6 +142,8 @@ fn compare_real_pairs_explain_ignored_paths_and_reset_selection() {
     assert!(info.origin.ends_with(".gitignore:1"));
     press(&ctx, &mut app, "Close");
     press(&ctx, &mut app, "Synchronize");
+    assert!(matches!(app.dialog, Some(Dialog::ConfirmSync(_))));
+    press(&ctx, &mut app, "Cancel");
     assert!(app.dialog.is_none());
     press(&ctx, &mut app, "Filters");
     press(&ctx, &mut app, "Respect .gitignore");

@@ -4,8 +4,8 @@ use crate::{
     sample::{Tab, Totals},
 };
 use cleansync_api::{
-    CancellationToken, ComparisonReport, ConflictReason, Difference, EntryKind, ScanOutcome, Side,
-    SyncError, SyncMode,
+    Action, CancellationToken, ComparisonReport, ConflictReason, Difference, EntryKey, EntryKind,
+    Plan, PlanOptions, ScanOutcome, Side, SyncError, SyncMode,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -364,6 +364,7 @@ impl Drop for ScanView {
 pub struct ScanView {
     pub data: Arc<Review>,
     pub query: Query,
+    pub skipped: HashSet<(usize, usize)>,
     pages: Pages,
     dirty: bool,
     task: Option<Rebuild>,
@@ -381,10 +382,60 @@ impl ScanView {
         Ok(Self {
             data,
             query,
+            skipped: HashSet::new(),
             pages,
             task: None,
             dirty: false,
         })
+    }
+
+    pub fn effective_totals(&self) -> Totals {
+        if self.skipped.is_empty() {
+            return self.data.totals;
+        }
+        let mut t = self.data.totals;
+        for &(i, j) in &self.skipped {
+            let node = self.data.nodes[i][j];
+            let row = &self.data.report.scan().pairs()[i].entries[j];
+            match node.kind {
+                Kind::Create => {
+                    t.new = t.new.saturating_sub(1);
+                    t.bytes = t.bytes.saturating_sub(size(&row.left).unwrap_or_default());
+                }
+                Kind::Update => {
+                    t.updates = t.updates.saturating_sub(1);
+                    t.bytes = t.bytes.saturating_sub(size(&row.left).unwrap_or_default());
+                }
+                Kind::Delete => t.deletes = t.deletes.saturating_sub(1),
+                _ => {}
+            }
+        }
+        t
+    }
+
+    pub fn can_plan(&self) -> bool {
+        let mode = self.data.report.scan().profile().mode;
+        matches!(mode, SyncMode::Update | SyncMode::Mirror)
+            && self.data.report.scan().require_complete().is_ok()
+            && self.effective_totals().count(Tab::Changes) > 0
+    }
+
+    pub fn build_plan(&self, options: PlanOptions) -> Result<Plan, SyncError> {
+        let base = self.data.report.plan(options)?;
+        if self.skipped.is_empty() {
+            return Ok(base);
+        }
+        let overrides: Vec<(EntryKey, Action)> = self
+            .skipped
+            .iter()
+            .map(|&(i, j)| {
+                (
+                    self.data.report.scan().pairs()[i].entries[j].key.clone(),
+                    Action::Skip,
+                )
+            })
+            .collect();
+        base.with_overrides(&overrides, options)
     }
 
     pub fn rows(&self, tab: Tab) -> &[Index] {

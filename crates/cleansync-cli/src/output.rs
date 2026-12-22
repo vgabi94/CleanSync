@@ -70,6 +70,12 @@ pub enum Body {
     Explain {
         result: cleansync_api::inspection::Explanation,
     },
+    Plan {
+        result: cleansync_api::inspection::PlanSummary,
+    },
+    PlanChanges {
+        result: cleansync_api::inspection::PlanChangesResult,
+    },
     Error,
 }
 
@@ -162,6 +168,8 @@ impl Body {
                     None => writeln!(out, "{path} included"),
                 }
             }
+            Self::Plan { result } => crate::inspection::print_plan_summary(out, result),
+            Self::PlanChanges { result } => crate::inspection::print_plan_changes(out, result),
             Self::Error => Ok(()),
         }
     }

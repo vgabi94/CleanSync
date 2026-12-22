@@ -1,0 +1,398 @@
+{
+  "name": "list_changes",
+  "description": "List bounded pages of planned actions for a stored sync plan, optionally filtered by action kind (changes, create, update, delete, skip, conflict, unchanged).",
+  "inputSchema": {
+    "$defs": {
+      "ActionFilter": {
+        "oneOf": [
+          {
+            "enum": [
+              "create",
+              "update",
+              "delete",
+              "unchanged",
+              "skip",
+              "conflict"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "changes",
+            "description": "Only write operations (create, update, delete).",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "action": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ActionFilter"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Optional action filter. Omit for all plan entries."
+      },
+      "cursor": {
+        "description": "Continue a previous page using its next_cursor.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "limit": {
+        "description": "Page size from 1 to 200 (defaults to 50).",
+        "format": "uint16",
+        "maximum": 200,
+        "minimum": 1,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "plan_id": {
+        "description": "Plan identifier returned by create_sync_plan or `cleansync plan`.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "plan_id"
+    ],
+    "type": "object"
+  },
+  "outputSchema": {
+    "$defs": {
+      "Action": {
+        "description": "Target is the side that will change. Copies read from the opposite side.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "create",
+                "type": "string"
+              },
+              "target": {
+                "$ref": "#/$defs/Side"
+              }
+            },
+            "required": [
+              "kind",
+              "target"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "update",
+                "type": "string"
+              },
+              "target": {
+                "$ref": "#/$defs/Side"
+              }
+            },
+            "required": [
+              "kind",
+              "target"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "delete",
+                "type": "string"
+              },
+              "method": {
+                "$ref": "#/$defs/DeletionPolicy"
+              },
+              "target": {
+                "$ref": "#/$defs/Side"
+              }
+            },
+            "required": [
+              "kind",
+              "target",
+              "method"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "unchanged",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "skip",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "conflict",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "DeletionPolicy": {
+        "enum": [
+          "trash",
+          "permanent"
+        ],
+        "type": "string"
+      },
+      "EntryKind": {
+        "enum": [
+          "file",
+          "directory",
+          "symlink",
+          "other"
+        ],
+        "type": "string"
+      },
+      "Exclusion": {
+        "oneOf": [
+          {
+            "properties": {
+              "line": {
+                "format": "uint",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "pattern": {
+                "type": "string"
+              },
+              "reason": {
+                "const": "rule",
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "pattern",
+              "source",
+              "line"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "const": "git_metadata",
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "An active include list has no matching positive rule.",
+            "properties": {
+              "reason": {
+                "const": "not_included",
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "const": "link",
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Observation": {
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/EntryKind"
+              },
+              "size_bytes": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "status": {
+                "const": "present",
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "kind",
+              "size_bytes"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "exclusion": {
+                "$ref": "#/$defs/Exclusion"
+              },
+              "status": {
+                "const": "excluded",
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "exclusion"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "status": {
+                "const": "missing",
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "PairId": {
+        "description": "Generated once when a pair is added. Reordering or editing its roots keeps this ID.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "PlanChangeItem": {
+        "properties": {
+          "action": {
+            "$ref": "#/$defs/Action"
+          },
+          "left": {
+            "$ref": "#/$defs/Observation"
+          },
+          "pair_id": {
+            "$ref": "#/$defs/PairId"
+          },
+          "path": {
+            "$ref": "#/$defs/RelativePath"
+          },
+          "right": {
+            "$ref": "#/$defs/Observation"
+          }
+        },
+        "required": [
+          "pair_id",
+          "path",
+          "action",
+          "left",
+          "right"
+        ],
+        "type": "object"
+      },
+      "RelativePath": {
+        "description": "Canonical slash-separated wire path, always relative to a folder pair.\nThis lexical check cannot detect symlinks or replace filesystem revalidation.",
+        "type": "string"
+      },
+      "Side": {
+        "enum": [
+          "left",
+          "right"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "action_digest": {
+        "type": "string"
+      },
+      "entries": {
+        "items": {
+          "$ref": "#/$defs/PlanChangeItem"
+        },
+        "type": "array"
+      },
+      "matching_items": {
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "next_cursor": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "plan_id": {
+        "type": "string"
+      },
+      "schema_version": {
+        "const": 1,
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "total_items": {
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "schema_version",
+      "plan_id",
+      "action_digest",
+      "total_items",
+      "matching_items",
+      "entries",
+      "next_cursor"
+    ],
+    "type": "object"
+  },
+  "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true
+  }
+}

@@ -143,6 +143,7 @@ impl Totals {
 pub struct Preview {
     pub pairs: Vec<Pair>,
     pub mode: SyncMode,
+    pub safety: cleansync_api::Safety,
     pub ready: bool,
     #[cfg(test)]
     pub large: bool,
@@ -158,6 +159,7 @@ impl Preview {
         Self {
             pairs: vec![Pair::default()],
             mode: SyncMode::Update,
+            safety: cleansync_api::Safety::default(),
             ready: false,
             #[cfg(test)]
             large: false,
@@ -222,7 +224,7 @@ impl Preview {
         }
         self.scan
             .as_ref()
-            .map_or_else(Totals::default, |view| view.data.totals)
+            .map_or_else(Totals::default, |view| view.effective_totals())
     }
     pub fn row_count(&self) -> usize {
         #[cfg(test)]

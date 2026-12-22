@@ -1,0 +1,254 @@
+{
+  "name": "get_sync_plan",
+  "description": "Retrieve the summary, expiry, warnings and approval status of a stored sync plan by plan_id.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "plan_id": {
+        "description": "Plan identifier returned by create_sync_plan or `cleansync plan`.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "plan_id"
+    ],
+    "type": "object"
+  },
+  "outputSchema": {
+    "$defs": {
+      "Comparison": {
+        "enum": [
+          "time_and_size",
+          "size_only",
+          "blake3",
+          "byte_by_byte"
+        ],
+        "type": "string"
+      },
+      "DeletionPolicy": {
+        "enum": [
+          "trash",
+          "permanent"
+        ],
+        "type": "string"
+      },
+      "ErrorCode": {
+        "enum": [
+          "unexpected",
+          "invalid_arguments",
+          "permission_denied",
+          "path_unavailable",
+          "conflict",
+          "partial_completion",
+          "safety_check_failed",
+          "cancelled",
+          "verification_failed",
+          "stale_plan"
+        ],
+        "type": "string"
+      },
+      "ErrorLocation": {
+        "description": "A missing relative path indicates a problem with the root or pair itself.",
+        "properties": {
+          "pair_id": {
+            "$ref": "#/$defs/PairId"
+          },
+          "relative_path": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RelativePath"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "side": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Side"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "pair_id",
+          "side",
+          "relative_path"
+        ],
+        "type": "object"
+      },
+      "OperationCounts": {
+        "properties": {
+          "conflict": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "create": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "delete": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "skip": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unchanged": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "update": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "create",
+          "update",
+          "delete",
+          "unchanged",
+          "skip",
+          "conflict"
+        ],
+        "type": "object"
+      },
+      "PairId": {
+        "description": "Generated once when a pair is added. Reordering or editing its roots keeps this ID.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "RelativePath": {
+        "description": "Canonical slash-separated wire path, always relative to a folder pair.\nThis lexical check cannot detect symlinks or replace filesystem revalidation.",
+        "type": "string"
+      },
+      "Side": {
+        "enum": [
+          "left",
+          "right"
+        ],
+        "type": "string"
+      },
+      "SyncError": {
+        "properties": {
+          "code": {
+            "$ref": "#/$defs/ErrorCode"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ErrorLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "location"
+        ],
+        "type": "object"
+      },
+      "SyncMode": {
+        "enum": [
+          "update",
+          "mirror",
+          "two_way",
+          "custom"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "action_digest": {
+        "type": "string"
+      },
+      "approved": {
+        "type": "boolean"
+      },
+      "comparison": {
+        "$ref": "#/$defs/Comparison"
+      },
+      "deletion_policy": {
+        "$ref": "#/$defs/DeletionPolicy"
+      },
+      "expired": {
+        "type": "boolean"
+      },
+      "expires_at_unix_s": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "mode": {
+        "$ref": "#/$defs/SyncMode"
+      },
+      "operations": {
+        "$ref": "#/$defs/OperationCounts"
+      },
+      "plan_id": {
+        "type": "string"
+      },
+      "requires_approval": {
+        "type": "boolean"
+      },
+      "schema_version": {
+        "const": 1,
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "transfer_bytes": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "warnings": {
+        "items": {
+          "$ref": "#/$defs/SyncError"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "schema_version",
+      "plan_id",
+      "action_digest",
+      "expires_at_unix_s",
+      "expired",
+      "mode",
+      "comparison",
+      "deletion_policy",
+      "operations",
+      "transfer_bytes",
+      "requires_approval",
+      "approved",
+      "warnings"
+    ],
+    "type": "object"
+  },
+  "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true
+  }
+}

@@ -29,7 +29,7 @@ impl Preview {
                 mode: self.mode,
                 comparison: self.comparison,
                 filters: self.filters.clone(),
-                safety: Default::default(),
+                safety: self.safety.clone(),
                 performance: Default::default(),
             },
             excluded_pairs: self

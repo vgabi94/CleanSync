@@ -387,12 +387,21 @@ fn scanned_row(
         ));
     }
     let folded = view.query.folded.contains(&(i, j));
-    let (response, toggle) = file(ui, cells, entry, node, folded);
-    if toggle {
+    let skipped = view.skipped.contains(&(i, j));
+    let policy = report.profile().safety.deletion_policy;
+    let (response, toggle_fold, toggle_skip) =
+        file(ui, cells, entry, node, folded, skipped, policy);
+    if toggle_fold {
         if !view.query.folded.remove(&(i, j)) {
             view.query.folded.insert((i, j));
         }
         view.refresh();
+        ui.ctx().request_repaint();
+    }
+    if toggle_skip {
+        if !view.skipped.remove(&(i, j)) {
+            view.skipped.insert((i, j));
+        }
         ui.ctx().request_repaint();
     }
     response
@@ -434,7 +443,9 @@ fn file(
     entry: &ScanEntry,
     node: review::Node,
     folded: bool,
-) -> (Option<egui::Response>, bool) {
+    skipped: bool,
+    policy: cleansync_api::DeletionPolicy,
+) -> (Option<egui::Response>, bool, bool) {
     let row = ui.max_rect();
     let path = entry.key.relative_path.as_path().to_str().unwrap();
     let name = path.rsplit('/').next().unwrap();
@@ -529,34 +540,52 @@ fn file(
         }
     }
     let clear = egui::Color32::TRANSPARENT;
-    let (icon, label, fg, bg) = match node.kind {
-        Kind::Folder if branch => return (focus, toggle),
-        Kind::Folder | Kind::Same => (Icon::Equal, "No change", muted(ui), clear),
-        Kind::Create => (
-            Icon::Plus,
-            "Create on destination",
-            color(ui, 0x00845d, 0x68e4b7),
-            color(ui, 0xe0f8ed, 0x174838),
-        ),
-        Kind::Update => (Icon::Edit, "Update destination", accent(ui), tint(ui)),
-        Kind::Delete => (
-            Icon::Delete,
-            "Move destination to Trash",
-            ui.visuals().error_fg_color,
-            color(ui, 0xffe9ee, 0x502634),
-        ),
-        Kind::Conflict => (Icon::Warning, review::problem(node.diff), muted(ui), clear),
-        Kind::Keep => (Icon::Dash, "Preserve destination", muted(ui), clear),
-        Kind::Ignored => unreachable!(),
+    let actionable = node.kind.changes();
+    let delete_label = match policy {
+        cleansync_api::DeletionPolicy::Trash => "Move destination to Trash",
+        cleansync_api::DeletionPolicy::Permanent => "Permanently delete on destination",
+    };
+    let (icon, label, fg, bg) = if skipped && actionable {
+        (Icon::Dash, "Skipped (override)", muted(ui), clear)
+    } else {
+        match node.kind {
+            Kind::Folder if branch => return (focus, toggle, false),
+            Kind::Folder | Kind::Same => (Icon::Equal, "No change", muted(ui), clear),
+            Kind::Create => (
+                Icon::Plus,
+                "Create on destination",
+                color(ui, 0x00845d, 0x68e4b7),
+                color(ui, 0xe0f8ed, 0x174838),
+            ),
+            Kind::Update => (Icon::Edit, "Update destination", accent(ui), tint(ui)),
+            Kind::Delete => (
+                Icon::Delete,
+                delete_label,
+                ui.visuals().error_fg_color,
+                color(ui, 0xffe9ee, 0x502634),
+            ),
+            Kind::Conflict => (Icon::Warning, review::problem(node.diff), muted(ui), clear),
+            Kind::Keep => (Icon::Dash, "Preserve destination", muted(ui), clear),
+            Kind::Ignored => unreachable!(),
+        }
     };
     let slot = Rect::from_center_size(cells[2].center(), vec2(30., 22.));
     ui.painter().rect_filled(slot, 5, bg);
     icon.draw(ui, slot.center(), fg);
-    let response = ui.allocate_rect(slot, egui::Sense::focusable_noninteractive());
+    let sense = if actionable {
+        egui::Sense::click()
+    } else {
+        egui::Sense::focusable_noninteractive()
+    };
+    let mut response = ui.allocate_rect(slot, sense);
+    if actionable {
+        response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
     let info = format!("{label} · {path}");
     response.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, &info));
     tip(&response, &info);
-    (Some(response), false)
+    let toggle_skip = actionable && response.clicked();
+    (Some(response), false, toggle_skip)
 }
 
 fn describe(state: &ScanOutcome) -> String {
