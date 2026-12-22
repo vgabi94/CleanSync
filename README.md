@@ -1,12 +1,12 @@
 # CleanSync
 
-CleanSync is a Rust file synchronization project. The desktop app, CLI and MCP
-server share one executable.
+CleanSync is a single-executable Rust file and folder synchronization utility
+with a native desktop GUI (`egui`), headless CLI (`clap`), and embedded MCP
+stdio server (`rmcp`). It respects `.gitignore` automatically by default while
+allowing global, profile, and per-run overrides.
 
-The desktop, CLI and MCP server share read-only folder scanning, ignore
-explanations and four-method comparison. The CLI and MCP server also expose
-content verification (`verify` / `verify_sync`) and versioned JSON results.
-Planning, synchronization and update checks are still in development.
+- **Guides:** [Agent Guide (`AGENTS.md`)](AGENTS.md) · [CLI & Scheduling Guide](docs/cli-guide.md) · [MCP Server Guide](docs/mcp-guide.md) · [Test Index](docs/testing.md)
+- **Schemas:** [`schemas/cli-v1.json`](schemas/cli-v1.json) and all 15 MCP tool definitions in [`schemas/`](schemas/).
 
 ## Build and run
 
@@ -163,15 +163,14 @@ executable and supply these arguments, replacing the data path as needed.
 ```
 
 MCP reserves stdout for JSON-RPC and rejects `--json` and `--jsonl`.
-After initialization, use `tools/list` to discover the read-only tools.
+After initialization, use `tools/list` to discover all 15 tools (read-only by default; see [docs/mcp-guide.md](docs/mcp-guide.md) for `[mcp]` policy configuration and disconnect behavior).
 
-| Tool | Example arguments |
+| Group | Tools |
 |---|---|
-| [`get_capabilities`](schemas/mcp-get-capabilities-v1.json) | `{}` |
-| [`scan_folder`](schemas/mcp-scan-folder-v1.json) | `{"path":"./source","limit":50,"respect_gitignore":true}` |
-| [`compare_folders`](schemas/mcp-compare-folders-v1.json) | `{"left":"./source","right":"./backup","method":"blake3","filter":"differences","limit":50}` |
-| [`explain_ignore`](schemas/mcp-explain-ignore-v1.json) | `{"root":"./source","path":"cache/item","exclude":["*.tmp"]}` |
-| [`verify_sync`](schemas/mcp-verify-sync-v1.json) | `{"left":"./source","right":"./backup","method":"blake3","limit":50}` |
+| Discovery & inspection | [`get_capabilities`](schemas/mcp-get-capabilities-v1.json), [`scan_folder`](schemas/mcp-scan-folder-v1.json), [`compare_folders`](schemas/mcp-compare-folders-v1.json), [`explain_ignore`](schemas/mcp-explain-ignore-v1.json), [`verify_sync`](schemas/mcp-verify-sync-v1.json) |
+| Planning | [`create_sync_plan`](schemas/mcp-create-sync-plan-v1.json), [`get_sync_plan`](schemas/mcp-get-sync-plan-v1.json), [`list_changes`](schemas/mcp-list-changes-v1.json) |
+| Execution | [`apply_sync_plan`](schemas/mcp-apply-sync-plan-v1.json), [`get_job_status`](schemas/mcp-get-job-status-v1.json), [`cancel_job`](schemas/mcp-cancel-job-v1.json) |
+| Profiles & history | [`list_profiles`](schemas/mcp-list-profiles-v1.json), [`get_profile`](schemas/mcp-get-profile-v1.json), [`save_profile`](schemas/mcp-save-profile-v1.json), [`get_sync_history`](schemas/mcp-get-sync-history-v1.json) |
 
 Scan, compare, explain and verify return the same data in MCP `structuredContent`
 as in the CLI's `result`. Use absolute paths when the server's working directory

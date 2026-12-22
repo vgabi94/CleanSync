@@ -160,6 +160,8 @@ the paths it describes.
 | N23 | `cli_profile_lifecycle_config_copy_concurrency_and_history` | Covers CLI profile create/update/rename/duplicate/export/delete/import, saved-name sync, config get/set copy_concurrency persistence and validation, and history list/show. | Windows, Linux, macOS |
 | N23 | `mcp_profile_and_history_tools_enforce_policy` | Covers MCP list_profiles, get_profile, get_sync_history and save_profile enforcement against mcp.allow_profile_changes with CLI interoperability. | Windows, Linux, macOS |
 | N23 | `profiles_settings_history_and_overdue_boundary_persist_across_restart` | Covers GUI Frame 13 Copies per device persistence across restart, Frame 02 portable profile saving, Frame 12 History from Report, exact 168-hour overdue boundary and opening real persisted reports from the sidebar Log icon. | Windows, Linux, macOS |
+| N24 | `external_scheduling_from_unrelated_dir_with_closed_stdin` | Exercises unattended CLI sync from an unrelated directory with stdin closed across success, missing drive (exit 4), blocked unapproved Mirror deletion (exit 7) and concurrent write contention (exit 7). | Windows, Linux, macOS |
+| N24 | `all_fifteen_mcp_tools_validated_through_live_stdio_and_disconnect` | Drives all 15 Section 8 MCP tools through a live stdio client and verifies clean server exit with zero hang on abrupt stdin disconnect. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 
