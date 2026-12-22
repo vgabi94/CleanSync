@@ -659,6 +659,8 @@ dependencies = [
  "cleansync-api",
  "cleansync-gui",
  "cleansync-mcp",
+ "schemars",
+ "serde",
  "serde_json",
  "tempfile",
  "tracing",
@@ -671,6 +673,7 @@ dependencies = [
 name = "cleansync-core"
 version = "0.1.0-dev"
 dependencies = [
+ "schemars",
  "serde",
  "uuid",
 ]
@@ -689,7 +692,11 @@ dependencies = [
 name = "cleansync-mcp"
 version = "0.1.0-dev"
 dependencies = [
+ "cleansync-api",
  "rmcp",
+ "schemars",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 
@@ -2743,6 +2750,7 @@ dependencies = [
  "schemars_derive",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]

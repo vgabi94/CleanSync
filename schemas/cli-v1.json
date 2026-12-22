@@ -1,0 +1,309 @@
+{
+  "$defs": {
+    "Access": {
+      "enum": [
+        "read_only"
+      ],
+      "type": "string"
+    },
+    "Capabilities": {
+      "description": "Only currently callable tools and the permissions effective in this server.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/Access"
+        },
+        "schema_version": {
+          "const": 1,
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tools": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "version",
+        "access",
+        "tools"
+      ],
+      "type": "object"
+    },
+    "ErrorCode": {
+      "enum": [
+        "unexpected",
+        "invalid_arguments",
+        "permission_denied",
+        "path_unavailable",
+        "conflict",
+        "partial_completion",
+        "safety_check_failed",
+        "cancelled",
+        "verification_failed",
+        "stale_plan"
+      ],
+      "type": "string"
+    },
+    "ErrorLocation": {
+      "description": "A missing relative path indicates a problem with the root or pair itself.",
+      "properties": {
+        "pair_id": {
+          "$ref": "#/$defs/PairId"
+        },
+        "relative_path": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RelativePath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "side": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Side"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "pair_id",
+        "side",
+        "relative_path"
+      ],
+      "type": "object"
+    },
+    "PairId": {
+      "description": "Generated once when a pair is added. Reordering or editing its roots keeps this ID.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "RelativePath": {
+      "description": "Canonical slash-separated wire path, always relative to a folder pair.\nThis lexical check cannot detect symlinks or replace filesystem revalidation.",
+      "type": "string"
+    },
+    "Side": {
+      "enum": [
+        "left",
+        "right"
+      ],
+      "type": "string"
+    },
+    "SyncError": {
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "location": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorLocation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "location"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "else": {
+    "properties": {
+      "errors": {
+        "maxItems": 0
+      },
+      "success": {
+        "const": true
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "kind": {
+        "const": "error"
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "kind": {
+          "const": "version",
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "version"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "help",
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "schema",
+          "type": "string"
+        },
+        "schema": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "schema"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "arch": {
+          "type": "string"
+        },
+        "check_for_updates_on_startup": {
+          "type": "boolean"
+        },
+        "data_dir": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "doctor",
+          "type": "string"
+        },
+        "mcp": {
+          "$ref": "#/$defs/Capabilities"
+        },
+        "os": {
+          "type": "string"
+        },
+        "settings_schema_version": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "version",
+        "os",
+        "arch",
+        "data_dir",
+        "settings_schema_version",
+        "check_for_updates_on_startup",
+        "mcp"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "error",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    }
+  ],
+  "properties": {
+    "errors": {
+      "items": {
+        "$ref": "#/$defs/SyncError"
+      },
+      "type": "array"
+    },
+    "schema_version": {
+      "const": 1,
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "success": {
+      "type": "boolean"
+    },
+    "warnings": {
+      "items": {
+        "$ref": "#/$defs/SyncError"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "success",
+    "warnings",
+    "errors"
+  ],
+  "then": {
+    "properties": {
+      "errors": {
+        "minItems": 1
+      },
+      "success": {
+        "const": false
+      }
+    }
+  },
+  "title": "CleanSync CLI response",
+  "type": "object",
+  "x-cleansync-exit-codes": {
+    "cancelled": 8,
+    "conflict": 5,
+    "invalid_arguments": 2,
+    "partial_completion": 6,
+    "path_unavailable": 4,
+    "permission_denied": 3,
+    "safety_check_failed": 7,
+    "stale_plan": 10,
+    "success": 0,
+    "unexpected": 1,
+    "verification_failed": 9
+  }
+}

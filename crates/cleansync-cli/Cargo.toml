@@ -13,6 +13,9 @@ clap.workspace = true
 cleansync-api.workspace = true
 cleansync-gui.workspace = true
 cleansync-mcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
@@ -20,7 +23,6 @@ tracing-subscriber.workspace = true
 windows-sys = { workspace = true, features = ["Win32_System_Console"] }
 
 [dev-dependencies]
-serde_json.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]

@@ -1,0 +1,201 @@
+//! CLI responses. The published schema and the actual records share these types.
+use std::{
+    io::{self, Write},
+    process::ExitCode,
+};
+
+use cleansync_api::{
+    ErrorCode, PortableState, SCHEMA_VERSION, SETTINGS_VERSION, SyncError, VERSION,
+};
+use schemars::{JsonSchema, Schema};
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+const EXIT_CODES: [(ErrorCode, u8); 10] = [
+    (ErrorCode::Unexpected, 1),
+    (ErrorCode::InvalidArguments, 2),
+    (ErrorCode::PermissionDenied, 3),
+    (ErrorCode::PathUnavailable, 4),
+    (ErrorCode::Conflict, 5),
+    (ErrorCode::PartialCompletion, 6),
+    (ErrorCode::SafetyCheckFailed, 7),
+    (ErrorCode::Cancelled, 8),
+    (ErrorCode::VerificationFailed, 9),
+    (ErrorCode::StalePlan, 10),
+];
+
+#[derive(JsonSchema, Serialize)]
+#[schemars(rename = "CleanSync CLI response")]
+struct Report {
+    #[schemars(extend("const" = SCHEMA_VERSION))]
+    schema_version: u8,
+    success: bool,
+    #[serde(flatten)]
+    body: Body,
+    warnings: Vec<SyncError>,
+    errors: Vec<SyncError>,
+}
+
+#[derive(JsonSchema, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Body {
+    Version {
+        version: &'static str,
+    },
+    Help {
+        text: String,
+    },
+    Schema {
+        #[schemars(with = "Map<String, Value>")]
+        schema: Schema,
+    },
+    Doctor {
+        version: &'static str,
+        os: &'static str,
+        arch: &'static str,
+        data_dir: String,
+        settings_schema_version: i64,
+        check_for_updates_on_startup: bool,
+        mcp: cleansync_mcp::Capabilities,
+    },
+    Error,
+}
+
+impl Body {
+    pub fn version() -> Self {
+        Self::Version { version: VERSION }
+    }
+
+    pub fn schema() -> Self {
+        let mut schema = schemars::generate::SchemaSettings::draft2020_12()
+            .for_serialize()
+            .into_generator()
+            .into_root_schema_for::<Report>();
+        let mut codes = Map::new();
+        codes.insert("success".into(), 0.into());
+        for (code, number) in EXIT_CODES {
+            let name = serde_json::to_value(code).expect("error codes are serializable");
+            codes.insert(name.as_str().unwrap().into(), number.into());
+        }
+        schema.insert("x-cleansync-exit-codes".into(), Value::Object(codes));
+        schema.insert(
+            "if".into(),
+            serde_json::json!({"properties": {"kind": {"const": "error"}}}),
+        );
+        schema.insert(
+            "then".into(),
+            serde_json::json!({"properties": {
+                "success": {"const": false}, "errors": {"minItems": 1}
+            }}),
+        );
+        schema.insert(
+            "else".into(),
+            serde_json::json!({"properties": {
+                "success": {"const": true}, "errors": {"maxItems": 0}
+            }}),
+        );
+        Self::Schema { schema }
+    }
+
+    pub fn doctor(state: &PortableState) -> Result<Self, SyncError> {
+        let path = state.root.to_str().ok_or_else(|| {
+            SyncError::new(
+                ErrorCode::InvalidArguments,
+                "The data directory cannot be represented as UTF-8",
+            )
+        })?;
+        Ok(Self::Doctor {
+            version: VERSION,
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
+            data_dir: path.to_owned(),
+            settings_schema_version: SETTINGS_VERSION,
+            check_for_updates_on_startup: state.settings.check_for_updates_on_startup,
+            mcp: cleansync_mcp::capabilities(),
+        })
+    }
+
+    fn print(&self, out: &mut impl Write) -> io::Result<()> {
+        match self {
+            Self::Version { version } => writeln!(out, "CleanSync {version}"),
+            Self::Help { text } => write!(out, "{text}"),
+            Self::Schema { schema } => {
+                serde_json::to_writer_pretty(&mut *out, schema)?;
+                writeln!(out)
+            }
+            Self::Doctor {
+                version,
+                os,
+                arch,
+                data_dir,
+                settings_schema_version,
+                ..
+            } => {
+                writeln!(out, "CleanSync {version} ({os}, {arch})")?;
+                writeln!(out, "Using portable directory {data_dir}")?;
+                writeln!(
+                    out,
+                    "Settings schema {settings_schema_version} loaded. Startup log opened for writing."
+                )
+            }
+            Self::Error => Ok(()),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Format {
+    Text,
+    Quiet,
+    Json,
+    Jsonl,
+}
+
+impl Format {
+    pub fn finish(self, result: Result<Body, SyncError>) -> ExitCode {
+        let (body, errors, status) = match result {
+            Ok(body) => (body, Vec::new(), ExitCode::SUCCESS),
+            Err(error) => {
+                let code = EXIT_CODES
+                    .iter()
+                    .find(|(code, _)| *code == error.code)
+                    .map_or(1, |(_, number)| *number);
+                (Body::Error, vec![error], ExitCode::from(code))
+            }
+        };
+        let report = Report {
+            schema_version: SCHEMA_VERSION,
+            success: errors.is_empty(),
+            body,
+            warnings: Vec::new(),
+            errors,
+        };
+        if let Err(error) = self.write(&report) {
+            eprintln!("CleanSync could not write the result. {error}");
+            return ExitCode::FAILURE;
+        }
+        status
+    }
+
+    fn write(self, report: &Report) -> io::Result<()> {
+        let mut out = io::stdout().lock();
+        match self {
+            Self::Json | Self::Jsonl => {
+                if matches!(self, Self::Jsonl) {
+                    serde_json::to_writer(&mut out, report)?;
+                } else {
+                    serde_json::to_writer_pretty(&mut out, report)?;
+                }
+                writeln!(out)?;
+            }
+            Self::Text | Self::Quiet => {
+                if let Some(error) = report.errors.first() {
+                    eprintln!("CleanSync: {error}");
+                } else if matches!(self, Self::Text) {
+                    report.body.print(&mut out)?;
+                }
+            }
+        }
+        out.flush()
+    }
+}

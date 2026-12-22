@@ -116,7 +116,7 @@ fn mcp_uses_executable_relative_storage_and_clean_pipes() -> io::Result<()> {
     // Exercise a first launch with no pre-existing .usrdata.
     fs::remove_dir(sandbox.data.join("logs"))?;
     fs::remove_dir(&sandbox.data)?;
-    handshake(&mut command)?;
+    mcp_session(&mut command, &[])?;
     let settings = fs::read_to_string(sandbox.data.join("settings.toml"))?;
     assert!(settings.contains("schema_version = 1"));
     assert!(settings.contains("check_for_updates_on_startup = true"));
@@ -144,7 +144,7 @@ fn read_only_migration_stops_and_absolute_override_works() -> io::Result<()> {
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("--data-dir"));
     let alternate = sandbox.working_dir().join("alternate data");
-    handshake(sandbox.command()?.arg("--data-dir").arg(&alternate))?;
+    mcp_session(sandbox.command()?.arg("--data-dir").arg(&alternate), &[])?;
     fs::set_permissions(&path, writable)?;
     assert_eq!(fs::read_to_string(path)?, original);
     assert!(alternate.join("settings.toml").is_file());
@@ -173,8 +173,65 @@ fn invalid_settings_stop_before_mcp_initialization() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn mcp_discovers_only_callable_tools_and_rejects_invalid_requests() -> io::Result<()> {
+    let sandbox = Sandbox::new()?;
+    let replies = mcp_session(
+        &mut sandbox.command()?,
+        &[
+            ("tools/list", json!({})),
+            (
+                "tools/call",
+                json!({"name":"get_capabilities","arguments":{}}),
+            ),
+            (
+                "tools/call",
+                json!({"name":"get_capabilities","arguments":{"access":"full_sync"}}),
+            ),
+            ("tools/call", json!({"name":"apply_sync_plan"})),
+            ("tools/list", json!({"cursor":"unknown"})),
+            ("tools/call", json!({"name":"get_capabilities"})),
+        ],
+    )?;
+    let expected: Value = serde_json::from_str(include_str!(
+        "../../../schemas/mcp-get-capabilities-v1.json"
+    ))?;
+    assert_eq!(replies[0]["result"], json!({"tools": [expected]}));
+    let result = &replies[1]["result"];
+    let capabilities = &result["structuredContent"];
+    assert_eq!(result["isError"], false);
+    assert_eq!(
+        *capabilities,
+        json!({
+            "schema_version":1, "version":env!("CARGO_PKG_VERSION"),
+            "access":"read_only", "tools":["get_capabilities"]
+        })
+    );
+    let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(text, *capabilities);
+    assert_eq!(replies[2]["result"]["isError"], true);
+    assert_eq!(
+        replies[2]["result"]["structuredContent"]["code"],
+        "invalid_arguments"
+    );
+    for reply in &replies[3..5] {
+        assert_eq!(reply["error"]["code"], -32602);
+        assert_eq!(reply["error"]["data"]["code"], "invalid_arguments");
+    }
+    assert_eq!(replies[5]["result"], *result);
+    let settings = fs::read_to_string(sandbox.data.join("settings.toml"))?;
+    assert!(!settings.contains("access"));
+    let doctor = sandbox.command()?.args(["doctor", "--json"]).output()?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&doctor.stdout)?["mcp"],
+        *capabilities
+    );
+    sandbox.assert_sentinel_intact();
+    Ok(())
+}
+
 // Keep stdin open until each response arrives, so buffering until EOF fails this test.
-fn handshake(command: &mut Command) -> io::Result<()> {
+fn mcp_session(command: &mut Command, requests: &[(&str, Value)]) -> io::Result<Vec<Value>> {
     let mut child = command
         .args(["mcp", "serve"])
         .stdin(Stdio::piped())
@@ -215,7 +272,19 @@ fn handshake(command: &mut Command) -> io::Result<()> {
             json!({"jsonrpc":"2.0","method":"notifications/initialized"})
         )?;
         writeln!(input, "{}", json!({"jsonrpc":"2.0","id":2,"method":"ping"}))?;
-        Ok((init, response()?))
+        let ping = response()?;
+        let mut replies = Vec::new();
+        for (index, (method, params)) in requests.iter().enumerate() {
+            writeln!(
+                input,
+                "{}",
+                json!({
+                    "jsonrpc":"2.0", "id":index + 3, "method":method, "params":params
+                })
+            )?;
+            replies.push(response()?);
+        }
+        Ok((init, ping, replies))
     })();
     drop(input);
     while child.try_wait()?.is_none() {
@@ -232,7 +301,7 @@ fn handshake(command: &mut Command) -> io::Result<()> {
         output.status.success() && output.stderr.is_empty(),
         "{output:?}"
     );
-    let (init, ping) = exchange?;
+    let (init, ping, replies) = exchange?;
     assert_eq!(init["id"], 1);
     assert_eq!(init["jsonrpc"], "2.0");
     assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
@@ -241,8 +310,12 @@ fn handshake(command: &mut Command) -> io::Result<()> {
         init["result"]["serverInfo"]["version"],
         env!("CARGO_PKG_VERSION")
     );
-    assert_eq!(init["result"]["capabilities"], json!({}));
+    assert_eq!(init["result"]["capabilities"], json!({"tools":{}}));
     assert_eq!(ping, json!({"jsonrpc":"2.0","id":2,"result":{}}));
-    assert!(receive.try_recv().is_err(), "unexpected stdout after ping");
-    Ok(())
+    for (index, reply) in replies.iter().enumerate() {
+        assert_eq!(reply["jsonrpc"], "2.0");
+        assert_eq!(reply["id"], index + 3);
+    }
+    assert!(receive.try_recv().is_err(), "unexpected MCP stdout");
+    Ok(replies)
 }

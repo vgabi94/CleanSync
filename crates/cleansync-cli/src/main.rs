@@ -1,28 +1,53 @@
 //! Single entry point for the desktop, command-line and MCP interfaces.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use std::{io, path::PathBuf, process::ExitCode};
+mod output;
 
-use clap::{Parser, Subcommand};
-use cleansync_api::PortableState;
+use std::{fs::File, io, path::PathBuf, process::ExitCode};
+
+use clap::{Parser, Subcommand, error::ErrorKind};
+use cleansync_api::{ErrorCode, PortableState, SyncError};
+use output::{Body, Format};
 use tracing_subscriber::{filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
 
 #[derive(Parser)]
 #[command(
     name = "CleanSync",
     version,
+    color = clap::ColorChoice::Never,
     about = "Launch the CleanSync desktop app or run a headless command."
 )]
 struct Args {
     /// Absolute path for settings and logs (default: .usrdata beside the executable).
     #[arg(long, global = true, value_name = "DIRECTORY")]
     data_dir: Option<PathBuf>,
+    /// Emit one versioned JSON result, including on failure.
+    #[arg(long, global = true)]
+    json: bool,
+    /// Emit one compact JSON record per line.
+    #[arg(long, global = true)]
+    jsonl: bool,
+    /// Suppress normal text output. Machine results and errors remain available.
+    #[arg(long, global = true)]
+    quiet: bool,
+    /// Disable color (plain text is already the default).
+    #[arg(long, global = true)]
+    no_color: bool,
+    /// Run without a window or prompts. Requires a command.
+    #[arg(long, global = true)]
+    non_interactive: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Show the CleanSync version without opening portable storage.
+    Version,
+    /// Print the JSON Schema for CLI results and the exit code mapping.
+    Schema,
+    /// Check portable startup, creating or migrating settings and opening the log.
+    Doctor,
     /// Connect an AI client using the Model Context Protocol.
     #[command(subcommand)]
     Mcp(Mcp),
@@ -40,46 +65,39 @@ fn main() -> ExitCode {
         attach_console();
     }
 
-    // clap handles help, version and syntax errors before any disk access.
-    let args = Args::parse();
-    let root = match PortableState::resolve(args.data_dir) {
-        Ok(root) => root,
-        Err(e) => {
-            eprintln!("CleanSync: {e}");
-            return ExitCode::from(if e.kind() == io::ErrorKind::InvalidInput {
-                2
-            } else {
-                4
-            });
-        }
+    let args = match Args::try_parse() {
+        Ok(args) => args,
+        Err(error) => return parse_result(error),
     };
-    let startup = PortableState::open(root.clone()).map_err(|error| {
-        let code = match error.kind() {
-            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => 3,
-            io::ErrorKind::InvalidData => 7,
-            _ => 4,
-        };
-        let advice = if code == 7 {
-            "Check settings.toml before restarting."
-        } else {
-            "Use --data-dir with a writable absolute path."
-        };
-        (
-            code,
-            format!(
-                "Cannot open portable data in {}. {error}. {advice}",
-                root.display()
-            ),
-        )
-    });
-    let (state, log) = match startup {
+    let format = match output_format(
+        args.json,
+        args.jsonl,
+        args.quiet,
+        matches!(args.command, Some(Command::Mcp(_))),
+    ) {
+        Ok(format) => format,
+        Err(status) => return status,
+    };
+
+    match args.command {
+        Some(Command::Version) => return format.finish(Ok(Body::version())),
+        Some(Command::Schema) => return format.finish(Ok(Body::schema())),
+        None if args.json || args.jsonl || args.non_interactive || args.quiet || args.no_color => {
+            return format.finish(Err(SyncError::new(
+                ErrorCode::InvalidArguments,
+                "A headless command is required. See cleansync --help.",
+            )));
+        }
+        _ => {}
+    }
+
+    let (state, log) = match startup(args.data_dir) {
         Ok(opened) => opened,
-        Err((code, message)) => {
-            eprintln!("CleanSync: {message}");
+        Err(error) => {
             if args.command.is_none() {
-                let _ = cleansync_gui::run(Err(message));
+                let _ = cleansync_gui::run(Err(error.to_string()));
             }
-            return ExitCode::from(code);
+            return format.finish(Err(error));
         }
     };
     // Keep client-supplied MCP initialization metadata out of the startup log.
@@ -101,14 +119,115 @@ fn main() -> ExitCode {
             tracing::info!("Starting MCP stdio");
             cleansync_mcp::serve()
         }
+        Some(Command::Doctor) => {
+            tracing::info!("Checked portable startup");
+            return format.finish(Body::doctor(&state));
+        }
+        Some(Command::Version | Command::Schema) => unreachable!("handled before startup"),
     };
     if let Err(error) = result {
         tracing::error!("{error}");
-        eprintln!("CleanSync: {error}");
-        return ExitCode::FAILURE;
+        return format.finish(Err(SyncError::new(
+            ErrorCode::Unexpected,
+            error.to_string(),
+        )));
     }
     tracing::info!("Shutdown complete");
     ExitCode::SUCCESS
+}
+
+fn startup(data_dir: Option<PathBuf>) -> Result<(PortableState, File), SyncError> {
+    let root = PortableState::resolve(data_dir).map_err(|error| {
+        let code = if error.kind() == io::ErrorKind::InvalidInput {
+            ErrorCode::InvalidArguments
+        } else {
+            ErrorCode::PathUnavailable
+        };
+        SyncError::new(code, error.to_string())
+    })?;
+    PortableState::open(root.clone()).map_err(|error| {
+        let code = match error.kind() {
+            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+                ErrorCode::PermissionDenied
+            }
+            io::ErrorKind::InvalidData => ErrorCode::SafetyCheckFailed,
+            _ => ErrorCode::PathUnavailable,
+        };
+        let advice = if code == ErrorCode::SafetyCheckFailed {
+            "Check settings.toml before restarting."
+        } else {
+            "Use --data-dir with a writable absolute path."
+        };
+        SyncError::new(
+            code,
+            format!(
+                "Cannot open portable data in {}. {error}. {advice}",
+                root.display()
+            ),
+        )
+    })
+}
+
+// Global flags may appear on opposite sides of the subcommand. Validate the
+// combined selection before touching storage or starting a protocol session.
+fn output_format(json: bool, jsonl: bool, quiet: bool, mcp: bool) -> Result<Format, ExitCode> {
+    let invalid = |format: Format, message| {
+        format.finish(Err(SyncError::new(ErrorCode::InvalidArguments, message)))
+    };
+    match (json, jsonl) {
+        (true, _) | (_, true) if mcp => Err(invalid(
+            Format::Text,
+            "MCP reserves stdout for JSON-RPC. Remove --json or --jsonl.",
+        )),
+        (true, true) => Err(invalid(Format::Jsonl, "Choose either --json or --jsonl.")),
+        (true, false) => Ok(Format::Json),
+        (false, true) => Ok(Format::Jsonl),
+        _ if quiet => Ok(Format::Quiet),
+        _ => Ok(Format::Text),
+    }
+}
+
+// Clap can stop before it reaches the format option (e.g. unknown-command --json).
+// Honor that option for early help, version and syntax errors as well.
+fn parse_result(error: clap::Error) -> ExitCode {
+    let mut json = false;
+    let mut jsonl = false;
+    let mut quiet = false;
+    let mut command = None;
+    let mut args = std::env::args_os()
+        .skip(1)
+        .take_while(|arg| arg != "--")
+        .peekable();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--json") => json = true,
+            Some("--jsonl") => jsonl = true,
+            Some("--quiet") => quiet = true,
+            Some("--data-dir") => {
+                args.next_if(|path| !path.as_encoded_bytes().starts_with(b"-"));
+            }
+            Some(name) if !name.starts_with('-') && command.is_none() => command = Some(arg),
+            _ => {}
+        }
+    }
+    let format = match output_format(json, jsonl, quiet, command.is_some_and(|c| c == "mcp")) {
+        Ok(format) => format,
+        Err(status) => return status,
+    };
+    if matches!(format, Format::Text) {
+        let _ = error.print();
+        return ExitCode::from(error.exit_code() as u8);
+    }
+    format.finish(match error.kind() {
+        ErrorKind::DisplayVersion => Ok(Body::version()),
+        ErrorKind::DisplayHelp => Ok(Body::Help {
+            text: error.to_string(),
+        }),
+        _ => Err(SyncError::new(
+            ErrorCode::InvalidArguments,
+            error.to_string().trim().to_owned(),
+        )),
+    })
 }
 
 #[cfg(windows)]

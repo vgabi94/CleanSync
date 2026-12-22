@@ -46,6 +46,11 @@ the paths it describes.
 | N05 | `resize_preserves_tab_positions_and_editing_focus` | Returning to a scrolled tab after changing row height retains its place. Stacking the fields preserves focus and the full Unicode path during editing. | Windows, Linux, macOS |
 | N05 | `drag_handles_resize_independently` | Dragging the pair, table and sidebar dividers changes only the intended dimension and ignores pointer motion before the press. | Windows, Linux, macOS |
 | N05 | `layout_round_trip_merges_preferences_and_rejects_newer_schema` | Portable layout changes survive reopening without overwriting a concurrent opt-out or unrelated keys. Out-of-range dimensions are clamped and a newer settings schema stops the write. | Windows, Linux, macOS |
+| N06 | `cli_schema_snapshot_and_version_work_without_storage` | Raw schema, JSON and JSONL match the CLI snapshot. Help and version work with blocked storage. Each error identifier has the expected exit code. | Windows, Linux, macOS |
+| N06 | `doctor_checks_the_selected_portable_directory_with_closed_stdin` | With stdin closed, a Unicode override migrates settings, keeps an opt-out and reports the selected directory without touching the sync roots. | Windows, Linux, macOS |
+| N06 | `structured_errors_match_exit_codes_and_preserve_invalid_settings` | Invalid commands, conflicting flags, unavailable paths, read-only migration and unsafe settings return codes 2, 4, 3 and 7 with clean JSON or JSONL. Malformed TOML stays untouched and its source line is omitted. | Windows, Linux, macOS |
+| N06 | `mcp_rejects_cli_format_flags_without_writing_stdout` | Both CLI formats fail before server startup, with diagnostics confined to stderr. | Windows, Linux, macOS |
+| N06 | `mcp_discovers_only_callable_tools_and_rejects_invalid_requests` | A real stdio client checks the tool snapshot, calls discovery, rejects policy arguments, unknown tools and cursors, and compares unchanged capabilities with doctor. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 
@@ -81,6 +86,21 @@ then press End to reach `document-1000000.txt`. Resize the panels, close
 and relaunch. Check that the layout returns and the sample resets. The
 bounded-row test measures virtualization, not native frame timing or disk
 throughput. No real scan, log lookup or synchronization is exercised.
+
+## N06 machine contracts
+
+Run `cargo test --locked -p cleansync-cli --tests`. The tests use the compiled
+executable and isolate its data directory. They compare parsed JSON against
+[the CLI schema](../schemas/cli-v1.json) and
+[the MCP tool definition](../schemas/mcp-get-capabilities-v1.json).
+When the wire format changes, review the schema diff and compatibility before
+updating the snapshots. Generate CLI schema data with `cleansync schema`.
+The MCP snapshot is the tool object returned in `tools/list`.
+
+For independent validation, use a JSON Schema Draft 2020-12 validator on
+the results of `version`, `schema`, `doctor`, help and an invalid command in
+both machine formats. Validate the successful MCP `structuredContent` against
+`outputSchema` and check that `inputSchema` rejects extra arguments.
 
 ## Isolated fixtures
 

@@ -8,7 +8,7 @@ use std::{
 use tempfile::NamedTempFile;
 use toml_edit::{DocumentMut, value};
 
-const SETTINGS_VERSION: i64 = 1;
+pub const SETTINGS_VERSION: i64 = 1;
 
 /// Logical points, independent of the current display's scale factor.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -158,7 +158,15 @@ fn settings_transaction(root: &Path, layout: Option<DesktopLayout>) -> io::Resul
         Ok(metadata) if metadata.is_file() => (
             fs::read_to_string(&path)?
                 .parse::<DocumentMut>()
-                .map_err(invalid)?,
+                // TOML's Display includes the original line, which could contain
+                // private data in a diagnostic forwarded to an agent.
+                .map_err(|error| {
+                    if let Some(span) = error.span() {
+                        invalid(format!("{} at byte {}", error.message(), span.start))
+                    } else {
+                        invalid(error.message())
+                    }
+                })?,
             metadata.permissions().readonly(),
         ),
         Ok(_) => return Err(invalid("expected a regular file")),

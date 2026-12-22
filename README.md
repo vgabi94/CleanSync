@@ -3,12 +3,10 @@
 CleanSync is a Rust file synchronization project. The desktop app, CLI and MCP
 server share one executable.
 
-**Current status.** The development build includes a desktop preview, CLI
-help, version output and an MCP connection with initialization and ping.
-The desktop shows a **synthetic comparison**. Compare refreshes the sample
-and Synchronize opens a summary. Neither action scans or changes your files.
-Real comparison, synchronization, agent tools and update checks are still in
-development.
+The development build supports CLI diagnostics, versioned JSON output and
+read-only MCP discovery. The desktop shows a **synthetic comparison**.
+Compare refreshes the sample and Synchronize opens a summary. File scanning,
+comparison, synchronization and update checks are still in development.
 
 ## Build and run
 
@@ -31,14 +29,57 @@ The application is `target/release/cleansync.exe` on Windows and
 `target/release/cleansync` on Linux and macOS. Cargo also generates intermediate
 libraries, dependency metadata and platform-specific debug files.
 
+## CLI and agent discovery
+
+Run these commands with the built executable on your path.
+
+```sh
+cleansync version --json
+cleansync schema
+cleansync doctor --non-interactive --jsonl
+cleansync mcp serve
+```
+
+- `version` and `--version` report the application version.
+- `schema` prints the [JSON Schema for CLI results](schemas/cli-v1.json).
+  With either machine format, the result contains this document in `schema`.
+  Help, version and schema work without opening portable storage.
+- `doctor` exercises the normal portable startup path. It can create or
+  migrate settings and open the startup log. Machine output includes the OS,
+  architecture, absolute data directory, settings version, update preference
+  and MCP capabilities. It never scans a sync folder or contacts GitHub.
+
+Use **one** of `--json` or `--jsonl` before or after a CLI command.
+The first prints a single formatted result. The second prints one compact
+JSON record per line. Each current command has one final result. Both
+formats include `schema_version`, `kind`, `success`, `warnings` and `errors`.
+On failure, read `errors[0].code` and the process exit status. Messages
+are for people and can change. Machine results go to stdout. Plain text
+errors and separate diagnostics go to stderr.
+
+`--quiet` suppresses normal text output and preserves machine results.
+`--no-color` is accepted and output is already plain by default.
+`--non-interactive` requires a command and grants no permissions.
+
+| Exit | Identifier | Exit | Identifier |
+|---|---|---|---|
+| 0 | `success` | 6 | `partial_completion` |
+| 1 | `unexpected` | 7 | `safety_check_failed` |
+| 2 | `invalid_arguments` | 8 | `cancelled` |
+| 3 | `permission_denied` | 9 | `verification_failed` |
+| 4 | `path_unavailable` | 10 | `stale_plan` |
+| 5 | `conflict` | | |
+
+The schema includes this mapping in `x-cleansync-exit-codes`. Codes for
+comparison and transfer outcomes are reserved for later commands.
+
 ## Portable startup
 
 Launch the executable with no arguments to open the desktop window. The
-desktop uses egui with OpenGL and needs a graphical session. Use `--help`,
-`--version` or `mcp serve` for headless operation. Help and version work
-without opening the data folder.
+desktop uses egui with OpenGL and needs a graphical session. CLI commands
+and MCP run without a desktop window.
 
-By default, the desktop and MCP server use `.usrdata` beside the executable,
+By default, the desktop, doctor and MCP server use `.usrdata` beside the executable,
 regardless of the current directory. For read-only installations, supply
 `--data-dir` with an absolute path to a writable folder. CleanSync stops
 if it cannot initialize storage in the chosen location.
@@ -50,7 +91,14 @@ executable and supply these arguments, replacing the data path as needed.
 ["mcp", "serve", "--data-dir", "D:\\CleanSync Data"]
 ```
 
-MCP reserves stdout for protocol messages. Close stdin to stop the server.
+MCP reserves stdout for JSON-RPC and rejects `--json` and `--jsonl`.
+After initialization, use `tools/list` to discover available tools. The
+current server exposes only [`get_capabilities`](schemas/mcp-get-capabilities-v1.json).
+Call it with `{}` to read the application version, schema version, effective
+`read_only` access and available tool names from `structuredContent`.
+Unexpected arguments return `isError` with an `invalid_arguments` code.
+Unknown tool names and invalid list cursors return JSON-RPC error `-32602`.
+Close stdin to stop the server.
 Startup diagnostics go to stderr and normal startup events to
 `logs/cleansync.log` under the data directory.
 

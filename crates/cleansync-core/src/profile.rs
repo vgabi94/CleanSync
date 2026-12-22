@@ -4,7 +4,19 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use uuid::Uuid;
 
 /// Generated once when a pair is added. Reordering or editing its roots keeps this ID.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(transparent)]
 pub struct PairId(Uuid);
 

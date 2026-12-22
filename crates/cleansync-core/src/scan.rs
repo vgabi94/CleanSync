@@ -9,7 +9,9 @@ use crate::{ErrorCode, PairId};
 
 /// Canonical slash-separated wire path, always relative to a folder pair.
 /// This lexical check cannot detect symlinks or replace filesystem revalidation.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(try_from = "String")]
 pub struct RelativePath(String);
 
@@ -56,7 +58,7 @@ pub struct EntryKey {
     pub relative_path: RelativePath,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
     Left,

@@ -5,7 +5,11 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 mod portable;
-pub use portable::{DesktopLayout, PortableState, Settings};
+pub use portable::{DesktopLayout, PortableState, SETTINGS_VERSION, Settings};
+
+/// Wire format version, independent of the settings file and app release.
+pub const SCHEMA_VERSION: u8 = 1;
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use cleansync_core::{
     Action, CancellationToken, Comparison, CopyConcurrency, DeletionPolicy, EntryKey, EntryKind,
