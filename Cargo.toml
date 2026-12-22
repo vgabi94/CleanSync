@@ -21,6 +21,7 @@ cleansync-mcp = { path = "crates/cleansync-mcp" }
 clap = { version = "4", features = ["derive"] }
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow", "wayland", "x11"] }
 ignore = "0.4"
+rayon = "1"
 rfd = "0.18"
 rmcp = { version = "3.16", default-features = false, features = ["server", "transport-io"] }
 schemars = { version = "1", features = ["uuid1"] }

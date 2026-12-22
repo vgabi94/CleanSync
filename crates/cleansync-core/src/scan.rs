@@ -1,3 +1,6 @@
+mod scanner;
+pub use scanner::{CompleteScan, PairScan, ScanProgress, ScanReport};
+
 use std::{
     num::NonZeroUsize,
     path::{Path, PathBuf},

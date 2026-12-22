@@ -15,5 +15,6 @@ pub use profile::{
     Safety, SyncMode,
 };
 pub use scan::{
-    EntryKey, EntryKind, Exclusion, FileState, RelativePath, ScanEntry, ScanOutcome, Side,
+    CompleteScan, EntryKey, EntryKind, Exclusion, FileState, PairScan, RelativePath, ScanEntry,
+    ScanOutcome, ScanProgress, ScanReport, Side,
 };

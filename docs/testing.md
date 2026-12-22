@@ -72,6 +72,19 @@ the paths it describes.
 | N08 | `extra_patterns_preserve_spaces_report_lines_and_cannot_unprotect_git_paths` | Multiline edits preserve spacing, order and line numbers through TOML and JSON. Invalid edits are atomic and negation respects Git protection. | Windows, Linux, macOS |
 | N08 | `include_lists_keep_ancestors_open_and_exclusions_win` | Nested matches remain reachable, directory includes propagate and exclusions take priority. | Windows, Linux, macOS |
 | N08 | `traversal_prunes_ignored_directories_and_never_uses_partial_rules` | Ignored descendants stay unopened. Malformed rules fail in visible scopes and compiled child rules stay isolated. | Windows, Linux, macOS |
+| N09 | `scans_selected_pairs_in_order_without_creating_missing_targets` | An excluded offline pair bypasses root resolution. Matching names retain pair IDs and order, and a missing destination stays absent. | Windows, Linux, macOS |
+| N09 | `scanner_prunes_both_trees_and_counts_only_observed_entries` | Git rules protect destination-only paths and prune malformed child rules. Disabling matching reveals the descendants. | Windows, Linux, macOS |
+| N09 | `protected_selection_is_explicit_and_never_opens_child_rules` | An inherited root exclusion protects the entire pair and records the reason. | Windows, Linux, macOS |
+| N09 | `serial_and_parallel_scans_match_for_deep_unicode_and_wide_trees` | Serial and parallel observations agree across long Unicode paths, two-way filters, type conflicts and 64 sibling directories. Progress is monotonic. | Windows, Linux, macOS |
+| N09 | `cancelled_scans_never_return_planning_input` | Cancellation before startup and mid-scan discards results. A fresh token allows a new scan. | Windows, Linux, macOS |
+| N09 | `cancellation_at_final_progress_discards_even_an_empty_source_scan` | Cancellation at the last progress update prevents publication even with an empty source and a populated destination. | Windows, Linux, macOS |
+| N09 | `vanished_subtree_keeps_peer_entries_unknown_and_blocks_planning` | A directory disappears after enumeration. Its children stay unknown on that side and completion fails. | Windows, Linux, macOS |
+| N09 | `lost_roots_reject_the_whole_scan_before_publication` | Losing either root before publication returns a path error with the pair and side. | Windows, Linux, macOS |
+| N09 | `invalid_nested_rules_block_completion_without_losing_siblings` | Malformed rules mark the affected side unreadable and preserve sibling results. | Windows, Linux, macOS |
+| N09 | `two_way_rule_errors_identify_the_destination` | Invalid target rules identify the correct pair, side and directory at both nested and root levels. | Windows, Linux, macOS |
+| N09 | `directory_links_and_loops_are_skipped_even_with_filtering_off` | Junctions or symlinks to an ancestor and outside folder stop traversal. A linked scan root is rejected. | Windows, Linux, macOS |
+| N09 | `locked_rule_file_prevents_destructive_planning` | An exclusive lock on a nested rule file prevents complete coverage. | Windows |
+| N09 | `unrepresentable_names_and_special_files_fail_closed` | Invalid UTF-8, a literal backslash and a socket produce errors and block completion. | Linux, macOS |
 
 ## N03 desktop smoke test
 
@@ -139,8 +152,19 @@ trees and compare decisions and exclusion origins with
 `git check-ignore --verbose --no-index`. The fixture adds a tracked file
 before writing rules, isolates Git configuration and sets Git's case handling
 to the matcher default for the platform. No user repository is modified.
-These checks cover the matcher. Scanner and deletion tests follow in N09
-and N15.
+These checks cover the matcher. N09 covers traversal and N15 covers deletion
+planning.
+
+## N09 read-only scanner
+
+Run `cargo test --locked -p cleansync-api --test scanner`. The
+[scanner tests](../crates/cleansync-api/tests/scanner.rs) use temporary roots
+and trigger cancellation and directory renames from progress callbacks.
+No sleeps or physical drive disconnects are needed. The Windows tests use
+an exclusive file handle and directory junctions. Unix tests create symlinks,
+a socket and names outside the portable path format. The suite checks that
+only complete scans can produce the input required for destructive planning.
+No sync operations are executed.
 
 ## Isolated fixtures
 

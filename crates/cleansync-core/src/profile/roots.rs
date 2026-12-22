@@ -15,7 +15,15 @@ impl Profile {
 
     /// Anchor relative paths without changing the saved profile. Preserve the
     /// configured path spelling for later link checks and execution revalidation.
-    pub fn resolve_roots(mut self, base: &Path) -> Result<Self, SyncError> {
+    pub fn resolve_roots(self, base: &Path) -> Result<Self, SyncError> {
+        self.resolve_roots_with(base, || Ok(()))
+    }
+
+    pub(crate) fn resolve_roots_with(
+        mut self,
+        base: &Path,
+        check_cancel: impl Fn() -> Result<(), SyncError>,
+    ) -> Result<Self, SyncError> {
         if !base.is_absolute() {
             return Err(invalid("Expected an absolute profile directory"));
         }
@@ -41,7 +49,10 @@ impl Profile {
             }
         }
         self.validate()?;
-        self.check_overlaps(|path, side| Key::new(&resolved_path(path, side)?))?;
+        self.check_overlaps(|path, side| {
+            check_cancel()?;
+            Key::new(&resolved_path(path, side)?)
+        })?;
         Ok(self)
     }
 

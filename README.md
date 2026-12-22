@@ -5,8 +5,9 @@ server share one executable.
 
 The development build supports CLI diagnostics, versioned JSON output and
 read-only MCP discovery. The desktop shows a **synthetic comparison**.
-Compare refreshes the sample and Synchronize opens a summary. File scanning,
-comparison, synchronization and update checks are still in development.
+Compare refreshes the sample and Synchronize opens a summary. The shared Rust
+API can scan real folders. Desktop, CLI and MCP scan controls, comparison,
+synchronization and update checks are still in development.
 
 ## Build and run
 
@@ -181,6 +182,33 @@ Matching uses case-insensitive patterns on Windows and macOS and case-sensitive
 patterns on Linux. It does not inspect individual volume or repository case
 settings.
 
+## Read-only scans
+
+Call `RunRequest::scan` on a background thread. Pass the absolute profile
+directory, `settings.filter_options(run_override)`, a job cancellation token
+and a short progress callback. Excluded pairs are removed before filesystem
+access. The report contains the selected, resolved profile with effective
+filter settings. Keep the original profile for saving.
+
+- Parallel scans use up to four workers per scan, limited by available CPU
+  parallelism. Set `performance.parallel_scanning = false` for one worker.
+  Copy concurrency has no effect on scanning.
+- Progress counts observations across both sides. A name present on both
+  sides counts twice in progress and forms one result row. Ignored files,
+  pruned directories and skipped links have separate counts. Keep callbacks
+  short and use the returned result to determine success.
+- Each pair retains its UUID and profile order. Rows are sorted by relative
+  path. A protected selection has a `root_exclusion`. Symlinks and Windows
+  reparse points stop traversal. File and directory conflicts stay on one row.
+  Scanning reads metadata and filter rules, leaves hashes unset and never
+  creates a missing destination.
+- Cancellation discards the result. A changed root availability check can
+  also fail the scan. A partial report preserves errors for review. An
+  incomplete listing leaves unobserved names `Unknown`. Use
+  `ScanReport::require_complete()` before destructive planning. Only a
+  successful check yields a `CompleteScan`. Protected paths still require
+  preservation, and all writes require separate approval and revalidation.
+
 ## Try the desktop preview
 
 - Resize the window below 996 logical points at the default sidebar width.
@@ -265,5 +293,5 @@ The preview describes proposed actions only. It carries no execution authority.
 
 Relative paths currently use slash-separated UTF-8. Conversion rejects
 unsupported names, including non-UTF-8 names and literal backslashes on Unix,
-to avoid conflating different files. Future scans must report these errors
-and mark coverage incomplete.
+to avoid conflating different files. The scanner reports these errors and
+marks coverage incomplete.

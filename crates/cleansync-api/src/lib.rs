@@ -12,10 +12,11 @@ pub const SCHEMA_VERSION: u8 = 1;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use cleansync_core::{
-    Action, CancellationToken, Comparison, CopyConcurrency, DeletionPolicy, DirectoryFilter,
-    EntryKey, EntryKind, ErrorCode, ErrorLocation, Exclusion, FileState, FilterDecision,
-    FilterOptions, Filters, FolderPair, PairId, Performance, Plan, PlanItem, Profile, RelativePath,
-    Safety, ScanEntry, ScanOutcome, Side, SyncError, SyncMode,
+    Action, CancellationToken, Comparison, CompleteScan, CopyConcurrency, DeletionPolicy,
+    DirectoryFilter, EntryKey, EntryKind, ErrorCode, ErrorLocation, Exclusion, FileState,
+    FilterDecision, FilterOptions, Filters, FolderPair, PairId, PairScan, Performance, Plan,
+    PlanItem, Profile, RelativePath, Safety, ScanEntry, ScanOutcome, ScanProgress, ScanReport,
+    Side, SyncError, SyncMode,
 };
 
 /// Temporary selections belong to one invocation and never change the saved profile.
@@ -28,6 +29,19 @@ pub struct RunRequest {
 }
 
 impl RunRequest {
+    /// Blocking, read-only scan. Run off the UI or async runtime thread.
+    /// Discard excluded pairs before any root resolution or rule lookup.
+    pub fn scan(
+        self,
+        base: &Path,
+        options: &FilterOptions,
+        cancel: &CancellationToken,
+        progress: impl FnMut(ScanProgress) + Send,
+    ) -> Result<ScanReport, SyncError> {
+        cancel.check()?;
+        self.select_pairs()?.scan(base, options, cancel, progress)
+    }
+
     /// Resolve the selection before opening any root. A stale selection must
     /// never silently include a pair the caller intended to skip.
     pub fn into_selected_profile(self) -> Result<Profile, SyncError> {

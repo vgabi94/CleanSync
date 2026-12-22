@@ -23,6 +23,7 @@ pub(super) enum Selection {
 /// One side's Git rules, ordered from lowest to highest priority.
 #[derive(Clone, Debug)]
 pub(super) struct GitTree {
+    pub side: Side,
     dir: PathBuf,
     layers: Vec<Arc<Layer>>,
     // The counterpart can be absent, a file or a link. Keep applying its
@@ -66,6 +67,7 @@ impl GitTree {
         }
         let base = repo.unwrap_or(root);
         let mut tree = Self {
+            side,
             dir: base.to_owned(),
             layers: Vec::new(),
             can_descend: true,
@@ -188,7 +190,7 @@ fn metadata(path: &Path) -> Result<Option<fs::Metadata>, SyncError> {
     }
 }
 
-fn is_link(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

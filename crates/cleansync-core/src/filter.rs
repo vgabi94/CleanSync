@@ -8,8 +8,10 @@ use std::{
 };
 
 use crate::{
-    EntryKind, ErrorCode, Exclusion, Filters, FolderPair, RelativePath, Side, SyncError, SyncMode,
+    EntryKind, ErrorCode, ErrorLocation, Exclusion, Filters, FolderPair, PairId, RelativePath,
+    Side, SyncError, SyncMode,
 };
+pub(crate) use git::is_link;
 use git::{GitTree, Selection};
 use ignore::Match;
 use rules::Rules;
@@ -82,6 +84,7 @@ impl Extra {
 /// directory loads new rules, and only its descendants see them.
 #[derive(Clone, Debug)]
 pub struct DirectoryFilter {
+    pair_id: PairId,
     extra: Arc<Extra>,
     dir: PathBuf,
     trees: Vec<GitTree>,
@@ -105,6 +108,7 @@ impl DirectoryFilter {
     ) -> Result<Self, SyncError> {
         let extra = Extra::compile(filters)?;
         let mut result = Self {
+            pair_id: pair.id,
             included: extra.include.empty(),
             extra: Arc::new(extra),
             dir: PathBuf::new(),
@@ -123,7 +127,9 @@ impl DirectoryFilter {
                 .into_iter()
                 .take(if both { 2 } else { 1 })
             {
-                match GitTree::load(root, side, filters, options)? {
+                match GitTree::load(root, side, filters, options)
+                    .map_err(|e| result.rule_error(e, side, None))?
+                {
                     Selection::Active(tree) => result.trees.push(tree),
                     Selection::Protected(reason) => {
                         result.root_exclusion = Some(reason);
@@ -133,6 +139,15 @@ impl DirectoryFilter {
             }
         }
         Ok(result)
+    }
+
+    fn rule_error(&self, mut error: SyncError, side: Side, path: Option<&Path>) -> SyncError {
+        error.location = Some(ErrorLocation {
+            pair_id: self.pair_id,
+            side: Some(side),
+            relative_path: path.and_then(|p| RelativePath::from_native(p).ok()),
+        });
+        error
     }
 
     /// An inherited exclusion can protect the selected folder itself.
@@ -224,9 +239,13 @@ impl DirectoryFilter {
         let trees = self
             .trees
             .iter()
-            .map(|tree| tree.child(name))
+            .map(|tree| {
+                tree.child(name)
+                    .map_err(|e| self.rule_error(e, tree.side, Some(&path)))
+            })
             .collect::<Result<_, _>>()?;
         Ok(Descend(Self {
+            pair_id: self.pair_id,
             trees,
             dir: path,
             included,
