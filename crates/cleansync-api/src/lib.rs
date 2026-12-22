@@ -31,15 +31,19 @@ pub const SCHEMA_VERSION: u8 = 1;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use cleansync_core::{
-    Action, CancellationToken, CompareOptions, CompareProgress, Comparison, ComparisonReport,
-    CompleteScan, ConflictReason, CopyBackend, CopyConcurrency, CopyOptions, CopyReport,
-    DEFAULT_PLAN_LIFETIME_S, DeletionPolicy, Difference, DirectoryFilter, EntryKey, EntryKind,
-    ErrorCode, ErrorLocation, Exclusion, FileState, FilterDecision, FilterOptions, Filters,
-    FolderPair, LARGE_DELETE_WARNING_THRESHOLD, OperationCounts, OsCopyBackend, OsTrashAdapter,
+    Action, AdmissionEvent, AdmissionPermit, COPY_BUFFER_RESERVATION_BYTES, CancellationToken,
+    CompareOptions, CompareProgress, Comparison, ComparisonReport, CompleteScan, ConflictReason,
+    CopyBackend, CopyConcurrency, CopyOptions, CopyReport, DEFAULT_GLOBAL_WORKERS,
+    DEFAULT_MAX_BUFFER_BYTES, DEFAULT_MAX_OPEN_FILES, DEFAULT_PLAN_LIFETIME_S, DeletionPolicy,
+    DeviceBudget, DeviceClass, DeviceId, Difference, DirectoryFilter, EndpointDevice,
+    EndpointResolver, EntryKey, EntryKind, ErrorCode, ErrorLocation, Exclusion, FileState,
+    FilterDecision, FilterOptions, Filters, FolderPair, LARGE_DELETE_WARNING_THRESHOLD,
+    MAX_FIXED_COPY_CONCURRENCY, OperationCounts, OsCopyBackend, OsEndpointResolver, OsTrashAdapter,
     PairId, PairScan, Performance, Plan, PlanItem, PlanOptions, Profile, RelativePath,
-    RemoveOptions, RemoveReport, STAGING_PREFIX, Safety, ScanEntry, ScanOutcome, ScanProgress,
-    ScanReport, Side, StagedFile, SyncError, SyncMode, TrashAdapter, VolumeIdentity,
+    RemoveOptions, RemoveReport, ResourceLimits, STAGING_PREFIX, Safety, ScanEntry, ScanOutcome,
+    ScanProgress, ScanReport, Side, StagedFile, SyncError, SyncMode, TrashAdapter, VolumeIdentity,
     cleanup_staging_files, execute_copies, execute_deletions, preflight_destinations,
+    resolve_copy_concurrency, validate_copy_concurrency,
 };
 
 /// Temporary selections belong to one invocation and never change the saved profile.

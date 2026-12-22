@@ -1,6 +1,7 @@
 //! Filesystem scanning, comparison, synchronization plans and execution.
 //! Keep interface-specific concerns out of the engine.
 
+mod budget;
 mod compare;
 mod copy;
 mod filter;
@@ -10,6 +11,12 @@ mod profile;
 mod remove;
 mod scan;
 
+pub use budget::{
+    AdmissionEvent, AdmissionPermit, COPY_BUFFER_RESERVATION_BYTES, DEFAULT_GLOBAL_WORKERS,
+    DEFAULT_MAX_BUFFER_BYTES, DEFAULT_MAX_OPEN_FILES, DeviceBudget, DeviceClass, DeviceId,
+    EndpointDevice, EndpointResolver, MAX_FIXED_COPY_CONCURRENCY, OsEndpointResolver,
+    ResourceLimits, resolve_copy_concurrency, validate_copy_concurrency,
+};
 pub use compare::{CompareOptions, CompareProgress, ComparisonReport, ConflictReason, Difference};
 pub use copy::{
     CopyBackend, CopyOptions, CopyReport, OsCopyBackend, STAGING_PREFIX, StagedFile,

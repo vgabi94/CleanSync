@@ -145,6 +145,9 @@ the paths it describes.
 | N21 | `transfer_tracker_excludes_paused_time_detects_stalls_and_computes_eta` | Frame 09 telemetry tracks parallel workers and 60s throughput buckets, excludes paused time, clears ETA during stalls and records newest-first activity. | Windows, Linux, macOS |
 | N21 | `history_tracks_last_sync_and_log_independently_overdue_boundary_and_recovery` | Enforces Error > Warning > Cancelled > Success precedence, 168-hour overdue boundary, dry-run non-interference, cancelled-run independence and interrupted-job recovery. | Windows, Linux, macOS |
 | N21 | `execute_plan_handles_dry_run_overlap_rejection_and_partial_failure_reporting` | Executes approved plans under write locks, skips mutations on dry-run, rejects overlapping runs and reports exact copied vs failed files on partial failure. | Windows, Linux, macOS |
+| N21a | `copy_concurrency_override_precedence_and_bounds_are_enforced` | Validates job > profile > app override precedence and enforces 1..=64 fixed copy ceiling. | Windows, Linux, macOS |
+| N21a | `shared_device_charges_once_opposite_directions_never_deadlock_and_decreases_gate_new_work` | Same-device copies charge one slot, limit decreases gate new work without aborting active copies, opposite-direction copies never deadlock and every admission stays within ceilings. | Windows, Linux, macOS |
+| N21a | `endpoint_resolver_groups_unc_shares_and_shares_conservative_unknown_budget` | Resolves case-folded UNC shares to one device ID, shares one conservative budget for unknown endpoints and enforces global open-file ceilings with full cleanup on drop. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 
@@ -358,6 +361,14 @@ clock and sandboxed Trash adapter to test frame 09 aggregate/per-worker progress
 samples, pause exclusion, stall handling, ETA estimation, independent Last sync
 and Log persistence, the 168-hour overdue boundary, interrupted-job recovery,
 dry runs, overlapping-run rejection and exact partial-failure reporting.
+
+## N21a Device budgets and fixed copy limits
+
+Run `cargo test --locked -p cleansync-api --test budgets`. The
+[budget tests](../crates/cleansync-api/tests/budgets.rs) exercise endpoint
+resolution, override precedence, fixed range validation, single-charging on
+shared devices, deadlock-free opposite-direction reservations, limit-decrease
+gating, global worker/open-file/memory ceilings and permit cleanup.
 
 ## Isolated fixtures
 
