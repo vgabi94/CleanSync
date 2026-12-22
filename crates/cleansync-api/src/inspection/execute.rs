@@ -300,12 +300,16 @@ impl SyncInput {
         if let Some(conc) = self.copy_concurrency {
             validate_copy_concurrency(conc)?;
         }
-        let profile_id = self
-            .profile
-            .as_ref()
-            .and_then(|p| p.file_stem())
-            .and_then(|s| s.to_str())
-            .map(ToOwned::to_owned);
+        let profile_id = self.profile.as_ref().and_then(|p| {
+            crate::ProfileStore::resolve_arg(data_dir, p)
+                .ok()
+                .and_then(|(_, id)| id)
+                .or_else(|| {
+                    p.file_stem()
+                        .and_then(|s| s.to_str())
+                        .map(ToOwned::to_owned)
+                })
+        });
         let plan_input = CreatePlanInput {
             left: self.left,
             right: self.right,

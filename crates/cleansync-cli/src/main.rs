@@ -65,6 +65,12 @@ enum Command {
     Sync(inspection::SyncCmd),
     /// List, inspect or cancel synchronization jobs.
     Jobs(inspection::JobsCmd),
+    /// Manage saved portable TOML profiles.
+    Profile(inspection::ProfileCmd),
+    /// Inspect persisted synchronization history.
+    History(inspection::HistoryCmd),
+    /// Get or set portable application settings.
+    Config(inspection::ConfigCmd),
     /// Connect an AI client using the Model Context Protocol.
     #[command(subcommand)]
     Mcp(Mcp),
@@ -144,7 +150,10 @@ fn main() -> ExitCode {
             | Command::Plan(_)
             | Command::Apply(_)
             | Command::Sync(_)
-            | Command::Jobs(_)),
+            | Command::Jobs(_)
+            | Command::Profile(_)
+            | Command::History(_)
+            | Command::Config(_)),
         ) => {
             return format.finish(inspection::run(
                 command,

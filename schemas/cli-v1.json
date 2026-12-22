@@ -323,6 +323,86 @@
       "properties": {
         "kind": {
           "type": "string",
+          "const": "profile_list"
+        },
+        "result": {
+          "$ref": "#/$defs/ProfileListResult"
+        }
+      },
+      "required": [
+        "kind",
+        "result"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "profile_detail"
+        },
+        "result": {
+          "$ref": "#/$defs/ProfileDetailResult"
+        }
+      },
+      "required": [
+        "kind",
+        "result"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "profile_deleted"
+        },
+        "result": {
+          "$ref": "#/$defs/ProfileDeletedResult"
+        }
+      },
+      "required": [
+        "kind",
+        "result"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "history_list"
+        },
+        "result": {
+          "$ref": "#/$defs/SyncHistoryResult"
+        }
+      },
+      "required": [
+        "kind",
+        "result"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "config"
+        },
+        "result": {
+          "$ref": "#/$defs/ConfigResult"
+        }
+      },
+      "required": [
+        "kind",
+        "result"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
           "const": "error"
         }
       },
@@ -752,12 +832,50 @@
         "ambiguous"
       ]
     },
+    "ConfigResult": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "schema_version": {
+          "type": "integer",
+          "format": "uint8",
+          "const": 1,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "key",
+        "value"
+      ]
+    },
     "ConflictReason": {
       "type": "string",
       "enum": [
         "name_collision",
         "type_mismatch",
         "missing_timestamp"
+      ]
+    },
+    "CopyConcurrency": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "auto"
+          ]
+        },
+        {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        }
       ]
     },
     "DeletionPolicy": {
@@ -1186,6 +1304,157 @@
         "error"
       ]
     },
+    "Filters": {
+      "type": "object",
+      "properties": {
+        "exclude": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "exclude_git_directory": {
+          "type": "boolean",
+          "default": true
+        },
+        "include": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "inherit_parent_rules": {
+          "type": "boolean",
+          "default": true
+        },
+        "read_nested_rules": {
+          "type": "boolean",
+          "default": true
+        },
+        "respect_gitignore": {
+          "description": "Omitted profiles inherit the application preference, which defaults to on.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "use_git_info_exclude": {
+          "type": "boolean",
+          "default": false
+        },
+        "use_global_gitignore": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "read_nested_rules",
+        "inherit_parent_rules",
+        "exclude_git_directory",
+        "use_global_gitignore",
+        "use_git_info_exclude",
+        "include",
+        "exclude"
+      ]
+    },
+    "FolderPair": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/PairId"
+        },
+        "left": {
+          "type": "string"
+        },
+        "right": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "left",
+        "right"
+      ]
+    },
+    "HistoryRunItem": {
+      "type": "object",
+      "properties": {
+        "bytes_copied": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "completed_at_unix_s": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "copied_files": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "deleted_files": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "failed_count": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/SyncMode"
+        },
+        "outcome": {
+          "$ref": "#/$defs/RunOutcome"
+        },
+        "plan_id": {
+          "type": "string"
+        },
+        "profile_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profile_name": {
+          "type": "string"
+        },
+        "started_at_unix_s": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "state": {
+          "$ref": "#/$defs/JobState"
+        }
+      },
+      "required": [
+        "job_id",
+        "plan_id",
+        "profile_id",
+        "profile_name",
+        "mode",
+        "state",
+        "outcome",
+        "started_at_unix_s",
+        "completed_at_unix_s",
+        "copied_files",
+        "deleted_files",
+        "failed_count",
+        "bytes_copied"
+      ]
+    },
     "Item": {
       "type": "object",
       "properties": {
@@ -1547,6 +1816,24 @@
       "type": "string",
       "format": "uuid"
     },
+    "Performance": {
+      "type": "object",
+      "properties": {
+        "copy_concurrency": {
+          "$ref": "#/$defs/CopyConcurrency",
+          "default": "auto"
+        },
+        "parallel_scanning": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "parallel_scanning",
+        "copy_concurrency"
+      ]
+    },
     "Phase": {
       "type": "string",
       "enum": [
@@ -1704,6 +1991,218 @@
         "warnings"
       ]
     },
+    "Profile": {
+      "type": "object",
+      "properties": {
+        "comparison": {
+          "$ref": "#/$defs/Comparison",
+          "default": "time_and_size"
+        },
+        "filters": {
+          "$ref": "#/$defs/Filters",
+          "default": {
+            "exclude": [],
+            "exclude_git_directory": true,
+            "include": [],
+            "inherit_parent_rules": true,
+            "read_nested_rules": true,
+            "use_git_info_exclude": false,
+            "use_global_gitignore": false
+          }
+        },
+        "folders": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FolderPair"
+          }
+        },
+        "mode": {
+          "$ref": "#/$defs/SyncMode",
+          "default": "update"
+        },
+        "name": {
+          "type": "string"
+        },
+        "performance": {
+          "$ref": "#/$defs/Performance",
+          "default": {
+            "copy_concurrency": "auto",
+            "parallel_scanning": true
+          }
+        },
+        "safety": {
+          "$ref": "#/$defs/Safety",
+          "default": {
+            "confirm_deletions": true,
+            "deletion_policy": "trash",
+            "verify_after_copy": false
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "folders",
+        "mode",
+        "comparison",
+        "filters",
+        "safety",
+        "performance"
+      ]
+    },
+    "ProfileDeletedResult": {
+      "type": "object",
+      "properties": {
+        "deleted": {
+          "type": "boolean"
+        },
+        "profile_id": {
+          "type": "string"
+        },
+        "schema_version": {
+          "type": "integer",
+          "format": "uint8",
+          "const": 1,
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "schema_version",
+        "profile_id",
+        "deleted"
+      ]
+    },
+    "ProfileDetailResult": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "profile": {
+          "$ref": "#/$defs/Profile"
+        },
+        "profile_id": {
+          "type": "string"
+        },
+        "schema_version": {
+          "type": "integer",
+          "format": "uint8",
+          "const": 1,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "summary": {
+          "$ref": "#/$defs/ProfileRunSummary"
+        }
+      },
+      "required": [
+        "schema_version",
+        "profile_id",
+        "path",
+        "profile",
+        "summary"
+      ]
+    },
+    "ProfileListItem": {
+      "type": "object",
+      "properties": {
+        "copy_concurrency": {
+          "$ref": "#/$defs/CopyConcurrency"
+        },
+        "mode": {
+          "$ref": "#/$defs/SyncMode"
+        },
+        "name": {
+          "type": "string"
+        },
+        "pair_count": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "profile_id": {
+          "type": "string"
+        },
+        "summary": {
+          "$ref": "#/$defs/ProfileRunSummary"
+        }
+      },
+      "required": [
+        "profile_id",
+        "name",
+        "mode",
+        "pair_count",
+        "copy_concurrency",
+        "summary"
+      ]
+    },
+    "ProfileListResult": {
+      "type": "object",
+      "properties": {
+        "profiles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProfileListItem"
+          }
+        },
+        "schema_version": {
+          "type": "integer",
+          "format": "uint8",
+          "const": 1,
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "schema_version",
+        "profiles"
+      ]
+    },
+    "ProfileRunSummary": {
+      "description": "Independent Last sync timestamp and most-recent Log report per profile ID.",
+      "type": "object",
+      "properties": {
+        "last_sync_unix_s": {
+          "description": "Updated only by completed non-dry-run syncs (including with warnings/errors or zero changes).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "latest_log_at_unix_s": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "latest_log_job_id": {
+          "description": "Most recent sync attempt with a final report (may be Cancelled or Error without advancing last_sync).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latest_log_outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "last_sync_unix_s",
+        "latest_log_job_id",
+        "latest_log_outcome",
+        "latest_log_at_unix_s"
+      ]
+    },
     "RelativePath": {
       "description": "Canonical slash-separated wire path, always relative to a folder pair.\nThis lexical check cannot detect symlinks or replace filesystem revalidation.",
       "type": "string"
@@ -1757,6 +2256,29 @@
         "warning",
         "error",
         "cancelled"
+      ]
+    },
+    "Safety": {
+      "type": "object",
+      "properties": {
+        "confirm_deletions": {
+          "type": "boolean",
+          "default": true
+        },
+        "deletion_policy": {
+          "$ref": "#/$defs/DeletionPolicy",
+          "default": "trash"
+        },
+        "verify_after_copy": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "deletion_policy",
+        "confirm_deletions",
+        "verify_after_copy"
       ]
     },
     "ScanResult": {
@@ -1860,6 +2382,28 @@
         "code",
         "message",
         "location"
+      ]
+    },
+    "SyncHistoryResult": {
+      "type": "object",
+      "properties": {
+        "runs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HistoryRunItem"
+          }
+        },
+        "schema_version": {
+          "type": "integer",
+          "format": "uint8",
+          "const": 1,
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "schema_version",
+        "runs"
       ]
     },
     "SyncMode": {

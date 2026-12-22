@@ -11,6 +11,7 @@ pub mod jobs;
 pub mod plan_store;
 pub mod policy;
 mod portable;
+pub mod profiles_store;
 pub use adaptive_store::{AdaptiveHintStore, current_machine_id};
 pub use history::{
     HistoryStore, JobState, OVERDUE_THRESHOLD_SECS, ProfileRunSummary, RunOutcome, RunRecord,
@@ -26,7 +27,11 @@ pub use policy::{
     AuditEntry, AuditLog, AuditOutcome, DEFAULT_MAX_FILES_PER_OPERATION, DEFAULT_MAX_TRANSFER_MB,
     McpAccess, McpPolicy, audit_mcp_tool, authorize_mcp_plan_execution,
 };
-pub use portable::{DesktopLayout, PortableState, SETTINGS_VERSION, Settings};
+pub use portable::{
+    DesktopLayout, PortableState, SETTINGS_VERSION, Settings, format_copy_concurrency,
+    parse_copy_concurrency_str,
+};
+pub use profiles_store::{ProfileStore, SavedProfile};
 
 /// Wire format version, independent of the settings file and app release.
 pub const SCHEMA_VERSION: u8 = 1;

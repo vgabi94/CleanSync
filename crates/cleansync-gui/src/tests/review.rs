@@ -473,3 +473,90 @@ fn review_flow_supports_overrides_frames_01_04_14_and_explicit_approval() {
     assert!(saved_policy.allow_profile_changes);
     assert_eq!(saved_policy.access, cleansync_api::McpAccess::ReadOnly);
 }
+
+#[test]
+fn profiles_settings_history_and_overdue_boundary_persist_across_restart() {
+    let (ctx, mut app, tree) = setup();
+    let root = tree.path();
+    let src = root.join("src_p");
+    let dst = root.join("dst_p");
+    fs::create_dir_all(&src).unwrap();
+    fs::create_dir_all(&dst).unwrap();
+    fs::write(src.join("item.txt"), "payload").unwrap();
+
+    // 1. Frame 13 Settings: persist Copies per device = 4 and verify across restart!
+    click(&ctx, &mut app, 1120., "Settings", 0);
+    app.settings_draft.custom_mode = false;
+    app.settings_draft.copy_concurrency =
+        cleansync_api::CopyConcurrency::Fixed(std::num::NonZeroUsize::new(4).unwrap());
+    click(&ctx, &mut app, 1120., "Done", 0);
+    let (reopened_state, _) = PortableState::open(root.into()).unwrap();
+    assert_eq!(
+        reopened_state.settings.copy_concurrency,
+        cleansync_api::CopyConcurrency::Fixed(std::num::NonZeroUsize::new(4).unwrap())
+    );
+
+    // 2. Edit & persist profile in Frame 02, then run Compare + Synchronize.
+    app.preview.pairs[0].source = src.display().to_string();
+    app.preview.pairs[0].destination = dst.display().to_string();
+    click(&ctx, &mut app, 1120., "Edit pairs", 0);
+    click(&ctx, &mut app, 1120., "Save profile", 0);
+    let saved_id = app.profiles[0].id.clone().expect("profile persisted");
+
+    click(&ctx, &mut app, 1120., "Compare", 0);
+    finish(&ctx, &mut app);
+    click(&ctx, &mut app, 1120., "Synchronize", 0);
+    assert!(matches!(app.dialog, Some(Dialog::ConfirmSync(_))));
+    let nodes = window(&ctx, &mut app, 1120., 560., 1., vec![])
+        .platform_output
+        .accesskit_update
+        .unwrap()
+        .nodes;
+    let sync_btns: Vec<_> = nodes
+        .iter()
+        .filter(|(_, n)| n.label() == Some("Synchronize"))
+        .map(|(_, n)| n.bounds())
+        .collect();
+    // Click the modal button (the one centered vertically, not the top toolbar button at y < 60).
+    let modal_idx = sync_btns
+        .iter()
+        .position(|b| b.is_some_and(|r| r.y0 > 80.0))
+        .unwrap_or(1);
+    click(&ctx, &mut app, 1120., "Synchronize", modal_idx);
+    scanning::finish_transfer(&ctx, &mut app);
+    let diag = match &app.dialog {
+        Some(Dialog::Report(_)) => None,
+        Some(Dialog::Message(t, m)) => Some(format!("Message({t}: {m})")),
+        Some(Dialog::Interrupted(d)) => Some(format!("Interrupted({:?})", d.record.failed)),
+        Some(_) => Some("OtherDialog".into()),
+        None => Some("None".into()),
+    };
+    assert!(diag.is_none(), "expected Report, got {diag:?}");
+
+    // 3. Open Frame 12 History directly from Frame 11 Report ("View history").
+    click(&ctx, &mut app, 1120., "View history", 0);
+    assert!(matches!(&app.dialog, Some(Dialog::History(runs)) if !runs.is_empty()));
+    click(&ctx, &mut app, 1120., "Done", 0);
+
+    // 4. Restart Desktop from the same portable data dir: profile and history survive!
+    let (state2, _) = PortableState::open(root.into()).unwrap();
+    let mut app2 = Desktop::new(Ok(state2));
+    assert_eq!(app2.profiles[0].id.as_deref(), Some(saved_id.as_str()));
+
+    // Verify exact 168-hour boundary in sidebar summary!
+    let summary = cleansync_api::HistoryStore::open(root)
+        .unwrap()
+        .profile_summary(&saved_id)
+        .unwrap();
+    let done_ts = summary.last_sync_unix_s.expect("completed sync timestamp");
+    assert!(!summary.is_overdue(done_ts + cleansync_api::OVERDUE_THRESHOLD_SECS));
+    assert!(summary.is_overdue(done_ts + cleansync_api::OVERDUE_THRESHOLD_SECS + 1));
+    app2.now_override_unix_s = Some(done_ts + cleansync_api::OVERDUE_THRESHOLD_SECS + 1);
+    let _ = window(&ctx, &mut app2, 1120., 660., 1., vec![]);
+
+    // Clicking the persisted Log icon opens Frame 11 Report directly from history!
+    let age = summary.format_age(done_ts + cleansync_api::OVERDUE_THRESHOLD_SECS + 1);
+    let log_label = format!("Untitled · {age} · Completed successfully");
+    click(&ctx, &mut app2, 1120., &log_label, 0);
+    assert!(matches!(app2.dialog, Some(Dialog::Report(_))));
+}

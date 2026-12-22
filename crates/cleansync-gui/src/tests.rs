@@ -205,6 +205,7 @@ fn desktop() -> (Context, Desktop) {
     app.profiles = PROFILES
         .iter()
         .map(|p| Session {
+            id: None,
             name: p.name.into(),
             draft: None,
             history: Some(p),

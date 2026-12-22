@@ -1,0 +1,149 @@
+{
+  "name": "list_profiles",
+  "description": "List saved portable sync profiles with their last sync summary and log status.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "type": "object"
+  },
+  "outputSchema": {
+    "$defs": {
+      "CopyConcurrency": {
+        "anyOf": [
+          {
+            "enum": [
+              "auto"
+            ],
+            "type": "string"
+          },
+          {
+            "format": "uint",
+            "minimum": 1,
+            "type": "integer"
+          }
+        ]
+      },
+      "ProfileListItem": {
+        "properties": {
+          "copy_concurrency": {
+            "$ref": "#/$defs/CopyConcurrency"
+          },
+          "mode": {
+            "$ref": "#/$defs/SyncMode"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pair_count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "summary": {
+            "$ref": "#/$defs/ProfileRunSummary"
+          }
+        },
+        "required": [
+          "profile_id",
+          "name",
+          "mode",
+          "pair_count",
+          "copy_concurrency",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "ProfileRunSummary": {
+        "description": "Independent Last sync timestamp and most-recent Log report per profile ID.",
+        "properties": {
+          "last_sync_unix_s": {
+            "description": "Updated only by completed non-dry-run syncs (including with warnings/errors or zero changes).",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "latest_log_at_unix_s": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "latest_log_job_id": {
+            "description": "Most recent sync attempt with a final report (may be Cancelled or Error without advancing last_sync).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latest_log_outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RunOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "last_sync_unix_s",
+          "latest_log_job_id",
+          "latest_log_outcome",
+          "latest_log_at_unix_s"
+        ],
+        "type": "object"
+      },
+      "RunOutcome": {
+        "enum": [
+          "success",
+          "warning",
+          "error",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "SyncMode": {
+        "enum": [
+          "update",
+          "mirror",
+          "two_way",
+          "custom"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "profiles": {
+        "items": {
+          "$ref": "#/$defs/ProfileListItem"
+        },
+        "type": "array"
+      },
+      "schema_version": {
+        "const": 1,
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "schema_version",
+      "profiles"
+    ],
+    "type": "object"
+  },
+  "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true
+  }
+}

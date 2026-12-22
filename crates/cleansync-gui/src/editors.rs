@@ -108,6 +108,38 @@ impl Pairs {
                 app.preview.invalidate();
                 app.table.reset_scroll();
             }
+            app.persist_selected_profile();
+            return true;
+        }
+        if ui.button("Duplicate").clicked() {
+            let copy_name = format!("{} copy", self.name.trim());
+            let mut copy_preview = Preview::empty(
+                app.state
+                    .as_ref()
+                    .map_or(true, |s| s.settings.respect_gitignore),
+            );
+            copy_preview.pairs = self
+                .pairs
+                .iter()
+                .map(|p| Pair {
+                    id: cleansync_api::FolderPair::new(&p.source, &p.destination).id,
+                    source: p.source.clone(),
+                    destination: p.destination.clone(),
+                    excluded: false,
+                })
+                .collect();
+            copy_preview.mode = app.preview.mode;
+            copy_preview.comparison = app.preview.comparison;
+            copy_preview.filters = app.preview.filters.clone();
+            copy_preview.safety = app.preview.safety.clone();
+            app.profiles.push(Session {
+                id: None,
+                name: copy_name,
+                draft: Some(copy_preview),
+                history: None,
+            });
+            app.select(app.profiles.len() - 1);
+            app.persist_selected_profile();
             return true;
         }
         ui.button("Cancel").clicked()

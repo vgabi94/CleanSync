@@ -3,6 +3,7 @@ mod compare;
 mod execute;
 mod page;
 mod plan;
+mod profiles;
 pub use compare::{
     CompareFilter, CompareInput, CompareItem, CompareResult, CompareRootSummary, ComparisonCounts,
     VerifyInput, VerifyMethod, VerifyResult,
@@ -15,6 +16,11 @@ pub use page::{Item, Observation, ScanResult};
 pub use plan::{
     ActionFilter, CreatePlanInput, GetPlanInput, ListChangesInput, PlanChangeItem,
     PlanChangesResult, PlanSummary, approve_plan_cli,
+};
+pub use profiles::{
+    ConfigResult, GetProfileInput, GetSyncHistoryInput, HistoryRunItem, ListProfilesInput,
+    ProfileDeletedResult, ProfileDetailResult, ProfileListItem, ProfileListResult,
+    SaveProfileInput, SyncHistoryResult, create_profile_cli,
 };
 
 use std::{

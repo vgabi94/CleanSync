@@ -186,7 +186,7 @@ impl CreatePlanInput {
                 (profile, base, true)
             }
             (None, None, Some(file)) => {
-                let file = absolute(&file)?;
+                let (file, _) = crate::ProfileStore::resolve_arg(data_dir, &file)?;
                 let base = file
                     .parent()
                     .ok_or_else(|| invalid("Expected a profile file"))?

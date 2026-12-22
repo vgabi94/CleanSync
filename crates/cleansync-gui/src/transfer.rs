@@ -85,7 +85,11 @@ impl Desktop {
         let snap_cb = Arc::clone(&snapshot);
         let tok_worker = token.clone();
         let pid_worker = plan_id.clone();
-        let prof_id = Some(profile_name.clone());
+        let prof_id = self.profiles[self.selected]
+            .id
+            .clone()
+            .or_else(|| Some(profile_name.clone()));
+        let default_concurrency = Some(state.settings.copy_concurrency);
         let ctx_done = ctx.clone();
         let ctx_worker = ctx.clone();
 
@@ -98,6 +102,7 @@ impl Desktop {
                     &pid_worker,
                     &ExecuteOptions {
                         profile_id: prof_id,
+                        concurrency: default_concurrency,
                         filter_options,
                         ..ExecuteOptions::default()
                     },

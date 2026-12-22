@@ -7,9 +7,10 @@ use cleansync_api::{
     SCHEMA_VERSION, SyncError, VERSION, audit_mcp_tool,
     inspection::{
         self, ApplyPlanInput, CancelJobInput, CancelJobResult, CompareInput, CompareResult,
-        CreatePlanInput, ExecutionResult, ExplainInput, Explanation, GetPlanInput, JobStatusInput,
-        JobStatusResult, ListChangesInput, PlanChangesResult, PlanSummary, ScanInput, ScanResult,
-        VerifyInput, VerifyResult,
+        CreatePlanInput, ExecutionResult, ExplainInput, Explanation, GetPlanInput, GetProfileInput,
+        GetSyncHistoryInput, JobStatusInput, JobStatusResult, ListChangesInput, ListProfilesInput,
+        PlanChangesResult, PlanSummary, ProfileDetailResult, ProfileListResult, SaveProfileInput,
+        ScanInput, ScanResult, SyncHistoryResult, VerifyInput, VerifyResult,
     },
 };
 use rmcp::{
@@ -35,6 +36,10 @@ const LIST_CHANGES: &str = "list_changes";
 const APPLY_PLAN: &str = "apply_sync_plan";
 const GET_JOB_STATUS: &str = "get_job_status";
 const CANCEL_JOB: &str = "cancel_job";
+const LIST_PROFILES: &str = "list_profiles";
+const GET_PROFILE: &str = "get_profile";
+const SAVE_PROFILE: &str = "save_profile";
+const GET_SYNC_HISTORY: &str = "get_sync_history";
 const GET_CAPABILITIES: &str = "get_capabilities";
 
 #[derive(Deserialize, JsonSchema)]
@@ -68,6 +73,10 @@ pub fn capabilities(policy: &McpPolicy) -> Capabilities {
             APPLY_PLAN,
             GET_JOB_STATUS,
             CANCEL_JOB,
+            LIST_PROFILES,
+            GET_PROFILE,
+            SAVE_PROFILE,
+            GET_SYNC_HISTORY,
         ],
     }
 }
@@ -227,6 +236,38 @@ impl CleanSync {
                 })
                 .await
             }
+            LIST_PROFILES => {
+                let input: ListProfilesInput = parse(args)?;
+                let data_dir = self.data_dir.clone();
+                inspection::run(None, stop, move |_| {
+                    input.execute(&data_dir).map(|result| json!(result))
+                })
+                .await
+            }
+            GET_PROFILE => {
+                let input: GetProfileInput = parse(args)?;
+                let data_dir = self.data_dir.clone();
+                inspection::run(None, stop, move |_| {
+                    input.execute(&data_dir).map(|result| json!(result))
+                })
+                .await
+            }
+            SAVE_PROFILE => {
+                let input: SaveProfileInput = parse(args)?;
+                let data_dir = self.data_dir.clone();
+                inspection::run(None, stop, move |_| {
+                    input.execute_mcp(&data_dir).map(|result| json!(result))
+                })
+                .await
+            }
+            GET_SYNC_HISTORY => {
+                let input: GetSyncHistoryInput = parse(args)?;
+                let data_dir = self.data_dir.clone();
+                inspection::run(None, stop, move |_| {
+                    input.execute(&data_dir).map(|result| json!(result))
+                })
+                .await
+            }
             EXPLAIN => {
                 let input: ExplainInput = parse(args)?;
                 inspection::run(input.overrides.timeout, stop, move |cancel| {
@@ -319,6 +360,30 @@ impl ServerHandler for CleanSync {
                 .with_input_schema::<CancelJobInput>()
                 .with_output_schema::<CancelJobResult>()
                 .with_annotations(ToolAnnotations::new().read_only(false).destructive(false).idempotent(true)),
+            Tool::new(LIST_PROFILES,
+                "List saved portable sync profiles with their last sync summary and log status.",
+                serde_json::Map::new())
+                .with_input_schema::<ListProfilesInput>()
+                .with_output_schema::<ProfileListResult>()
+                .with_annotations(read_only.clone()),
+            Tool::new(GET_PROFILE,
+                "Read one saved portable sync profile by name or stable profile_id.",
+                serde_json::Map::new())
+                .with_input_schema::<GetProfileInput>()
+                .with_output_schema::<ProfileDetailResult>()
+                .with_annotations(read_only.clone()),
+            Tool::new(SAVE_PROFILE,
+                "Create or update a saved portable sync profile. Requires mcp.allow_profile_changes=true in settings.toml.",
+                serde_json::Map::new())
+                .with_input_schema::<SaveProfileInput>()
+                .with_output_schema::<ProfileDetailResult>()
+                .with_annotations(ToolAnnotations::new().read_only(false).destructive(false).idempotent(true)),
+            Tool::new(GET_SYNC_HISTORY,
+                "List recent synchronization runs, optionally filtered by profile name or ID.",
+                serde_json::Map::new())
+                .with_input_schema::<GetSyncHistoryInput>()
+                .with_output_schema::<SyncHistoryResult>()
+                .with_annotations(read_only),
         ]))
     }
 

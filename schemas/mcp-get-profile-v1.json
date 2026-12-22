@@ -1,0 +1,331 @@
+{
+  "name": "get_profile",
+  "description": "Read one saved portable sync profile by name or stable profile_id.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "profile": {
+        "description": "Profile name or stable profile ID.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "profile"
+    ],
+    "type": "object"
+  },
+  "outputSchema": {
+    "$defs": {
+      "Comparison": {
+        "enum": [
+          "time_and_size",
+          "size_only",
+          "blake3",
+          "byte_by_byte"
+        ],
+        "type": "string"
+      },
+      "CopyConcurrency": {
+        "anyOf": [
+          {
+            "enum": [
+              "auto"
+            ],
+            "type": "string"
+          },
+          {
+            "format": "uint",
+            "minimum": 1,
+            "type": "integer"
+          }
+        ]
+      },
+      "DeletionPolicy": {
+        "enum": [
+          "trash",
+          "permanent"
+        ],
+        "type": "string"
+      },
+      "Filters": {
+        "additionalProperties": false,
+        "properties": {
+          "exclude": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "exclude_git_directory": {
+            "default": true,
+            "type": "boolean"
+          },
+          "include": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "inherit_parent_rules": {
+            "default": true,
+            "type": "boolean"
+          },
+          "read_nested_rules": {
+            "default": true,
+            "type": "boolean"
+          },
+          "respect_gitignore": {
+            "description": "Omitted profiles inherit the application preference, which defaults to on.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "use_git_info_exclude": {
+            "default": false,
+            "type": "boolean"
+          },
+          "use_global_gitignore": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "read_nested_rules",
+          "inherit_parent_rules",
+          "exclude_git_directory",
+          "use_global_gitignore",
+          "use_git_info_exclude",
+          "include",
+          "exclude"
+        ],
+        "type": "object"
+      },
+      "FolderPair": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/PairId"
+          },
+          "left": {
+            "type": "string"
+          },
+          "right": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "left",
+          "right"
+        ],
+        "type": "object"
+      },
+      "PairId": {
+        "description": "Generated once when a pair is added. Reordering or editing its roots keeps this ID.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "Performance": {
+        "additionalProperties": false,
+        "properties": {
+          "copy_concurrency": {
+            "$ref": "#/$defs/CopyConcurrency",
+            "default": "auto"
+          },
+          "parallel_scanning": {
+            "default": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "parallel_scanning",
+          "copy_concurrency"
+        ],
+        "type": "object"
+      },
+      "Profile": {
+        "additionalProperties": false,
+        "properties": {
+          "comparison": {
+            "$ref": "#/$defs/Comparison",
+            "default": "time_and_size"
+          },
+          "filters": {
+            "$ref": "#/$defs/Filters",
+            "default": {
+              "exclude": [],
+              "exclude_git_directory": true,
+              "include": [],
+              "inherit_parent_rules": true,
+              "read_nested_rules": true,
+              "use_git_info_exclude": false,
+              "use_global_gitignore": false
+            }
+          },
+          "folders": {
+            "items": {
+              "$ref": "#/$defs/FolderPair"
+            },
+            "type": "array"
+          },
+          "mode": {
+            "$ref": "#/$defs/SyncMode",
+            "default": "update"
+          },
+          "name": {
+            "type": "string"
+          },
+          "performance": {
+            "$ref": "#/$defs/Performance",
+            "default": {
+              "copy_concurrency": "auto",
+              "parallel_scanning": true
+            }
+          },
+          "safety": {
+            "$ref": "#/$defs/Safety",
+            "default": {
+              "confirm_deletions": true,
+              "deletion_policy": "trash",
+              "verify_after_copy": false
+            }
+          }
+        },
+        "required": [
+          "name",
+          "folders",
+          "mode",
+          "comparison",
+          "filters",
+          "safety",
+          "performance"
+        ],
+        "type": "object"
+      },
+      "ProfileRunSummary": {
+        "description": "Independent Last sync timestamp and most-recent Log report per profile ID.",
+        "properties": {
+          "last_sync_unix_s": {
+            "description": "Updated only by completed non-dry-run syncs (including with warnings/errors or zero changes).",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "latest_log_at_unix_s": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "latest_log_job_id": {
+            "description": "Most recent sync attempt with a final report (may be Cancelled or Error without advancing last_sync).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latest_log_outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RunOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "last_sync_unix_s",
+          "latest_log_job_id",
+          "latest_log_outcome",
+          "latest_log_at_unix_s"
+        ],
+        "type": "object"
+      },
+      "RunOutcome": {
+        "enum": [
+          "success",
+          "warning",
+          "error",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "Safety": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm_deletions": {
+            "default": true,
+            "type": "boolean"
+          },
+          "deletion_policy": {
+            "$ref": "#/$defs/DeletionPolicy",
+            "default": "trash"
+          },
+          "verify_after_copy": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deletion_policy",
+          "confirm_deletions",
+          "verify_after_copy"
+        ],
+        "type": "object"
+      },
+      "SyncMode": {
+        "enum": [
+          "update",
+          "mirror",
+          "two_way",
+          "custom"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "path": {
+        "type": "string"
+      },
+      "profile": {
+        "$ref": "#/$defs/Profile"
+      },
+      "profile_id": {
+        "type": "string"
+      },
+      "schema_version": {
+        "const": 1,
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "summary": {
+        "$ref": "#/$defs/ProfileRunSummary"
+      }
+    },
+    "required": [
+      "schema_version",
+      "profile_id",
+      "path",
+      "profile",
+      "summary"
+    ],
+    "type": "object"
+  },
+  "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true
+  }
+}

@@ -84,6 +84,7 @@ impl DesktopLayout {
 pub struct Settings {
     pub respect_gitignore: bool,
     pub check_for_updates_on_startup: bool,
+    pub copy_concurrency: crate::CopyConcurrency,
     pub desktop: DesktopLayout,
     pub mcp: crate::McpPolicy,
 }
@@ -138,21 +139,152 @@ impl PortableState {
     pub fn save_layout(&self, layout: DesktopLayout) -> io::Result<()> {
         if self.settings.desktop != layout {
             // Merge with the current document under the same lock as startup.
-            settings_transaction(&self.root, Some(layout), None)?;
+            settings_transaction(&self.root, Some(layout), None, None)?;
         }
         Ok(())
     }
 
     pub fn save_mcp_policy(&self, policy: crate::McpPolicy) -> io::Result<()> {
-        settings_transaction(&self.root, None, Some(policy))?;
+        settings_transaction(&self.root, None, Some(policy), None)?;
         Ok(())
+    }
+
+    pub fn save_general_settings(
+        &self,
+        respect_gitignore: bool,
+        check_for_updates_on_startup: bool,
+        copy_concurrency: crate::CopyConcurrency,
+    ) -> io::Result<()> {
+        crate::validate_copy_concurrency(copy_concurrency).map_err(|e| invalid(e.message))?;
+        settings_transaction(
+            &self.root,
+            None,
+            None,
+            Some(GeneralUpdate {
+                respect_gitignore: Some(respect_gitignore),
+                check_for_updates_on_startup: Some(check_for_updates_on_startup),
+                copy_concurrency: Some(copy_concurrency),
+            }),
+        )?;
+        Ok(())
+    }
+
+    pub fn config_get(&self, key: &str) -> Result<String, crate::SyncError> {
+        let s = load_settings(&self.root).map_err(|e| {
+            crate::SyncError::new(crate::ErrorCode::SafetyCheckFailed, e.to_string())
+        })?;
+        match key {
+            "respect_gitignore" => Ok(s.respect_gitignore.to_string()),
+            "check_for_updates_on_startup" => Ok(s.check_for_updates_on_startup.to_string()),
+            "copy_concurrency" => Ok(format_copy_concurrency(s.copy_concurrency)),
+            "mcp.access" => Ok(s.mcp.access.as_str().to_owned()),
+            _ => Err(crate::SyncError::new(
+                crate::ErrorCode::InvalidArguments,
+                format!(
+                    "Unknown config key \"{key}\" (supported: respect_gitignore, check_for_updates_on_startup, copy_concurrency)"
+                ),
+            )),
+        }
+    }
+
+    pub fn config_set(&self, key: &str, raw: &str) -> Result<String, crate::SyncError> {
+        let update = match key {
+            "respect_gitignore" => {
+                let v = raw.parse::<bool>().map_err(|_| {
+                    crate::SyncError::new(
+                        crate::ErrorCode::InvalidArguments,
+                        "Expected boolean true or false for respect_gitignore",
+                    )
+                })?;
+                GeneralUpdate {
+                    respect_gitignore: Some(v),
+                    ..Default::default()
+                }
+            }
+            "check_for_updates_on_startup" => {
+                let v = raw.parse::<bool>().map_err(|_| {
+                    crate::SyncError::new(
+                        crate::ErrorCode::InvalidArguments,
+                        "Expected boolean true or false for check_for_updates_on_startup",
+                    )
+                })?;
+                GeneralUpdate {
+                    check_for_updates_on_startup: Some(v),
+                    ..Default::default()
+                }
+            }
+            "copy_concurrency" => {
+                let v = parse_copy_concurrency_str(raw)?;
+                GeneralUpdate {
+                    copy_concurrency: Some(v),
+                    ..Default::default()
+                }
+            }
+            _ => {
+                return Err(crate::SyncError::new(
+                    crate::ErrorCode::InvalidArguments,
+                    format!(
+                        "Cannot set config key \"{key}\" (supported: respect_gitignore, check_for_updates_on_startup, copy_concurrency)"
+                    ),
+                ));
+            }
+        };
+        let saved = settings_transaction(&self.root, None, None, Some(update)).map_err(|e| {
+            let code = match e.kind() {
+                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+                    crate::ErrorCode::PermissionDenied
+                }
+                _ => crate::ErrorCode::SafetyCheckFailed,
+            };
+            crate::SyncError::new(code, e.to_string())
+        })?;
+        Ok(match key {
+            "respect_gitignore" => saved.respect_gitignore.to_string(),
+            "check_for_updates_on_startup" => saved.check_for_updates_on_startup.to_string(),
+            "copy_concurrency" => format_copy_concurrency(saved.copy_concurrency),
+            _ => unreachable!(),
+        })
     }
 
     /// Reload effective MCP policy directly from `settings.toml` so permission
     /// changes take effect immediately, including for plans created earlier.
     pub fn load_mcp_policy(root: &Path) -> io::Result<crate::McpPolicy> {
-        Ok(settings_transaction(root, None, None)?.mcp)
+        Ok(settings_transaction(root, None, None, None)?.mcp)
     }
+}
+
+#[derive(Default)]
+struct GeneralUpdate {
+    respect_gitignore: Option<bool>,
+    check_for_updates_on_startup: Option<bool>,
+    copy_concurrency: Option<crate::CopyConcurrency>,
+}
+
+pub fn format_copy_concurrency(value: crate::CopyConcurrency) -> String {
+    match value {
+        crate::CopyConcurrency::Auto => "auto".into(),
+        crate::CopyConcurrency::Fixed(n) => n.get().to_string(),
+    }
+}
+
+pub fn parse_copy_concurrency_str(raw: &str) -> Result<crate::CopyConcurrency, crate::SyncError> {
+    let trimmed = raw.trim();
+    let parsed = if trimmed.eq_ignore_ascii_case("auto") {
+        crate::CopyConcurrency::Auto
+    } else if let Ok(n) = trimmed.parse::<usize>()
+        && let Some(nz) = std::num::NonZeroUsize::new(n)
+    {
+        crate::CopyConcurrency::Fixed(nz)
+    } else {
+        return Err(crate::SyncError::new(
+            crate::ErrorCode::InvalidArguments,
+            format!(
+                "Invalid copy concurrency \"{trimmed}\" (supported: \"auto\" or 1..={})",
+                crate::MAX_FIXED_COPY_CONCURRENCY
+            ),
+        ));
+    };
+    crate::validate_copy_concurrency(parsed)
 }
 
 fn invalid(message: impl std::fmt::Display) -> io::Error {
@@ -163,13 +295,69 @@ fn invalid(message: impl std::fmt::Display) -> io::Error {
 }
 
 fn load_settings(root: &Path) -> io::Result<Settings> {
-    settings_transaction(root, None, None)
+    settings_transaction(root, None, None, None)
+}
+
+fn read_copy_concurrency(doc: &DocumentMut) -> io::Result<crate::CopyConcurrency> {
+    let Some(perf) = doc.get("performance") else {
+        return Ok(crate::CopyConcurrency::Auto);
+    };
+    let table = perf
+        .as_table_like()
+        .ok_or_else(|| invalid("expected [performance] table"))?;
+    let Some(item) = table.get("copy_concurrency") else {
+        return Ok(crate::CopyConcurrency::Auto);
+    };
+    if let Some(s) = item.as_str() {
+        if s == "auto" {
+            return Ok(crate::CopyConcurrency::Auto);
+        }
+        return Err(invalid(format!(
+            "unsupported performance.copy_concurrency \"{s}\""
+        )));
+    }
+    if let Some(n) = item.as_integer() {
+        let Ok(u) = usize::try_from(n) else {
+            return Err(invalid(
+                "expected positive integer performance.copy_concurrency",
+            ));
+        };
+        let Some(nz) = std::num::NonZeroUsize::new(u) else {
+            return Err(invalid(
+                "expected positive integer performance.copy_concurrency",
+            ));
+        };
+        return crate::validate_copy_concurrency(crate::CopyConcurrency::Fixed(nz))
+            .map_err(|e| invalid(e.message));
+    }
+    Err(invalid(
+        "expected \"auto\" or positive integer performance.copy_concurrency",
+    ))
+}
+
+fn write_copy_concurrency(doc: &mut DocumentMut, val: crate::CopyConcurrency) -> io::Result<()> {
+    let perf = doc
+        .entry("performance")
+        .or_insert(toml_edit::Item::Table(Default::default()));
+    let table = perf
+        .as_table_like_mut()
+        .ok_or_else(|| invalid("expected [performance] table"))?;
+    match val {
+        crate::CopyConcurrency::Auto => {
+            table.insert("copy_concurrency", value("auto"));
+        }
+        crate::CopyConcurrency::Fixed(n) => {
+            table.insert("copy_concurrency", value(n.get() as i64));
+        }
+    }
+    Ok(())
 }
 
 fn settings_transaction(
     root: &Path,
     layout: Option<DesktopLayout>,
     mcp_update: Option<crate::McpPolicy>,
+    general: Option<GeneralUpdate>,
 ) -> io::Result<Settings> {
     // Lock a stable sibling because replacing settings changes its file identity.
     // The OS releases this lock even when a process exits during migration.
@@ -215,10 +403,11 @@ fn settings_transaction(
             .as_bool()
             .ok_or_else(|| invalid(format!("expected boolean {key}"))),
     };
-    let check_for_updates_on_startup = preference("check_for_updates_on_startup")?;
-    let respect_gitignore = preference("respect_gitignore")?;
+    let mut check_for_updates_on_startup = preference("check_for_updates_on_startup")?;
+    let mut respect_gitignore = preference("respect_gitignore")?;
+    let mut copy_concurrency = read_copy_concurrency(&doc)?;
     let mut mcp = crate::McpPolicy::read_from_doc(&doc)?;
-    if version == 0 || layout.is_some() || mcp_update.is_some() {
+    if version == 0 || layout.is_some() || mcp_update.is_some() || general.is_some() {
         if read_only {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -238,6 +427,20 @@ fn settings_transaction(
             policy.write_to_doc(&mut doc)?;
             mcp = policy;
         }
+        if let Some(g) = general {
+            if let Some(r) = g.respect_gitignore {
+                doc["respect_gitignore"] = value(r);
+                respect_gitignore = r;
+            }
+            if let Some(u) = g.check_for_updates_on_startup {
+                doc["check_for_updates_on_startup"] = value(u);
+                check_for_updates_on_startup = u;
+            }
+            if let Some(c) = g.copy_concurrency {
+                write_copy_concurrency(&mut doc, c)?;
+                copy_concurrency = c;
+            }
+        }
         // Validate first, then replace in one step on the same filesystem.
         let mut staged = NamedTempFile::new_in(root)?;
         staged.write_all(doc.to_string().as_bytes())?;
@@ -247,6 +450,7 @@ fn settings_transaction(
     Ok(Settings {
         respect_gitignore,
         check_for_updates_on_startup,
+        copy_concurrency,
         desktop: DesktopLayout::read(&doc),
         mcp,
     })

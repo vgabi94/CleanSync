@@ -88,6 +88,21 @@ pub enum Body {
     CancelJob {
         result: cleansync_api::inspection::CancelJobResult,
     },
+    ProfileList {
+        result: cleansync_api::inspection::ProfileListResult,
+    },
+    ProfileDetail {
+        result: cleansync_api::inspection::ProfileDetailResult,
+    },
+    ProfileDeleted {
+        result: cleansync_api::inspection::ProfileDeletedResult,
+    },
+    HistoryList {
+        result: cleansync_api::inspection::SyncHistoryResult,
+    },
+    Config {
+        result: cleansync_api::inspection::ConfigResult,
+    },
     Error,
 }
 
@@ -190,6 +205,13 @@ impl Body {
                 "Job {} ({:?}, cancelled={})",
                 result.job_id, result.state, result.cancelled
             ),
+            Self::ProfileList { result } => crate::inspection::print_profile_list(out, result),
+            Self::ProfileDetail { result } => crate::inspection::print_profile_detail(out, result),
+            Self::ProfileDeleted { result } => {
+                writeln!(out, "Deleted profile {}", result.profile_id)
+            }
+            Self::HistoryList { result } => crate::inspection::print_history_list(out, result),
+            Self::Config { result } => writeln!(out, "{} = {}", result.key, result.value),
             Self::Error => Ok(()),
         }
     }

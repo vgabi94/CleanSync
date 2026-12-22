@@ -1,9 +1,61 @@
 use super::*;
 use cleansync_api::{
-    ApprovalActor, Comparison, DeletionPolicy, McpAccess, Plan, PlanOptions, PlanStore, Safety,
-    SyncMode,
+    ApprovalActor, Comparison, CopyConcurrency, DeletionPolicy, McpAccess, Plan, PlanOptions,
+    PlanStore, Safety, Settings, SyncMode, parse_copy_concurrency_str,
 };
 use egui::{Align, Button, Color32, ComboBox, Layout, RichText, ScrollArea};
+
+#[derive(Clone, Debug)]
+pub(super) struct SettingsDraft {
+    pub respect_gitignore: bool,
+    pub check_for_updates_on_startup: bool,
+    pub copy_concurrency: CopyConcurrency,
+    pub custom_mode: bool,
+    pub custom_input: String,
+    pub error: Option<String>,
+}
+
+impl Default for SettingsDraft {
+    fn default() -> Self {
+        Self {
+            respect_gitignore: true,
+            check_for_updates_on_startup: true,
+            copy_concurrency: CopyConcurrency::Auto,
+            custom_mode: false,
+            custom_input: "4".into(),
+            error: None,
+        }
+    }
+}
+
+impl SettingsDraft {
+    pub fn from_settings(s: &Settings) -> Self {
+        let is_preset = match s.copy_concurrency {
+            CopyConcurrency::Auto => true,
+            CopyConcurrency::Fixed(n) => matches!(n.get(), 1 | 2 | 4 | 8 | 16),
+        };
+        let custom_input = match s.copy_concurrency {
+            CopyConcurrency::Auto => "4".into(),
+            CopyConcurrency::Fixed(n) => n.get().to_string(),
+        };
+        Self {
+            respect_gitignore: s.respect_gitignore,
+            check_for_updates_on_startup: s.check_for_updates_on_startup,
+            copy_concurrency: s.copy_concurrency,
+            custom_mode: !is_preset,
+            custom_input,
+            error: None,
+        }
+    }
+
+    pub fn resolved_concurrency(&self) -> Result<CopyConcurrency, String> {
+        if self.custom_mode {
+            parse_copy_concurrency_str(&self.custom_input).map_err(|e| e.message)
+        } else {
+            Ok(self.copy_concurrency)
+        }
+    }
+}
 
 pub(super) struct SyncDraft {
     pub mode: SyncMode,
@@ -102,6 +154,7 @@ impl Desktop {
             Dialog::Transferring(_) => "Transfer",
             Dialog::Interrupted(_) => "Interrupted",
             Dialog::Report(_) => "Report",
+            Dialog::History(_) => "History",
             Dialog::Ignored(_) => "Ignored path",
             Dialog::NewProfile(_) => "New profile",
             Dialog::Message(name, _) => name.as_str(),
@@ -268,6 +321,43 @@ impl Desktop {
                             close |= transfer::interrupted_buttons(ui, draft, &mut self.dialog);
                         } else if let Dialog::Report(_) = &view {
                             close |= ui.button("Done").clicked();
+                            if ui.button("View history").clicked() {
+                                self.open_history();
+                                close = true;
+                            }
+                        } else if let Dialog::History(_) = &view {
+                            close |= ui.button("Done").clicked();
+                        } else if matches!(view, Dialog::Settings) {
+                            if ui.button("Done").clicked() {
+                                match self.settings_draft.resolved_concurrency() {
+                                    Ok(conc) => {
+                                        if let Ok(state) = &mut self.state {
+                                            if let Err(err) = state.save_general_settings(
+                                                self.settings_draft.respect_gitignore,
+                                                self.settings_draft.check_for_updates_on_startup,
+                                                conc,
+                                            ) {
+                                                self.settings_draft.error = Some(err.to_string());
+                                            } else {
+                                                state.settings.respect_gitignore =
+                                                    self.settings_draft.respect_gitignore;
+                                                state.settings.check_for_updates_on_startup = self
+                                                    .settings_draft
+                                                    .check_for_updates_on_startup;
+                                                state.settings.copy_concurrency = conc;
+                                                self.settings_draft.error = None;
+                                                close = true;
+                                            }
+                                        } else {
+                                            close = true;
+                                        }
+                                    }
+                                    Err(msg) => {
+                                        self.settings_draft.error = Some(msg);
+                                    }
+                                }
+                            }
+                            close |= ui.button("Cancel").clicked();
                         } else if let Dialog::Ignored(_) = &view {
                             close |= ui.button("Close").clicked();
                         } else if let Dialog::NewProfile(name) = &view {
@@ -482,8 +572,92 @@ impl Desktop {
             Dialog::Settings => {
                 ui.horizontal(|ui| {
                     ui.label("Appearance");
-                    controls::appearance(ui);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        controls::appearance(ui);
+                    });
                 });
+                ui.separator();
+
+                ui.horizontal(|ui| {
+                    ui.label("Copies per device");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let current_label = if self.settings_draft.custom_mode {
+                            "Custom".to_owned()
+                        } else {
+                            match self.settings_draft.copy_concurrency {
+                                CopyConcurrency::Auto => "Auto".to_owned(),
+                                CopyConcurrency::Fixed(n) => n.get().to_string(),
+                            }
+                        };
+                        ComboBox::from_id_salt("copies per device")
+                            .selected_text(current_label)
+                            .show_ui(ui, |ui| {
+                                if ui
+                                    .selectable_label(
+                                        !self.settings_draft.custom_mode
+                                            && self.settings_draft.copy_concurrency
+                                                == CopyConcurrency::Auto,
+                                        "Auto",
+                                    )
+                                    .clicked()
+                                {
+                                    self.settings_draft.custom_mode = false;
+                                    self.settings_draft.copy_concurrency = CopyConcurrency::Auto;
+                                    self.settings_draft.error = None;
+                                }
+                                for preset in [1usize, 2, 4, 8, 16] {
+                                    let val = CopyConcurrency::Fixed(
+                                        std::num::NonZeroUsize::new(preset).unwrap(),
+                                    );
+                                    if ui
+                                        .selectable_label(
+                                            !self.settings_draft.custom_mode
+                                                && self.settings_draft.copy_concurrency == val,
+                                            preset.to_string(),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.settings_draft.custom_mode = false;
+                                        self.settings_draft.copy_concurrency = val;
+                                        self.settings_draft.error = None;
+                                    }
+                                }
+                                if ui
+                                    .selectable_label(self.settings_draft.custom_mode, "Custom")
+                                    .clicked()
+                                {
+                                    self.settings_draft.custom_mode = true;
+                                }
+                            });
+                    });
+                });
+                if self.settings_draft.custom_mode {
+                    ui.horizontal(|ui| {
+                        ui.weak("Custom limit (1–64)");
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let ed = ui.add(
+                                egui::TextEdit::singleline(&mut self.settings_draft.custom_input)
+                                    .desired_width(64.),
+                            );
+                            ui.ctx().accesskit_node_builder(ed.id, |n| {
+                                n.set_label("Custom copies per device");
+                            });
+                        });
+                    });
+                }
+                if let Some(err) = &self.settings_draft.error {
+                    ui.colored_label(ui.visuals().error_fg_color, err);
+                }
+                ui.separator();
+
+                ui.checkbox(
+                    &mut self.settings_draft.respect_gitignore,
+                    "Respect .gitignore by default",
+                );
+                ui.checkbox(
+                    &mut self.settings_draft.check_for_updates_on_startup,
+                    "Check for updates at startup",
+                );
                 ui.separator();
 
                 if let Ok(state) = &self.state {
@@ -529,6 +703,46 @@ impl Desktop {
             Dialog::Transferring(job) => job.body(ui),
             Dialog::Interrupted(draft) => transfer::interrupted_body(ui, draft),
             Dialog::Report(record) => transfer::report_body(ui, record),
+            Dialog::History(runs) => {
+                ui.strong("Latest synchronization runs");
+                ui.add_space(6.);
+                if runs.is_empty() {
+                    ui.weak("No synchronization runs recorded yet.");
+                } else {
+                    let mut open_record = None;
+                    for run in runs.iter() {
+                        let status = match run.outcome {
+                            cleansync_api::RunOutcome::Success => format!(
+                                "{} actions completed",
+                                run.copied_files.len()
+                                    + run.created_dirs.len()
+                                    + run.trashed.len()
+                                    + run.permanently_deleted.len()
+                            ),
+                            cleansync_api::RunOutcome::Warning => {
+                                format!("{} warnings", run.warnings.len().max(1))
+                            }
+                            cleansync_api::RunOutcome::Error => {
+                                format!("{} errors", run.failed.len().max(1))
+                            }
+                            cleansync_api::RunOutcome::Cancelled => "Cancelled".into(),
+                        };
+                        ui.horizontal(|ui| {
+                            ui.strong(&run.profile_name);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.button("Report").clicked() {
+                                    open_record = Some(run.clone());
+                                }
+                                ui.weak(status);
+                            });
+                        });
+                        ui.separator();
+                    }
+                    if let Some(rec) = open_record {
+                        self.dialog = Some(Dialog::Report(rec));
+                    }
+                }
+            }
             Dialog::Ignored(info) => info.show(ui),
             Dialog::NewProfile(name) => {
                 ui.label("Profile name");

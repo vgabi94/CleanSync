@@ -3,13 +3,6 @@ use crate::review::ScanView;
 use cleansync_api::{Filters, FolderPair, PairId, SyncMode};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "History fixtures until persisted run reports are available"
-    )
-)]
 pub enum Outcome {
     Success,
     Warning,
@@ -186,6 +179,54 @@ impl Preview {
     pub fn reset_exclusions(&mut self) {
         for pair in &mut self.pairs {
             pair.excluded = false;
+        }
+    }
+
+    pub fn from_profile(profile: &cleansync_api::Profile, default_respect: bool) -> Self {
+        let mut filters = profile.filters.clone();
+        if filters.respect_gitignore.is_none() {
+            filters.respect_gitignore = Some(default_respect);
+        }
+        Self {
+            pairs: profile
+                .folders
+                .iter()
+                .map(|p| Pair {
+                    id: p.id,
+                    source: p.left.display().to_string(),
+                    destination: p.right.display().to_string(),
+                    excluded: false,
+                })
+                .collect(),
+            mode: profile.mode,
+            safety: profile.safety.clone(),
+            ready: false,
+            #[cfg(test)]
+            large: false,
+            comparison: profile.comparison,
+            tab: Tab::Changes,
+            filters,
+            scan: None,
+        }
+    }
+
+    pub fn to_profile(&self, name: String) -> cleansync_api::Profile {
+        cleansync_api::Profile {
+            name,
+            folders: self
+                .pairs
+                .iter()
+                .map(|p| FolderPair {
+                    id: p.id,
+                    left: p.source.clone().into(),
+                    right: p.destination.clone().into(),
+                })
+                .collect(),
+            mode: self.mode,
+            comparison: self.comparison,
+            filters: self.filters.clone(),
+            safety: self.safety.clone(),
+            performance: Default::default(),
         }
     }
 

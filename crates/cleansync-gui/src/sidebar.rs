@@ -73,6 +73,15 @@ impl Desktop {
         );
         rule(ui, head);
 
+        let now_s = self.current_unix_s();
+        let summaries = self
+            .state
+            .as_ref()
+            .ok()
+            .and_then(|s| HistoryStore::open(&s.root).ok())
+            .and_then(|h| h.all_profile_summaries().ok())
+            .unwrap_or_default();
+
         let list = rect(x + 9., y + 103., w - 18., bounds.height() - 198.);
         let mut list_ui = child(ui, list);
         list_ui.spacing_mut().item_spacing.y = 0.;
@@ -87,9 +96,38 @@ impl Desktop {
                         .shrink2(vec2(0., 1.));
                     let profile = self.profiles[index].history;
                     let name = &self.profiles[index].name;
-                    let age = profile.map_or("Never", |p| p.age);
-                    let overdue = profile.is_some_and(|p| p.overdue);
-                    let outcome = profile.map_or(Outcome::Never, |p| p.log);
+                    let persisted = self.profiles[index]
+                        .id
+                        .as_deref()
+                        .and_then(|id| summaries.get(id))
+                        .or_else(|| summaries.get(name.as_str()));
+                    let age_owned: String;
+                    let (age, overdue, outcome, log_job_id): (&str, bool, Outcome, Option<&str>) =
+                        if let Some(p) = profile {
+                            (p.age, p.overdue, p.log, None)
+                        } else if let Some(sum) = persisted {
+                            age_owned = sum.format_age(now_s);
+                            let out = match sum.latest_log_outcome {
+                                Some(cleansync_api::RunOutcome::Success) => Outcome::Success,
+                                Some(cleansync_api::RunOutcome::Warning) => Outcome::Warning,
+                                Some(cleansync_api::RunOutcome::Error) => Outcome::Error,
+                                Some(cleansync_api::RunOutcome::Cancelled) | None => {
+                                    if sum.latest_log_job_id.is_some() {
+                                        Outcome::Warning
+                                    } else {
+                                        Outcome::Never
+                                    }
+                                }
+                            };
+                            (
+                                age_owned.as_str(),
+                                sum.is_overdue(now_s),
+                                out,
+                                sum.latest_log_job_id.as_deref(),
+                            )
+                        } else {
+                            ("Never", false, Outcome::Never, None)
+                        };
                     let selected = index == self.selected;
                     let mut row_ui = child(ui, row);
                     let select = hit(
@@ -159,7 +197,16 @@ impl Desktop {
                         let response = hit(&mut row_ui, log, Role::Button, &info);
                         tip(&response, &info);
                         if response.clicked() {
-                            self.dialog = Some(Dialog::Message("Sample run report".into(), info));
+                            if let Some(job_id) = log_job_id
+                                && let Ok(st) = &self.state
+                                && let Ok(rec) =
+                                    HistoryStore::open(&st.root).and_then(|h| h.load_run(job_id))
+                            {
+                                self.dialog = Some(Dialog::Report(rec));
+                            } else {
+                                self.dialog =
+                                    Some(Dialog::Message("Sample run report".into(), info));
+                            }
                         }
                     }
                     if select.clicked() {
@@ -206,11 +253,14 @@ impl Desktop {
                 muted(ui),
             );
             if response.clicked() {
-                self.dialog = Some(if i == 0 {
-                    Dialog::Settings
+                if i == 0 {
+                    if let Ok(st) = &self.state {
+                        self.settings_draft = dialogs::SettingsDraft::from_settings(&st.settings);
+                    }
+                    self.dialog = Some(Dialog::Settings);
                 } else {
-                    Dialog::About
-                });
+                    self.dialog = Some(Dialog::About);
+                }
             }
         }
     }

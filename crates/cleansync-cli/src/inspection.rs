@@ -6,13 +6,17 @@ use std::{
 use clap::{Args, Subcommand, ValueEnum};
 use cleansync_api::{
     Action, Comparison, ConflictReason, CopyConcurrency, DeletionPolicy, Difference, EntryKind,
-    ErrorCode, Exclusion, FilterOptions, PairId, Side, SyncError, SyncMode,
+    ErrorCode, Exclusion, FilterOptions, PairId, PortableState, ProfileStore, SCHEMA_VERSION, Side,
+    SyncError, SyncMode,
     inspection::{
         self, ActionFilter, ApplyPlanInput, CancelJobInput, CompareFilter, CompareInput,
-        CompareItem, CompareResult, ComparisonCounts, CreatePlanInput, ExecutionResult,
-        ExplainInput, GetPlanInput, JobStatusInput, JobStatusResult, JobsListInput, JobsListResult,
-        ListChangesInput, Observation, Overrides, PlanChangesResult, PlanSummary, ScanInput,
-        ScanResult, SyncInput, VerifyInput, VerifyMethod, VerifyResult, approve_plan_cli,
+        CompareItem, CompareResult, ComparisonCounts, ConfigResult, CreatePlanInput,
+        ExecutionResult, ExplainInput, GetPlanInput, GetProfileInput, GetSyncHistoryInput,
+        JobStatusInput, JobStatusResult, JobsListInput, JobsListResult, ListChangesInput,
+        ListProfilesInput, Observation, Overrides, PlanChangesResult, PlanSummary,
+        ProfileDeletedResult, ProfileDetailResult, ProfileListResult, SaveProfileInput, ScanInput,
+        ScanResult, SyncHistoryResult, SyncInput, VerifyInput, VerifyMethod, VerifyResult,
+        approve_plan_cli, create_profile_cli,
     },
     validate_copy_concurrency,
 };
@@ -454,6 +458,92 @@ fn parse_copy_concurrency(raw: Option<String>) -> Result<Option<CopyConcurrency>
 }
 
 #[derive(Args)]
+pub struct ProfileCmd {
+    #[command(subcommand)]
+    subcommand: ProfileSubcommand,
+}
+
+#[derive(Subcommand)]
+enum ProfileSubcommand {
+    /// List saved portable profiles.
+    List,
+    /// Show one saved profile by name or ID.
+    Show { profile: String },
+    /// Create a new saved portable profile.
+    Create {
+        name: String,
+        left: PathBuf,
+        right: PathBuf,
+        #[arg(long, value_enum)]
+        mode: Option<CliSyncMode>,
+        #[arg(long, value_enum)]
+        method: Option<CliComparison>,
+        #[arg(long, value_enum)]
+        deletion_policy: Option<CliDeletionPolicy>,
+        #[arg(long, value_name = "AUTO|N")]
+        copy_concurrency: Option<String>,
+    },
+    /// Update a saved profile's name, mode, comparison method or copy concurrency.
+    Update {
+        profile: String,
+        #[arg(long)]
+        rename: Option<String>,
+        #[arg(long, value_enum)]
+        mode: Option<CliSyncMode>,
+        #[arg(long, value_enum)]
+        method: Option<CliComparison>,
+        #[arg(long, value_enum)]
+        deletion_policy: Option<CliDeletionPolicy>,
+        #[arg(long, value_name = "AUTO|N")]
+        copy_concurrency: Option<String>,
+    },
+    /// Duplicate a saved profile with fresh pair IDs and clean history.
+    Duplicate { profile: String, new_name: String },
+    /// Delete a saved profile.
+    Delete { profile: String },
+    /// Import an external TOML profile file into portable storage.
+    Import { file: PathBuf },
+    /// Export a saved profile to a standalone portable TOML file.
+    Export {
+        profile: String,
+        destination: PathBuf,
+    },
+}
+
+#[derive(Args)]
+pub struct HistoryCmd {
+    #[command(subcommand)]
+    subcommand: HistorySubcommand,
+}
+
+#[derive(Subcommand)]
+enum HistorySubcommand {
+    /// List persisted synchronization runs.
+    List {
+        #[arg(long)]
+        profile: Option<String>,
+        #[arg(long)]
+        limit: Option<u16>,
+    },
+    /// Show one persisted synchronization run report by job ID.
+    Show { job_id: String },
+}
+
+#[derive(Args)]
+pub struct ConfigCmd {
+    #[command(subcommand)]
+    subcommand: ConfigSubcommand,
+}
+
+#[derive(Subcommand)]
+enum ConfigSubcommand {
+    /// Read one portable setting key.
+    Get { key: String },
+    /// Update one portable setting key.
+    Set { key: String, value: String },
+}
+
+#[derive(Args)]
 pub struct Explain {
     /// Path within the selection. May be hypothetical.
     path: PathBuf,
@@ -662,6 +752,135 @@ pub fn run(command: Command, data_dir: PathBuf, options: FilterOptions) -> Resul
                 .execute(&data_dir, None)
                 .map(|result| Body::CancelJob { result }),
         },
+        Command::Profile(cmd) => match cmd.subcommand {
+            ProfileSubcommand::List => ListProfilesInput {}
+                .execute(&data_dir)
+                .map(|result| Body::ProfileList { result }),
+            ProfileSubcommand::Show { profile } => GetProfileInput { profile }
+                .execute(&data_dir)
+                .map(|result| Body::ProfileDetail { result }),
+            ProfileSubcommand::Create {
+                name,
+                left,
+                right,
+                mode,
+                method,
+                deletion_policy,
+                copy_concurrency,
+            } => {
+                let conc = parse_copy_concurrency(copy_concurrency)?;
+                create_profile_cli(
+                    &data_dir,
+                    name,
+                    left,
+                    right,
+                    mode.map(Into::into),
+                    method.map(Into::into),
+                    deletion_policy.map(Into::into),
+                    conc,
+                )
+                .map(|result| Body::ProfileDetail { result })
+            }
+            ProfileSubcommand::Update {
+                profile,
+                rename,
+                mode,
+                method,
+                deletion_policy,
+                copy_concurrency,
+            } => {
+                let conc = parse_copy_concurrency(copy_concurrency)?;
+                let store = ProfileStore::open(&data_dir)?;
+                let mut saved = store.get(&profile)?;
+                if let Some(new_name) = rename {
+                    saved.profile.name = new_name;
+                }
+                if let Some(m) = mode {
+                    saved.profile.mode = m.into();
+                }
+                if let Some(c) = method {
+                    saved.profile.comparison = c.into();
+                }
+                if let Some(p) = deletion_policy {
+                    saved.profile.safety.deletion_policy = p.into();
+                }
+                if let Some(k) = conc {
+                    saved.profile.performance.copy_concurrency = k;
+                }
+                SaveProfileInput {
+                    profile_id: Some(saved.id),
+                    profile: saved.profile,
+                }
+                .execute_cli(&data_dir)
+                .map(|result| Body::ProfileDetail { result })
+            }
+            ProfileSubcommand::Duplicate { profile, new_name } => {
+                let store = ProfileStore::open(&data_dir)?;
+                let saved = store.duplicate(&profile, &new_name)?;
+                GetProfileInput { profile: saved.id }
+                    .execute(&data_dir)
+                    .map(|result| Body::ProfileDetail { result })
+            }
+            ProfileSubcommand::Delete { profile } => {
+                let id = ProfileStore::open(&data_dir)?.delete(&profile)?;
+                Ok(Body::ProfileDeleted {
+                    result: ProfileDeletedResult {
+                        schema_version: SCHEMA_VERSION,
+                        profile_id: id,
+                        deleted: true,
+                    },
+                })
+            }
+            ProfileSubcommand::Import { file } => {
+                let saved = ProfileStore::open(&data_dir)?.import(&file)?;
+                GetProfileInput { profile: saved.id }
+                    .execute(&data_dir)
+                    .map(|result| Body::ProfileDetail { result })
+            }
+            ProfileSubcommand::Export {
+                profile,
+                destination,
+            } => {
+                ProfileStore::open(&data_dir)?.export(&profile, &destination)?;
+                GetProfileInput { profile }
+                    .execute(&data_dir)
+                    .map(|result| Body::ProfileDetail { result })
+            }
+        },
+        Command::History(cmd) => match cmd.subcommand {
+            HistorySubcommand::List { profile, limit } => GetSyncHistoryInput { profile, limit }
+                .execute(&data_dir)
+                .map(|result| Body::HistoryList { result }),
+            HistorySubcommand::Show { job_id } => JobStatusInput { job_id }
+                .execute(&data_dir, None)
+                .map(|result| Body::JobStatus { result }),
+        },
+        Command::Config(cmd) => {
+            let (state, _) = PortableState::open(data_dir)
+                .map_err(|e| SyncError::new(ErrorCode::PathUnavailable, e.to_string()))?;
+            match cmd.subcommand {
+                ConfigSubcommand::Get { key } => {
+                    let value = state.config_get(&key)?;
+                    Ok(Body::Config {
+                        result: ConfigResult {
+                            schema_version: SCHEMA_VERSION,
+                            key,
+                            value,
+                        },
+                    })
+                }
+                ConfigSubcommand::Set { key, value } => {
+                    let saved = state.config_set(&key, &value)?;
+                    Ok(Body::Config {
+                        result: ConfigResult {
+                            schema_version: SCHEMA_VERSION,
+                            key,
+                            value: saved,
+                        },
+                    })
+                }
+            }
+        }
         _ => unreachable!("expected an inspection command"),
     }
 }
@@ -954,6 +1173,52 @@ pub fn print_jobs_list(out: &mut impl Write, result: &JobsListResult) -> io::Res
             j.copied_files,
             j.deleted_files,
             j.failed_count
+        )?;
+    }
+    Ok(())
+}
+
+pub fn print_profile_list(out: &mut impl Write, result: &ProfileListResult) -> io::Result<()> {
+    if result.profiles.is_empty() {
+        return writeln!(out, "No saved profiles.");
+    }
+    for p in &result.profiles {
+        writeln!(
+            out,
+            "{}  {}  ({:?}, {} pairs)",
+            p.profile_id, p.name, p.mode, p.pair_count
+        )?;
+    }
+    Ok(())
+}
+
+pub fn print_profile_detail(out: &mut impl Write, result: &ProfileDetailResult) -> io::Result<()> {
+    writeln!(
+        out,
+        "Profile {} ({}): {:?}, {} pairs, {}",
+        result.profile.name,
+        result.profile_id,
+        result.profile.mode,
+        result.profile.folders.len(),
+        result.path.display()
+    )
+}
+
+pub fn print_history_list(out: &mut impl Write, result: &SyncHistoryResult) -> io::Result<()> {
+    if result.runs.is_empty() {
+        return writeln!(out, "No synchronization history.");
+    }
+    for r in &result.runs {
+        writeln!(
+            out,
+            "{}  {}  {:?}  {:?}  {} copied  {} deleted  {} failed",
+            r.job_id,
+            r.profile_name,
+            r.state,
+            r.outcome,
+            r.copied_files,
+            r.deleted_files,
+            r.failed_count
         )?;
     }
     Ok(())

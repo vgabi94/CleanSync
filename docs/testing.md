@@ -157,6 +157,9 @@ the paths it describes.
 | N21c | `multi_pair_soak_pause_resume_cancel_and_competing_destinations` | Runs multi-pair pause/resume/cancel soak cycles and competing destination lock contention, verifying zero deadlocks, zero leaked permits and clean convergence after lock release. | Windows, Linux, macOS |
 | N22 | `cli_apply_sync_dry_run_non_interactive_approval_and_zero_action_rerun` | Verifies invalid concurrency fails before scanning, non-interactive Mirror sync fails with exit 7 without approval, dry runs leave files and history untouched, approved apply executes with verification and copy limits, jobs list/status report outcomes and unchanged reruns perform zero writes. | Windows, Linux, macOS |
 | N22 | `mcp_apply_sync_plan_policy_status_cancel_and_competing_jobs` | Verifies read-only MCP denies apply_sync_plan, live Update policy allows dry-run and real Auto execution, competing write locks fail with safety_check_failed and get_job_status/cancel_job report job state accurately. | Windows, Linux, macOS |
+| N23 | `cli_profile_lifecycle_config_copy_concurrency_and_history` | Covers CLI profile create/update/rename/duplicate/export/delete/import, saved-name sync, config get/set copy_concurrency persistence and validation, and history list/show. | Windows, Linux, macOS |
+| N23 | `mcp_profile_and_history_tools_enforce_policy` | Covers MCP list_profiles, get_profile, get_sync_history and save_profile enforcement against mcp.allow_profile_changes with CLI interoperability. | Windows, Linux, macOS |
+| N23 | `profiles_settings_history_and_overdue_boundary_persist_across_restart` | Covers GUI Frame 13 Copies per device persistence across restart, Frame 02 portable profile saving, Frame 12 History from Report, exact 168-hour overdue boundary and opening real persisted reports from the sidebar Log icon. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 

@@ -14,7 +14,10 @@ mod theme;
 mod transfer;
 mod workspace;
 
-use cleansync_api::{DesktopLayout, OsTrashAdapter, PortableState, TrashAdapter};
+use cleansync_api::{
+    DesktopLayout, HistoryStore, OsTrashAdapter, PortableState, ProfileStore, TrashAdapter,
+    plan_store::now_unix_s,
+};
 use controls::Icon;
 use eframe::egui::{self, Frame, Ui, Vec2, vec2};
 use layout::*;
@@ -65,12 +68,14 @@ enum Dialog {
     Transferring(transfer::TransferJob),
     Interrupted(transfer::InterruptedDraft),
     Report(cleansync_api::RunRecord),
+    History(Vec<cleansync_api::RunRecord>),
     Ignored(scan::Explanation),
     NewProfile(String),
     Message(String, String),
 }
 
 struct Session {
+    id: Option<String>,
     name: String,
     draft: Option<Preview>,
     history: Option<&'static sample::Profile>,
@@ -78,6 +83,7 @@ struct Session {
 impl Session {
     fn new(name: String) -> Self {
         Self {
+            id: None,
             name,
             draft: None,
             history: None,
@@ -99,6 +105,9 @@ struct Desktop {
     pairs_height: f32,
     table: table::Table,
     dialog: Option<Dialog>,
+    settings_draft: dialogs::SettingsDraft,
+    #[cfg(test)]
+    now_override_unix_s: Option<i64>,
 }
 
 impl Desktop {
@@ -112,13 +121,49 @@ impl Desktop {
         let respect = state
             .as_ref()
             .map_or(true, |s| s.settings.respect_gitignore);
+        let settings_draft = state
+            .as_ref()
+            .map(|s| dialogs::SettingsDraft::from_settings(&s.settings))
+            .unwrap_or_default();
+
+        let mut profiles = Vec::new();
+        let mut preview = Preview::empty(respect);
+        if let Ok(st) = &state
+            && let Ok(store) = ProfileStore::open(&st.root)
+            && let Ok(saved) = store.list()
+            && !saved.is_empty()
+        {
+            for (idx, item) in saved.into_iter().enumerate() {
+                let p = Preview::from_profile(&item.profile, respect);
+                if idx == 0 {
+                    preview = p;
+                    profiles.push(Session {
+                        id: Some(item.id),
+                        name: item.profile.name,
+                        draft: None,
+                        history: None,
+                    });
+                } else {
+                    profiles.push(Session {
+                        id: Some(item.id),
+                        name: item.profile.name,
+                        draft: Some(p),
+                        history: None,
+                    });
+                }
+            }
+        }
+        if profiles.is_empty() {
+            profiles.push(Session::new("Untitled".into()));
+        }
+
         Self {
             state,
-            profiles: vec![Session::new("Untitled".into())],
+            profiles,
             picker: controls::pick_folder,
             trash: Arc::new(OsTrashAdapter),
             selected: 0,
-            preview: Preview::empty(respect),
+            preview,
             normal_size: vec2(layout.width, layout.height),
             sidebar_width: layout.sidebar_width,
             collapsed: layout.collapsed,
@@ -126,6 +171,127 @@ impl Desktop {
             pairs_height: layout.pairs_height,
             table,
             dialog: None,
+            settings_draft,
+            #[cfg(test)]
+            now_override_unix_s: None,
+        }
+    }
+
+    fn current_unix_s(&self) -> i64 {
+        #[cfg(test)]
+        if let Some(ts) = self.now_override_unix_s {
+            return ts;
+        }
+        now_unix_s()
+    }
+
+    fn persist_selected_profile(&mut self) {
+        let Ok(state) = &self.state else { return };
+        if self.profiles[self.selected].history.is_some() {
+            return;
+        }
+        let has_valid_pair = self
+            .preview
+            .pairs
+            .iter()
+            .all(|p| !p.source.trim().is_empty() && !p.destination.trim().is_empty());
+        if !has_valid_pair {
+            return;
+        }
+        let profile = self
+            .preview
+            .to_profile(self.profiles[self.selected].name.clone());
+        if let Ok(store) = ProfileStore::open(&state.root)
+            && let Ok(saved) = store.save(self.profiles[self.selected].id.as_deref(), &profile)
+        {
+            self.profiles[self.selected].id = Some(saved.id.clone());
+            let _ = store.record_recent(&saved.id);
+        }
+    }
+
+    fn open_history(&mut self) {
+        let Ok(state) = &self.state else { return };
+        let runs = HistoryStore::open(&state.root)
+            .and_then(|h| h.list_runs(50))
+            .unwrap_or_default();
+        self.dialog = Some(Dialog::History(runs));
+    }
+
+    fn handle_shortcuts_and_drops(&mut self, ctx: &egui::Context) {
+        if self.dialog.is_some() {
+            return;
+        }
+        // Drag-and-drop folders onto the workspace.
+        let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| p.is_dir())
+                .collect()
+        });
+        for dir in dropped {
+            if let Ok(text) = dir.into_os_string().into_string() {
+                if let Some(pair) = self
+                    .preview
+                    .pairs
+                    .iter_mut()
+                    .find(|p| p.source.trim().is_empty())
+                {
+                    pair.source = text;
+                } else if let Some(pair) = self
+                    .preview
+                    .pairs
+                    .iter_mut()
+                    .find(|p| p.destination.trim().is_empty())
+                {
+                    pair.destination = text;
+                } else {
+                    self.preview.pairs.push(sample::Pair {
+                        source: text,
+                        ..Default::default()
+                    });
+                }
+                self.preview.invalidate();
+            }
+        }
+
+        // Global keyboard shortcuts when no modal is open.
+        if ctx.input_mut(|i| {
+            i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND,
+                egui::Key::N,
+            ))
+        }) {
+            self.dialog = Some(Dialog::NewProfile(String::new()));
+        } else if ctx.input_mut(|i| {
+            i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND,
+                egui::Key::Comma,
+            ))
+        }) {
+            if let Ok(st) = &self.state {
+                self.settings_draft = dialogs::SettingsDraft::from_settings(&st.settings);
+            }
+            self.dialog = Some(Dialog::Settings);
+        } else if ctx.input_mut(|i| {
+            i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND,
+                egui::Key::H,
+            ))
+        }) {
+            self.open_history();
+        } else if ctx.input_mut(|i| {
+            i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::NONE,
+                egui::Key::F5,
+            )) || i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND,
+                egui::Key::R,
+            ))
+        }) && self.preview.included() > 0
+        {
+            self.start_scan(ctx, Default::default());
         }
     }
 
@@ -143,6 +309,7 @@ impl Desktop {
         }
         self.poll_scan(ui.ctx());
         self.poll_transfer(ui.ctx());
+        self.handle_shortcuts_and_drops(ui.ctx());
         if let Some(view) = &mut self.preview.scan
             && let Err(message) = view.poll(ui.ctx())
         {

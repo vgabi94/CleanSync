@@ -1,0 +1,160 @@
+{
+  "name": "get_sync_history",
+  "description": "List recent synchronization runs, optionally filtered by profile name or ID.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "limit": {
+        "description": "Maximum number of runs to return (1..=200, default 20).",
+        "format": "uint16",
+        "maximum": 200,
+        "minimum": 1,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "profile": {
+        "description": "Optional profile name or ID to filter history.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "type": "object"
+  },
+  "outputSchema": {
+    "$defs": {
+      "HistoryRunItem": {
+        "properties": {
+          "bytes_copied": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "completed_at_unix_s": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "copied_files": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deleted_files": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "failed_count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/$defs/SyncMode"
+          },
+          "outcome": {
+            "$ref": "#/$defs/RunOutcome"
+          },
+          "plan_id": {
+            "type": "string"
+          },
+          "profile_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "profile_name": {
+            "type": "string"
+          },
+          "started_at_unix_s": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/$defs/JobState"
+          }
+        },
+        "required": [
+          "job_id",
+          "plan_id",
+          "profile_id",
+          "profile_name",
+          "mode",
+          "state",
+          "outcome",
+          "started_at_unix_s",
+          "completed_at_unix_s",
+          "copied_files",
+          "deleted_files",
+          "failed_count",
+          "bytes_copied"
+        ],
+        "type": "object"
+      },
+      "JobState": {
+        "enum": [
+          "running",
+          "completed",
+          "cancelled",
+          "interrupted"
+        ],
+        "type": "string"
+      },
+      "RunOutcome": {
+        "enum": [
+          "success",
+          "warning",
+          "error",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "SyncMode": {
+        "enum": [
+          "update",
+          "mirror",
+          "two_way",
+          "custom"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "runs": {
+        "items": {
+          "$ref": "#/$defs/HistoryRunItem"
+        },
+        "type": "array"
+      },
+      "schema_version": {
+        "const": 1,
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "schema_version",
+      "runs"
+    ],
+    "type": "object"
+  },
+  "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true
+  }
+}
