@@ -37,6 +37,15 @@ the paths it describes.
 | N04 | `folder_fields_fit_and_browse_buttons_are_named` | At 100%, 150% and 200% in both system themes the fields align, stay 28 points high and fit the row. The accessibility tree identifies each browse button. | Windows, Linux, macOS |
 | N04 | `vector_button_responds_to_pointer_and_keyboard` | A real icon button activates on click and on Enter after focus. | Windows, Linux, macOS |
 | N04 | `icon_has_transparent_edges_and_all_windows_sizes` | Decode the window icon, check transparency and check the eight Windows icon directory entries. | Windows, Linux, macOS |
+| N05 | `desktop_reflows_without_changing_the_comparison` | Six target window sizes at three scales retain equal path widths, toolbar size, comparison totals and the expected sidebar state. | Windows, Linux, macOS |
+| N05 | `drawer_has_the_same_profiles_and_independent_log_buttons` | Both layouts expose the eight named examples, seven log actions, Settings and About. | Windows, Linux, macOS |
+| N05 | `tabs_and_folder_expansion_preserve_counts` | Tab counts are 8, 14, 2 and 6. Folding retains totals and excluding a pair removes its rows. | Windows, Linux, macOS |
+| N05 | `virtual_table_reaches_last_page_with_bounded_widgets` | A million synthetic files use an empty backing list. On first, middle and last pages at 560 points high, at most 16 rows are requested and the entire window has fewer than 300 accessibility nodes. | Windows, Linux, macOS |
+| N05 | `review_controls_share_tree_and_invalidate_stale_results` | Pointer clicks switch tabs, fold and expand from opposite sides, disable both operations with no included pairs, and refresh a valid selection. | Windows, Linux, macOS |
+| N05 | `drawer_log_and_settings_open_without_switching_profiles` | Opening another profile's report preserves selection. The drawer opens Settings, the stress checkbox works and About opens after widening. | Windows, Linux, macOS |
+| N05 | `resize_preserves_tab_positions_and_editing_focus` | Returning to a scrolled tab after changing row height retains its place. Stacking the fields preserves focus and the full Unicode path during editing. | Windows, Linux, macOS |
+| N05 | `drag_handles_resize_independently` | Dragging the pair, table and sidebar dividers changes only the intended dimension and ignores pointer motion before the press. | Windows, Linux, macOS |
+| N05 | `layout_round_trip_merges_preferences_and_rejects_newer_schema` | Portable layout changes survive reopening without overwriting a concurrent opt-out or unrelated keys. Out-of-range dimensions are clamped and a newer settings schema stops the write. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 
@@ -57,6 +66,21 @@ icon in the window and in Windows Explorer. Inspect both themes at 100%,
 two native pickers, cancellation with existing text, keyboard focus,
 temporary exclusion, mode selection and both scrollable font notices.
 Keep screenshots in the ignored design directory.
+
+## N05 desktop review
+
+Run the GUI tests above and `cargo test --locked -p cleansync-api --lib`.
+Use an isolated release copy for native checks. Compare the wide and compact
+windows at 1120 × 660 and 760 × 560 against the design references. Check the
+drawer, overdue ages, warning and error icons, default exclusion example and
+the deletion tooltips. Try a long path, resize across the sidebar threshold,
+and check that the folder editor still scrolls with the buttons in reach.
+
+Enable the million-file sample in Settings. Scroll, switch tabs and return,
+then press End to reach `document-1000000.txt`. Resize the panels, close
+and relaunch. Check that the layout returns and the sample resets. The
+bounded-row test measures virtualization, not native frame timing or disk
+throughput. No real scan, log lookup or synchronization is exercised.
 
 ## Isolated fixtures
 

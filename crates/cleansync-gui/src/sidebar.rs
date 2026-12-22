@@ -1,0 +1,213 @@
+use super::*;
+use egui::{Align2, FontId, Role, ScrollArea};
+use sample::{Outcome, Pair};
+
+impl Desktop {
+    pub(super) fn select(&mut self, index: usize) {
+        self.selected = index;
+        self.preview = Preview::default();
+        if index == 0 {
+            self.preview.pairs[1].excluded = false;
+        } else {
+            self.preview.pairs = vec![Pair::named(&self.profiles[index])];
+        }
+        self.preview.ready = false;
+        self.drawer = false;
+        self.table.reset_scroll();
+    }
+
+    pub(super) fn sidebar(&mut self, ui: &mut Ui, drawer: bool) {
+        let bounds = ui.max_rect();
+        let x = bounds.left();
+        let y = bounds.top();
+        let w = bounds.width();
+        let right = bounds.right();
+        let age_right = right - 54.;
+        let log_x = right - 27.;
+        ui.painter().rect_filled(bounds, 0, ui.visuals().panel_fill);
+        title(
+            ui,
+            rect(x + 20., y, 180., 64.),
+            "CleanSync",
+            22.,
+            accent(ui),
+        );
+        let close = rect(right - 43., y + 16., 32., 32.);
+        let name = if drawer {
+            "Close profiles"
+        } else {
+            "Collapse profiles"
+        };
+        let button = hit(ui, close, Role::Button, name);
+        tip(&button, name);
+        (if drawer { Icon::Close } else { Icon::Back }).draw(ui, close.center(), muted(ui));
+        if button.clicked() {
+            if drawer {
+                self.drawer = false;
+            } else {
+                self.collapsed = true;
+            }
+        }
+
+        let head = rect(x + 19., y + 62., w - 36., 35.);
+        title(ui, head, "Profiles", 12., muted(ui));
+        text(
+            ui,
+            rect(age_right - 75., head.top(), 75., 35.),
+            Align2::RIGHT_CENTER,
+            "Last sync",
+            theme::bold(12.),
+            muted(ui),
+        );
+        text(
+            ui,
+            rect(log_x - 20., head.top(), 40., 35.),
+            Align2::CENTER_CENTER,
+            "Log",
+            theme::bold(12.),
+            muted(ui),
+        );
+        rule(ui, head);
+
+        let list = rect(x + 9., y + 103., w - 18., bounds.height() - 198.);
+        let mut list_ui = child(ui, list);
+        list_ui.spacing_mut().item_spacing.y = 0.;
+        ScrollArea::vertical()
+            .id_salt("profiles")
+            .auto_shrink([false, false])
+            .show(&mut list_ui, |ui| {
+                for index in 0..self.profiles.len() {
+                    let row = ui
+                        .allocate_space(vec2(list.width(), 38.))
+                        .1
+                        .shrink2(vec2(0., 1.));
+                    let profile = PROFILES.get(index);
+                    let name = &self.profiles[index];
+                    let age = profile.map_or("Never", |p| p.age);
+                    let overdue = profile.is_some_and(|p| p.overdue);
+                    let outcome = profile.map_or(Outcome::Never, |p| p.log);
+                    let selected = index == self.selected;
+                    let mut row_ui = child(ui, row);
+                    let select = hit(
+                        &mut row_ui,
+                        rect(row.left(), row.top(), row.width() - 34., row.height()),
+                        Role::Button,
+                        &format!("{name}, last sync {age}"),
+                    );
+                    if selected || select.hovered() {
+                        ui.painter().rect_filled(
+                            row.shrink(1.),
+                            6,
+                            if selected {
+                                color(ui, 0xdce9ff, 0x243f65)
+                            } else {
+                                tint(ui)
+                            },
+                        );
+                    }
+                    let font = if selected {
+                        theme::bold(14.)
+                    } else {
+                        FontId::proportional(14.)
+                    };
+                    let title_rect = rect(x + 19., row.top(), w - 150., row.height());
+                    text(
+                        ui,
+                        title_rect,
+                        Align2::LEFT_CENTER,
+                        &fit(ui, name, &font, title_rect.width()),
+                        font,
+                        if selected { accent(ui) } else { ink(ui) },
+                    );
+                    text(
+                        ui,
+                        rect(age_right - 72., row.top(), 72., row.height()),
+                        Align2::RIGHT_CENTER,
+                        age,
+                        if overdue {
+                            theme::bold(13.)
+                        } else {
+                            FontId::proportional(13.)
+                        },
+                        if overdue {
+                            ui.visuals().error_fg_color
+                        } else {
+                            muted(ui)
+                        },
+                    );
+                    tip(
+                        &select,
+                        &format!(
+                            "{name} · Last sync {age}{}",
+                            if overdue { " · Overdue" } else { "" }
+                        ),
+                    );
+                    let (icon, status) = match outcome {
+                        Outcome::Success => (Icon::Success, "Completed successfully"),
+                        Outcome::Warning => (Icon::Warning, "Completed with warnings"),
+                        Outcome::Error => (Icon::Error, "Completed with errors"),
+                        Outcome::Never => (Icon::Dash, "No log"),
+                    };
+                    let log = rect(log_x - 14., row.center().y - 14., 28., 28.);
+                    icon.draw(ui, log.center(), muted(ui));
+                    if outcome != Outcome::Never {
+                        let info = format!("{name} · {age} · {status}");
+                        let response = hit(&mut row_ui, log, Role::Button, &info);
+                        tip(&response, &info);
+                        if response.clicked() {
+                            self.dialog = Some(Dialog::Message("Sample run report".into(), info));
+                        }
+                    }
+                    if select.clicked() {
+                        if !selected {
+                            self.select(index);
+                        }
+                        self.drawer = false;
+                    }
+                }
+                if ui
+                    .add(
+                        egui::Button::new((
+                            Icon::Plus.atom(),
+                            egui::RichText::new("New profile").font(theme::bold(14.)),
+                        ))
+                        .frame(false),
+                    )
+                    .clicked()
+                {
+                    self.dialog = Some(Dialog::NewProfile(String::new()));
+                }
+            });
+        for (i, (icon, label)) in [(Icon::Settings, "Settings"), (Icon::Info, "About")]
+            .into_iter()
+            .enumerate()
+        {
+            let row = rect(
+                x + 10.,
+                bounds.bottom() - 97. + i as f32 * 38.,
+                w - 20.,
+                36.,
+            );
+            let response = hit(ui, row, Role::Button, label);
+            if response.hovered() {
+                ui.painter().rect_filled(row.shrink(1.), 5, tint(ui));
+            }
+            icon.draw(ui, row.left_center() + vec2(18., 0.), muted(ui));
+            text(
+                ui,
+                row.translate(vec2(37., 0.)),
+                Align2::LEFT_CENTER,
+                label,
+                FontId::proportional(14.),
+                muted(ui),
+            );
+            if response.clicked() {
+                self.dialog = Some(if i == 0 {
+                    Dialog::Settings
+                } else {
+                    Dialog::About
+                });
+            }
+        }
+    }
+}

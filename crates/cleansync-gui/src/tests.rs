@@ -42,13 +42,14 @@ fn folder_fields_fit_and_browse_buttons_are_named() {
     let ctx = Context::default();
     theme::install(&ctx);
     ctx.enable_accesskit();
-    let mut preview = PairPreview::default();
+    let mut preview = Preview::default();
+    preview.pairs.truncate(1);
     for scale in [1., 1.5, 2.] {
         for theme in [Theme::Light, Theme::Dark] {
             let frame = render_ui(&ctx, input(scale, theme), |ui| {
                 assert_eq!(ui.visuals().dark_mode, theme == Theme::Dark);
                 let width = ui.available_width();
-                preview.show(ui);
+                workspace::pair_list(ui, ui.max_rect(), &mut preview.pairs, true);
                 assert!(ui.min_rect().width() <= width + 1.);
             });
             assert_eq!(frame.pixels_per_point, scale);
@@ -129,4 +130,323 @@ fn icon_has_transparent_edges_and_all_windows_sizes() {
         let offset = 6 + 16 * i;
         assert_eq!(ico[offset..offset + 2], [size, size]);
     }
+}
+
+fn desktop() -> (Context, Desktop) {
+    let ctx = Context::default();
+    theme::install(&ctx);
+    ctx.enable_accesskit();
+    let app = Desktop::new(Ok(PortableState {
+        root: "sandbox".into(),
+        settings: cleansync_api::Settings {
+            check_for_updates_on_startup: true,
+            desktop: DesktopLayout::default(),
+        },
+    }));
+    (ctx, app)
+}
+
+fn window(
+    ctx: &Context,
+    app: &mut Desktop,
+    width: f32,
+    height: f32,
+    scale: f32,
+    events: Vec<Event>,
+) -> egui::FullOutput {
+    let mut input = input(scale, Theme::Light);
+    input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(width, height)));
+    input.events = events;
+    render_ui(ctx, input, |ui| app.content(ui))
+}
+
+#[test]
+fn desktop_reflows_without_changing_the_comparison() {
+    let (ctx, mut app) = desktop();
+    app.profiles[0] = "A very long project name ".repeat(5);
+    app.preview.pairs[0].source = "D:/東京/文書/".repeat(12);
+    let initial = app.preview.rows().totals;
+    for scale in [1., 1.5, 2.] {
+        for (w, h) in [
+            (760., 560.),
+            (900., 540.),
+            (980., 560.),
+            (996., 540.),
+            (1120., 660.),
+            (1440., 900.),
+        ] {
+            let frame = window(&ctx, &mut app, w, h, scale, vec![]);
+            let nodes = frame.platform_output.accesskit_update.unwrap().nodes;
+            let labels = |label: &str| {
+                nodes
+                    .iter()
+                    .find(|(_, n)| n.label() == Some(label))
+                    .map(|(_, n)| n.bounds().unwrap())
+            };
+            assert_eq!(labels("Open profiles").is_some(), w < 996.);
+            assert_eq!(labels("About").is_some(), w >= 996.);
+            for label in ["Compare", "Synchronize"] {
+                let b = labels(label).unwrap();
+                assert!(
+                    (b.width() - 130.).abs() < 1. && b.x1 <= w as f64,
+                    "{w} {label}: {b:?}"
+                );
+            }
+            let left = labels("Source for pair 1").unwrap();
+            let right = labels("Destination for pair 1").unwrap();
+            assert!((left.width() - right.width()).abs() < 1.);
+            assert!(left.x1 < right.x0 && right.x1 < w as f64);
+            assert!(!app.table.visible.is_empty());
+            assert_eq!(app.preview.rows().totals, initial);
+        }
+    }
+    app.collapsed = true;
+    assert!(!app.sidebar_visible(1440.));
+    app.collapsed = false;
+    app.sidebar_width = 350.;
+    assert!(!app.sidebar_visible(1057.));
+    assert!(app.sidebar_visible(1058.));
+}
+
+#[test]
+fn drawer_has_the_same_profiles_and_independent_log_buttons() {
+    let (ctx, mut app) = desktop();
+    for width in [1120., 760.] {
+        app.drawer = width < 996.;
+        let _ = window(&ctx, &mut app, width, 560., 1., vec![]);
+        let nodes = window(&ctx, &mut app, width, 560., 1., vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes;
+        for profile in PROFILES {
+            let find = |prefix: &str| {
+                nodes
+                    .iter()
+                    .any(|(_, node)| node.label().is_some_and(|s| s.starts_with(prefix)))
+            };
+            assert!(
+                find(&format!("{}, last sync {}", profile.name, profile.age)),
+                "{} {width}",
+                profile.name
+            );
+            assert_eq!(
+                find(&format!("{} ·", profile.name)),
+                profile.log != sample::Outcome::Never
+            );
+        }
+        for item in ["Settings", "About"] {
+            assert!(nodes.iter().any(|(_, node)| node.label() == Some(item)));
+        }
+    }
+}
+
+#[test]
+fn virtual_table_reaches_last_page_with_bounded_widgets() {
+    let (ctx, mut app) = desktop();
+    app.preview.large = true;
+    assert!(app.preview.rows().items.is_empty());
+    assert_eq!(app.preview.rows().len(), sample::MILLION);
+    for (width, h) in [(1120., 26.), (760., 25.)] {
+        for start in [0, 500_000, 999_999] {
+            let events = if start == 500_000 {
+                app.table.jump = Some(start as f32 * h);
+                vec![]
+            } else {
+                vec![Event::Key {
+                    key: if start == 0 { Key::Home } else { Key::End },
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }]
+            };
+            let out = window(&ctx, &mut app, width, 560., 1., events);
+            assert!(
+                app.table.visible.contains(&start),
+                "{:?} {start}",
+                app.table.visible
+            );
+            assert!(app.table.visible.len() <= 16);
+            assert!(out.platform_output.accesskit_update.unwrap().nodes.len() < 300);
+        }
+    }
+}
+
+#[test]
+fn tabs_and_folder_expansion_preserve_counts() {
+    let mut preview = Preview::default();
+    let totals = preview.rows().totals;
+    assert_eq!(totals.kb, 45);
+    for ((tab, _), count) in sample::TABS.into_iter().zip([8, 14, 2, 6]) {
+        preview.tab = tab;
+        assert_eq!(preview.rows().totals.count(tab), count);
+        assert_eq!(preview.rows().totals, totals);
+    }
+    preview.tab = sample::Tab::Changes;
+    let expanded = preview.rows().len();
+    preview.folded.insert((0, "src"));
+    assert!(preview.rows().len() < expanded);
+    assert_eq!(preview.rows().totals, totals);
+    preview.pairs[0].excluded = true;
+    assert_eq!(preview.rows().len(), 0);
+    preview.pairs[1].excluded = false;
+    assert_eq!(preview.rows().len(), expanded);
+}
+
+fn click(ctx: &Context, app: &mut Desktop, width: f32, label: &str, index: usize) {
+    // Let modal areas settle before using the accessibility bounds.
+    let render = |app: &mut Desktop, events| window(ctx, app, width, 560., 1., events);
+    let _ = render(app, vec![]);
+    let nodes = render(app, vec![])
+        .platform_output
+        .accesskit_update
+        .unwrap()
+        .nodes;
+    let bounds = nodes
+        .iter()
+        .filter(|(_, n)| n.label() == Some(label))
+        .nth(index)
+        .unwrap_or_else(|| panic!("missing {label}"))
+        .1
+        .bounds()
+        .unwrap();
+    let pos = egui::pos2(
+        (bounds.x0 + bounds.x1) as f32 * 0.5,
+        (bounds.y0 + bounds.y1) as f32 * 0.5,
+    );
+    let pointer = |pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let _ = render(app, vec![Event::PointerMoved(pos), pointer(true)]);
+    let _ = render(app, vec![pointer(false)]);
+}
+
+#[test]
+fn review_controls_share_tree_and_invalidate_stale_results() {
+    let (ctx, mut app) = desktop();
+    let totals = app.preview.rows().totals;
+    for (tab, label) in sample::TABS.into_iter().cycle().skip(1).take(4) {
+        click(
+            &ctx,
+            &mut app,
+            1120.,
+            &format!("{label} {}", totals.count(tab)),
+            0,
+        );
+        assert_eq!(app.preview.tab, tab);
+        assert_eq!(app.preview.rows().totals, totals);
+    }
+    click(&ctx, &mut app, 1120., "Collapse src", 1);
+    assert!(app.preview.folded.contains(&(0, "src")));
+    click(&ctx, &mut app, 1120., "Expand src", 0);
+    assert!(app.preview.folded.is_empty());
+    click(&ctx, &mut app, 1120., "Exclude pair 1 for this run", 0);
+    assert_eq!(app.preview.included(), 0);
+    assert!(!app.preview.ready);
+    click(&ctx, &mut app, 1120., "Compare", 0);
+    click(&ctx, &mut app, 1120., "Synchronize", 0);
+    assert!(app.dialog.is_none() && !app.preview.ready);
+    click(&ctx, &mut app, 1120., "Exclude pair 2 for this run", 0);
+    click(&ctx, &mut app, 1120., "Compare", 0);
+    assert!(app.preview.ready && app.preview.pairs[0].excluded);
+    assert_eq!(app.preview.rows().totals, totals);
+}
+
+#[test]
+fn drawer_log_and_settings_open_without_switching_profiles() {
+    let (ctx, mut app) = desktop();
+    click(&ctx, &mut app, 760., "Open profiles", 0);
+    assert!(app.drawer);
+    click(
+        &ctx,
+        &mut app,
+        760.,
+        "Photos · 4 days · Completed with errors",
+        0,
+    );
+    assert_eq!(app.selected, 0);
+    assert!(!app.drawer);
+    assert!(matches!(app.dialog, Some(Dialog::Message(..))));
+    click(&ctx, &mut app, 760., "Done", 0);
+    assert!(app.dialog.is_none());
+    click(&ctx, &mut app, 760., "Open profiles", 0);
+    click(&ctx, &mut app, 760., "Settings", 0);
+    assert!(matches!(app.dialog, Some(Dialog::Settings)));
+    click(&ctx, &mut app, 760., "Preview 1,000,000 sample files", 0);
+    click(&ctx, &mut app, 760., "Done", 0);
+    assert_eq!(app.preview.rows().len(), sample::MILLION);
+    click(&ctx, &mut app, 1120., "About", 0);
+    assert!(matches!(app.dialog, Some(Dialog::About)));
+}
+
+#[test]
+fn resize_preserves_tab_positions_and_editing_focus() {
+    let (ctx, mut app) = desktop();
+    app.preview.large = true;
+    app.table.jump = Some(500_000. * 26.);
+    let _ = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    click(&ctx, &mut app, 1120., "All files 1000000", 0);
+    let _ = window(&ctx, &mut app, 760., 560., 1., vec![]);
+    assert!(app.table.visible.contains(&0));
+    click(&ctx, &mut app, 760., "Changes 1000000", 0);
+    let _ = window(&ctx, &mut app, 760., 560., 1., vec![]);
+    assert!(
+        app.table.visible.contains(&500_000),
+        "{:?}",
+        app.table.visible
+    );
+
+    app.preview.pairs[0].source = "D:/東京/文書/".repeat(12);
+    click(&ctx, &mut app, 1120., "Source for pair 1", 0);
+    let old = ctx.memory(|m| m.focused()).unwrap();
+    let _ = window(
+        &ctx,
+        &mut app,
+        520.,
+        440.,
+        1.,
+        vec![Event::Text("!".into())],
+    );
+    assert_eq!(ctx.memory(|m| m.focused()), Some(old));
+    let source = &app.preview.pairs[0].source;
+    assert!(source.contains('!'));
+    assert_eq!(source.replace('!', ""), "D:/東京/文書/".repeat(12));
+}
+
+#[test]
+fn drag_handles_resize_independently() {
+    let (ctx, mut app) = desktop();
+    app.preview
+        .pairs
+        .extend([sample::Pair::default(), sample::Pair::default()]);
+    let drag = |app: &mut Desktop, x, y, delta| {
+        let start = egui::pos2(x, y);
+        let end = start + delta;
+        let pointer = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for events in [
+            vec![],
+            vec![Event::PointerMoved(start), pointer(start, true)],
+            vec![Event::PointerMoved(end)],
+            vec![pointer(end, false)],
+        ] {
+            let _ = window(&ctx, app, 1120., 660., 1., events);
+        }
+    };
+    drag(&mut app, 704., 146., vec2(0., 34.));
+    assert_eq!(app.pairs_height, 96.);
+    drag(&mut app, 666., 273., vec2(-20., 0.));
+    assert_eq!(app.table.split, -20.);
+    drag(&mut app, 288., 300., vec2(30., 0.));
+    assert_eq!(app.sidebar_width, 318.);
+    assert_eq!(app.pairs_height, 96.);
+    assert_eq!(app.table.split, -20.);
 }

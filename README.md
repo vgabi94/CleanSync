@@ -5,10 +5,10 @@ server share one executable.
 
 **Current status.** The development build includes a desktop preview, CLI
 help, version output and an MCP connection with initialization and ping.
-Use the preview to try the native folder pickers, exclusion checkbox, mode
-controls and themes. These choices last for the current session only.
-File comparison, synchronization, agent tools and update checks are still
-in development.
+The desktop shows a **synthetic comparison**. Compare refreshes the sample
+and Synchronize opens a summary. Neither action scans or changes your files.
+Real comparison, synchronization, agent tools and update checks are still in
+development.
 
 ## Build and run
 
@@ -61,10 +61,27 @@ opt-outs and unrelated settings. Invalid or newer settings stop startup and
 leave the original file intact. The persistent `settings.lock` file can stay in
 place between launches.
 
+## Try the desktop preview
+
+- Resize the window below 996 logical points at the default sidebar width.
+  The menu beside the profile name opens the profile drawer. Click a log
+  icon to inspect an example outcome without changing profiles.
+- Edit paths or toggle **Exclude**, then click **Compare**. Try folding a
+  folder on either side, changing tabs and opening a row in **Ignored**.
+  **Filters** contains the sample Git and extra exclusion controls.
+- Drag the sidebar edge, the handle below the pairs, or the divider to the
+  left of the Action heading. On exit, CleanSync saves the window size,
+  panel sizes, manual collapse and column split in portable settings.
+  The window reopens centered. Preview profiles, paths, exclusions and
+  theme overrides are temporary.
+- In **Settings**, enable **Preview 1,000,000 sample files** and select
+  **Done**. Scroll the table, or use **Home** and **End** to jump to the
+  first and last pages. The app generates the visible rows on demand.
+
 ## Desktop assets
 
 The desktop follows the system theme by default. Choose Light or Dark in
-the appearance menu to override it. The executable carries its fonts, notices
+**Settings → Appearance** to override it. The executable carries its fonts, notices
 and window icon. No assets directory or installed fonts are required at runtime.
 
 - [IBM Plex Sans](https://github.com/IBM/plex) Regular and Bold use the
@@ -72,7 +89,7 @@ and window icon. No assets directory or installed fonts are required at runtime.
 - [Droid Sans Fallback Full](https://android.googlesource.com/platform/frameworks/base/+/android-14.0.0_r1/data/fonts/)
   supplies additional glyphs for Chinese and Japanese filenames under the
   [Apache 2.0 license](assets/fonts/Droid-NOTICE.txt). Glyph coverage is partial.
-  Open **Font licenses** in the app to read both notices.
+  Open **About** in the app to read both font notices.
 - The [icon master](assets/icon/cleansync.svg) comes from the approved
   384-point FigCraft artwork. The desktop uses its [256-pixel PNG](assets/icon/cleansync.png).
   Native Windows builds also embed a [multi-size ICO](assets/icon/cleansync.ico)

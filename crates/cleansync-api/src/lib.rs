@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 mod portable;
-pub use portable::{PortableState, Settings};
+pub use portable::{DesktopLayout, PortableState, Settings};
 
 pub use cleansync_core::{
     Action, CancellationToken, Comparison, CopyConcurrency, DeletionPolicy, EntryKey, EntryKind,

@@ -8,3 +8,4 @@ publish.workspace = true
 cleansync-api.workspace = true
 eframe.workspace = true
 rfd.workspace = true
+tracing.workspace = true

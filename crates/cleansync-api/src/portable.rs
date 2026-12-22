@@ -10,9 +10,80 @@ use toml_edit::{DocumentMut, value};
 
 const SETTINGS_VERSION: i64 = 1;
 
+/// Logical points, independent of the current display's scale factor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DesktopLayout {
+    pub width: f32,
+    pub height: f32,
+    pub sidebar_width: f32,
+    pub collapsed: bool,
+    pub pairs_height: f32,
+    pub column_offset: f32,
+}
+
+impl Default for DesktopLayout {
+    fn default() -> Self {
+        Self {
+            width: 1120.,
+            height: 660.,
+            sidebar_width: 288.,
+            collapsed: false,
+            pairs_height: 62.,
+            column_offset: 0.,
+        }
+    }
+}
+
+impl DesktopLayout {
+    fn read(doc: &DocumentMut) -> Self {
+        let defaults = Self::default();
+        let Some(table) = doc.get("desktop") else {
+            return defaults;
+        };
+        let points = |name: &str, fallback| {
+            table
+                .get(name)
+                .and_then(|v| v.as_integer())
+                .map_or(fallback, |n| n as f32)
+        };
+        Self {
+            width: points("width", defaults.width).clamp(520., 32768.),
+            height: points("height", defaults.height).clamp(440., 32768.),
+            sidebar_width: points("sidebar_width", defaults.sidebar_width).clamp(256., 380.),
+            collapsed: table
+                .get("collapsed")
+                .and_then(|v| v.as_bool())
+                .unwrap_or_default(),
+            pairs_height: points("pairs_height", defaults.pairs_height).clamp(28., 32768.),
+            column_offset: points("column_offset", 0.).clamp(-16384., 16384.),
+        }
+    }
+
+    fn write(self, doc: &mut DocumentMut) -> io::Result<()> {
+        let desktop = doc
+            .entry("desktop")
+            .or_insert(toml_edit::Item::Table(Default::default()));
+        let table = desktop
+            .as_table_like_mut()
+            .ok_or_else(|| invalid("expected desktop table"))?;
+        for (key, n) in [
+            ("width", self.width),
+            ("height", self.height),
+            ("sidebar_width", self.sidebar_width),
+            ("pairs_height", self.pairs_height),
+            ("column_offset", self.column_offset),
+        ] {
+            table.insert(key, value(n.round() as i64));
+        }
+        table.insert("collapsed", value(self.collapsed));
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 pub struct Settings {
     pub check_for_updates_on_startup: bool,
+    pub desktop: DesktopLayout,
 }
 
 #[derive(Debug)]
@@ -51,6 +122,14 @@ impl PortableState {
         let settings = load_settings(&root)?;
         Ok((Self { root, settings }, log))
     }
+
+    pub fn save_layout(&self, layout: DesktopLayout) -> io::Result<()> {
+        if self.settings.desktop != layout {
+            // Merge with the current document under the same lock as startup.
+            settings_transaction(&self.root, Some(layout))?;
+        }
+        Ok(())
+    }
 }
 
 fn invalid(message: impl std::fmt::Display) -> io::Error {
@@ -61,6 +140,10 @@ fn invalid(message: impl std::fmt::Display) -> io::Error {
 }
 
 fn load_settings(root: &Path) -> io::Result<Settings> {
+    settings_transaction(root, None)
+}
+
+fn settings_transaction(root: &Path, layout: Option<DesktopLayout>) -> io::Result<Settings> {
     // Lock a stable sibling because replacing settings changes its file identity.
     // The OS releases this lock even when a process exits during migration.
     let lock = File::options()
@@ -97,16 +180,21 @@ fn load_settings(root: &Path) -> io::Result<Settings> {
             .as_bool()
             .ok_or_else(|| invalid("expected boolean check_for_updates_on_startup"))?,
     };
-    if version == 0 {
+    if version == 0 || layout.is_some() {
         if read_only {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "settings.toml is read-only and requires migration",
+                "settings.toml is read-only",
             ));
         }
-        doc["schema_version"] = value(SETTINGS_VERSION);
-        if !doc.contains_key("check_for_updates_on_startup") {
-            doc["check_for_updates_on_startup"] = value(check_for_updates_on_startup);
+        if version == 0 {
+            doc["schema_version"] = value(SETTINGS_VERSION);
+            if !doc.contains_key("check_for_updates_on_startup") {
+                doc["check_for_updates_on_startup"] = value(check_for_updates_on_startup);
+            }
+        }
+        if let Some(layout) = layout {
+            layout.write(&mut doc)?;
         }
         // Validate first, then replace in one step on the same filesystem.
         let mut staged = NamedTempFile::new_in(root)?;
@@ -116,12 +204,47 @@ fn load_settings(root: &Path) -> io::Result<Settings> {
     }
     Ok(Settings {
         check_for_updates_on_startup,
+        desktop: DesktopLayout::read(&doc),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_round_trip_merges_preferences_and_rejects_newer_schema() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("settings.toml");
+        let (state, _) = PortableState::open(dir.path().into())?;
+        let layout = DesktopLayout {
+            width: 900.,
+            height: 540.,
+            sidebar_width: 367.,
+            collapsed: true,
+            pairs_height: 120.,
+            column_offset: -50.,
+        };
+        fs::write(
+            &path,
+            "schema_version = 1\ncheck_for_updates_on_startup = false\n[desktop]\nzoom = 2\n",
+        )?;
+        state.save_layout(layout)?;
+        let settings = load_settings(dir.path())?;
+        assert_eq!(settings.desktop, layout);
+        assert!(!settings.check_for_updates_on_startup);
+        assert!(fs::read_to_string(&path)?.contains("zoom = 2"));
+        fs::write(
+            &path,
+            "schema_version = 1\n[desktop]\nwidth = -200\nsidebar_width = 700\n",
+        )?;
+        let clamped = load_settings(dir.path())?.desktop;
+        assert_eq!((clamped.width, clamped.sidebar_width), (520., 380.));
+        fs::write(&path, "schema_version = 2\n")?;
+        assert!(state.save_layout(layout).is_err());
+        assert_eq!(fs::read_to_string(path)?, "schema_version = 2\n");
+        Ok(())
+    }
 
     #[test]
     fn concurrent_migration_preserves_opt_out_and_other_settings() -> io::Result<()> {

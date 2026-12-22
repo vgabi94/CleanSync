@@ -1,13 +1,20 @@
-//! Desktop interface for the CleanSync application API.
-
+//! Native desktop prototype. The fixture data never reaches a filesystem job.
 mod controls;
+mod dialogs;
+mod layout;
+mod sample;
+mod sidebar;
+mod table;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod workspace;
 
-use cleansync_api::{PortableState, SyncMode};
+use cleansync_api::{DesktopLayout, PortableState};
 use controls::Icon;
-use eframe::egui::{self, Align, Button, Frame, Layout, RichText, ScrollArea, Ui, Vec2, vec2};
+use eframe::egui::{self, Frame, Ui, Vec2, vec2};
+use layout::*;
+use sample::{PROFILES, Preview};
 
 fn app_icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon/cleansync.png"))
@@ -15,12 +22,16 @@ fn app_icon() -> egui::IconData {
 }
 
 pub fn run(state: Result<PortableState, String>) -> eframe::Result {
-    let icon = app_icon();
+    let layout = state
+        .as_ref()
+        .map(|s| s.settings.desktop)
+        .unwrap_or_default();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_icon(icon.clone())
-            .with_inner_size([548.0, 372.0])
-            .with_min_inner_size([380.0, 240.0]),
+            .with_icon(app_icon())
+            .with_title("CleanSync — Preview")
+            .with_inner_size([layout.width, layout.height])
+            .with_min_inner_size([520., 440.]),
         centered: true,
         persist_window: false,
         ..Default::default()
@@ -28,170 +39,149 @@ pub fn run(state: Result<PortableState, String>) -> eframe::Result {
     eframe::run_native(
         "CleanSync",
         options,
-        Box::new(move |cc| Ok(Box::new(Desktop::new(&cc.egui_ctx, state, icon)))),
+        Box::new(move |cc| {
+            theme::install(&cc.egui_ctx);
+            Ok(Box::new(Desktop::new(state)))
+        }),
     )
+}
+
+enum Dialog {
+    Settings,
+    About,
+    License(usize),
+    EditPairs,
+    Filters,
+    NewProfile(String),
+    Message(String, String),
 }
 
 struct Desktop {
     state: Result<PortableState, String>,
-    logo: egui::TextureHandle,
-    license: Option<usize>,
-    preview: PairPreview,
+    profiles: Vec<String>,
+    selected: usize,
+    preview: Preview,
+    normal_size: Vec2,
+    sidebar_width: f32,
+    collapsed: bool,
+    drawer: bool,
+    pairs_height: f32,
+    table: table::Table,
+    dialog: Option<Dialog>,
 }
 
 impl Desktop {
-    fn new(
-        ctx: &egui::Context,
-        state: Result<PortableState, String>,
-        icon: egui::IconData,
-    ) -> Self {
-        theme::install(ctx);
-        let logo = ctx.load_texture(
-            "CleanSync",
-            egui::ColorImage::from(icon),
-            Default::default(),
-        );
+    fn new(state: Result<PortableState, String>) -> Self {
+        let layout = state
+            .as_ref()
+            .map(|s| s.settings.desktop)
+            .unwrap_or_default();
+        let mut table = table::Table::default();
+        table.split = layout.column_offset;
         Self {
             state,
-            logo,
-            license: None,
-            preview: PairPreview::default(),
+            profiles: PROFILES.iter().map(|p| p.name.to_owned()).collect(),
+            selected: 0,
+            preview: Preview::default(),
+            normal_size: vec2(layout.width, layout.height),
+            sidebar_width: layout.sidebar_width,
+            collapsed: layout.collapsed,
+            drawer: false,
+            pairs_height: layout.pairs_height,
+            table,
+            dialog: None,
         }
     }
 
-    fn header(&self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.image((self.logo.id(), Vec2::splat(46.)));
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.;
-                ui.label(RichText::new("CleanSync").font(theme::bold(22.)));
-                ui.label(RichText::new(env!("CARGO_PKG_VERSION")).weak().small());
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), controls::appearance);
-        });
+    fn sidebar_visible(&self, width: f32) -> bool {
+        !self.collapsed && width >= self.sidebar_width + MIN_WORK
     }
 
     fn content(&mut self, ui: &mut Ui) {
-        if let Some(mut index) = self.license {
-            ui.horizontal_wrapped(|ui| {
-                if ui.add(Button::new((Icon::Back.atom(), "Back"))).clicked() {
-                    self.license = None;
-                }
-                for (i, (name, _)) in theme::LICENSES.iter().enumerate() {
-                    if ui.selectable_value(&mut index, i, *name).clicked() {
-                        self.license = Some(i);
-                    }
-                }
-            });
-            ui.separator();
-            ScrollArea::vertical().id_salt(index).show(ui, |ui| {
-                ui.label(theme::LICENSES[index].1);
+        if let Err(message) = &self.state {
+            Frame::new().inner_margin(24).show(ui, |ui| {
+                ui.heading("Unable to start CleanSync");
+                ui.label(message);
             });
             return;
         }
-        ScrollArea::vertical().show(ui, |ui| {
-            self.header(ui);
-            ui.add_space(10.);
-            Frame::new()
-                .fill(ui.visuals().window_fill)
-                .stroke(ui.visuals().window_stroke)
-                .corner_radius(8)
-                .inner_margin(16)
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    match &self.state {
-                        Ok(_) => self.preview.show(ui),
-                        Err(error) => {
-                            ui.colored_label(
-                                ui.visuals().error_fg_color,
-                                "Unable to start CleanSync",
-                            );
-                            ui.label(error);
-                        }
-                    }
+        let bounds = ui.max_rect();
+        let wide = self.sidebar_visible(bounds.width());
+        let mut work = bounds;
+        if wide {
+            self.drawer = false;
+            work.min.x += self.sidebar_width;
+            let side = rect(
+                bounds.left(),
+                bounds.top(),
+                self.sidebar_width,
+                bounds.height(),
+            );
+            self.sidebar(&mut child(ui, side), false);
+            let delta = splitter(
+                ui,
+                rect(side.right() - 3., side.top(), 6., side.height()),
+                true,
+                "profiles width",
+            );
+            self.sidebar_width = (self.sidebar_width + delta).clamp(256., 380.);
+        }
+        let mut workspace = child(ui, work);
+        workspace
+            .painter()
+            .rect_filled(work, 0, workspace.visuals().window_fill);
+        self.workspace(&mut workspace, !wide);
+
+        if self.drawer {
+            let id = egui::Id::unique("profile drawer");
+            let area = egui::Modal::default_area(id).anchor(egui::Align2::LEFT_TOP, Vec2::ZERO);
+            let modal = egui::Modal::new(id)
+                .area(area)
+                .frame(Frame::NONE.fill(ui.visuals().panel_fill))
+                .show(ui.ctx(), |ui| {
+                    ui.set_width(SIDEBAR);
+                    ui.set_height(bounds.height());
+                    self.sidebar(ui, true);
                 });
-            ui.add_space(6.);
-            if let Ok(state) = &self.state {
-                ui.label(
-                    RichText::new(format!("Portable data   {}", state.root.display()))
-                        .small()
-                        .weak(),
-                );
+            if modal.should_close() || self.dialog.is_some() {
+                self.drawer = false;
             }
-            if ui
-                .add(Button::new((Icon::Book.atom(), "Font licenses")).frame(false))
-                .clicked()
-            {
-                self.license = Some(0);
-            }
-        });
+        }
+        self.dialog(ui.ctx());
     }
 }
 
 impl eframe::App for Desktop {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        let zoom = ui.ctx().zoom_factor();
+        ui.input(|input| {
+            let view = input.viewport();
+            if view.maximized != Some(true)
+                && view.minimized != Some(true)
+                && view.fullscreen != Some(true)
+                && let Some(inner) = view.inner_rect
+                && inner.is_positive()
+            {
+                self.normal_size = inner.size() * zoom;
+            }
+        });
         egui::CentralPanel::default()
-            .frame(Frame::central_panel(ui.style()).inner_margin(20))
+            .frame(Frame::NONE)
             .show(ui, |ui| self.content(ui));
     }
-}
 
-/// Interactive control preview until the multi-pair review screen lands.
-/// Its fields never create a profile, scan a folder or start a job.
-#[derive(Default)]
-struct PairPreview {
-    source: String,
-    destination: String,
-    excluded: bool,
-    mode: SyncMode,
-}
-
-impl PairPreview {
-    fn show(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.heading("Folder pair");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.checkbox(&mut self.excluded, "Exclude");
-            });
-        });
-        ui.add_enabled_ui(!self.excluded, |ui| {
-            for (name, value) in [
-                ("Source", &mut self.source),
-                ("Destination", &mut self.destination),
-            ] {
-                ui.horizontal(|ui| {
-                    let label = ui
-                        .allocate_ui_with_layout(
-                            vec2(84., theme::CONTROL_HEIGHT),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                ui.set_min_width(84.);
-                                ui.label(name)
-                            },
-                        )
-                        .inner;
-                    controls::folder_field(ui, name, value).labelled_by(label.id);
-                });
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 16.;
-            for (mode, label) in [
-                (SyncMode::Update, "Update"),
-                (SyncMode::Mirror, "Mirror"),
-                (SyncMode::TwoWay, "Two-way"),
-            ] {
-                ui.scope(|ui| {
-                    if self.mode == mode {
-                        let accent = ui.visuals().hyperlink_color;
-                        ui.visuals_mut().widgets.inactive.fg_stroke.color = accent;
-                        ui.visuals_mut().widgets.inactive.bg_stroke.color = accent;
-                    }
-                    ui.radio_value(&mut self.mode, mode, label);
-                });
-            }
-        });
-        ui.separator();
-        ui.weak("Preview only. No files will be changed.");
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        if let Ok(state) = &self.state
+            && let Err(error) = state.save_layout(DesktopLayout {
+                width: self.normal_size.x.round(),
+                height: self.normal_size.y.round(),
+                sidebar_width: self.sidebar_width.round(),
+                collapsed: self.collapsed,
+                pairs_height: self.pairs_height.round(),
+                column_offset: self.table.split.round(),
+            })
+        {
+            tracing::warn!(%error, "Could not save desktop layout");
+        }
     }
 }
