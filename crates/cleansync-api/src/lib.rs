@@ -4,10 +4,19 @@ use std::{collections::BTreeSet, path::Path};
 
 use serde::{Deserialize, Serialize};
 
+pub mod history;
 pub mod inspection;
+pub mod jobs;
 pub mod plan_store;
 pub mod policy;
 mod portable;
+pub use history::{
+    HistoryStore, JobState, OVERDUE_THRESHOLD_SECS, ProfileRunSummary, RunOutcome, RunRecord,
+};
+pub use jobs::{
+    ActivityItem, ExecuteOptions, MonotonicClock, SystemClock, TransferSnapshot, TransferTracker,
+    execute_plan,
+};
 pub use plan_store::{
     ApprovalActor, PlanApproval, PlanStore, StoredPlan, ValidatedPlan, WriteLockGuard,
 };

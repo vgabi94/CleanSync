@@ -142,6 +142,9 @@ the paths it describes.
 | N20 | `trash_removes_bottom_up_preserves_protected_descendants_and_creates_no_archive` | Sandboxed Trash adapter removes files before empty directories, keeps protected descendants and ancestor directories intact and creates no archive folder. | Windows, Linux, macOS |
 | N20 | `unavailable_trash_blocks_pair_and_never_falls_back_to_permanent_deletion` | Trash failure halts the affected pair with safety_check_failed and leaves all remaining destination files intact with zero fallback to permanent deletion. | Windows, Linux, macOS |
 | N20 | `permanent_deletion_requires_explicit_permission_and_stale_or_nonempty_targets_are_protected` | Permanent deletions require allow_permanent, halted pairs skip deletions, modified targets fail with stale_plan and non-empty directories refuse removal. | Windows, Linux, macOS |
+| N21 | `transfer_tracker_excludes_paused_time_detects_stalls_and_computes_eta` | Frame 09 telemetry tracks parallel workers and 60s throughput buckets, excludes paused time, clears ETA during stalls and records newest-first activity. | Windows, Linux, macOS |
+| N21 | `history_tracks_last_sync_and_log_independently_overdue_boundary_and_recovery` | Enforces Error > Warning > Cancelled > Success precedence, 168-hour overdue boundary, dry-run non-interference, cancelled-run independence and interrupted-job recovery. | Windows, Linux, macOS |
+| N21 | `execute_plan_handles_dry_run_overlap_rejection_and_partial_failure_reporting` | Executes approved plans under write locks, skips mutations on dry-run, rejects overlapping runs and reports exact copied vs failed files on partial failure. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 
@@ -346,6 +349,15 @@ operations to an isolated sandbox adapter and verify bottom-up deletion,
 protected-descendant preservation, hard pair halting when Trash fails (never
 falling back to permanent deletion), explicit permission for permanent removal,
 stale-target rejection and non-empty directory protection.
+
+## N21 Job coordination, telemetry and history
+
+Run `cargo test --locked -p cleansync-api --test jobs`. The
+[job tests](../crates/cleansync-api/tests/jobs.rs) use an injectable monotonic
+clock and sandboxed Trash adapter to test frame 09 aggregate/per-worker progress
+samples, pause exclusion, stall handling, ETA estimation, independent Last sync
+and Log persistence, the 168-hour overdue boundary, interrupted-job recovery,
+dry runs, overlapping-run rejection and exact partial-failure reporting.
 
 ## Isolated fixtures
 
