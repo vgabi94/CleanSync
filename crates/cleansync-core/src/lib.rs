@@ -11,7 +11,10 @@ mod scan;
 pub use compare::{CompareOptions, CompareProgress, ComparisonReport, ConflictReason, Difference};
 pub use filter::{DirectoryFilter, FilterDecision, FilterOptions};
 pub use job::{CancellationToken, ErrorCode, ErrorLocation, SyncError};
-pub use plan::{Action, Plan, PlanItem};
+pub use plan::{
+    Action, DEFAULT_PLAN_LIFETIME_S, LARGE_DELETE_WARNING_THRESHOLD, OperationCounts, Plan,
+    PlanItem, PlanOptions,
+};
 pub use profile::{
     Comparison, CopyConcurrency, DeletionPolicy, Filters, FolderPair, PairId, Performance, Profile,
     Safety, SyncMode,

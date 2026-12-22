@@ -121,6 +121,12 @@ the paths it describes.
 | N14 | `compare_and_verify_pagination_and_cursor_invalidation_work_across_interfaces` | Continue 205-entry compare and verify pages from CLI in MCP. Reject stale cursors after content, timestamp, filter, method or cross-command changes and bad limits. | Windows, Linux, macOS |
 | N14 | `profile_compare_and_verify_keep_pair_ids_skip_offline_and_respect_overrides` | Multi-pair TOML compare and verify preserve persistent pair IDs and per-pair counts, skip excluded offline pairs, enforce content verification over profile metadata defaults and leave files untouched. | Windows, Linux, macOS |
 | N14 | `compare_and_verify_errors_and_cancellation_match_exit_codes` | Invalid inputs, missing sources, overlapping roots, malformed nested rules, timeouts and MCP cancellations return the documented codes and keep MCP responsive. | Windows, Linux, macOS |
+| N15 | `update_defaults_preserve_destination_only_and_flag_ambiguous_changes` | Update defaults preserve destination-only and newer-right files, flag equal-time changes as conflicts and compute exact byte totals; Mirror updates from source and plans Trash deletions. | Windows, Linux, macOS |
+| N15 | `mirror_never_deletes_directories_with_protected_descendants_and_orders_safely` | Mirror keeps ignored trees and any ancestor directories containing protected descendants, deletes only non-protected siblings, creates top-down and deletes bottom-up. | Windows, Linux, macOS |
+| N15 | `conflicts_protect_descendants_from_mirror_deletes_and_writes` | File/folder mismatches and case-colliding directory trees mark both roots and descendants as Conflict with zero writes or deletions. | Windows, Linux, macOS |
+| N15 | `empty_source_large_deletes_and_permanent_policy_emit_warnings_and_require_approval` | Empty sources, deletion counts meeting the threshold and Permanent deletion policy emit safety warnings and force approval even with confirm_deletions off. | Windows, Linux, macOS |
+| N15 | `incomplete_scans_unsupported_modes_and_protected_roots_fail_safely` | Incomplete scans return partial_completion, TwoWay/Custom return invalid_arguments and protected roots emit a warning with zero actions. | Windows, Linux, macOS |
+| N15 | `multi_pair_plans_are_deterministic_and_preserve_pair_identity` | Repeated multi-pair plans keep matching filenames distinct by pair UUID, emit identical ordered items and action digests, and assign distinct plan IDs. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 
@@ -268,6 +274,16 @@ compiled binary and stdio MCP server against isolated trees, including the GUI
 review fixture, same-size content corruption, cross-interface pagination, cursor
 invalidation and exit codes 0, 2, 4, 6, 7, 8 and 9. Keep the published schemas
 in `schemas/` aligned with `cleansync schema` and `tools/list`.
+
+## N15 Update and Mirror planning
+
+Run `cargo test --locked -p cleansync-api --test planning`. The
+[planning tests](../crates/cleansync-api/tests/planning.rs) build immutable
+plans from real temporary comparisons without modifying either tree. They verify
+Update defaults, Mirror deletions, protected-descendant ancestor preservation,
+conflict descendant protection, top-down create and bottom-up delete ordering,
+empty-source and large-deletion warnings, permanent-deletion warnings, incomplete
+scan rejection and deterministic multi-pair action digests.
 
 ## Isolated fixtures
 

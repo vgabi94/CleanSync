@@ -1,9 +1,23 @@
-use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashSet,
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
-use crate::{DeletionPolicy, Profile, ScanEntry, Side, SyncError};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::{
+    ComparisonReport, DeletionPolicy, Difference, EntryKind, ErrorCode, ErrorLocation, Profile,
+    ScanEntry, ScanOutcome, Side, SyncError, SyncMode,
+};
+
+pub const DEFAULT_PLAN_LIFETIME_S: i64 = 15 * 60;
+pub const LARGE_DELETE_WARNING_THRESHOLD: usize = 100;
 
 /// Target is the side that will change. Copies read from the opposite side.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
     Create {
@@ -21,10 +35,59 @@ pub enum Action {
     Conflict,
 }
 
+impl Action {
+    pub fn is_write(self) -> bool {
+        matches!(
+            self,
+            Self::Create { .. } | Self::Update { .. } | Self::Delete { .. }
+        )
+    }
+
+    pub fn is_delete(self) -> bool {
+        matches!(self, Self::Delete { .. })
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PlanItem {
     pub expected: ScanEntry,
     pub action: Action,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct OperationCounts {
+    pub create: usize,
+    pub update: usize,
+    pub delete: usize,
+    pub unchanged: usize,
+    pub skip: usize,
+    pub conflict: usize,
+}
+
+impl OperationCounts {
+    pub fn total_changes(self) -> usize {
+        self.create + self.update + self.delete
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PlanOptions {
+    pub now_unix_s: i64,
+    pub lifetime_s: i64,
+    pub large_delete_threshold: usize,
+}
+
+impl Default for PlanOptions {
+    fn default() -> Self {
+        let now_unix_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        Self {
+            now_unix_s,
+            lifetime_s: DEFAULT_PLAN_LIFETIME_S,
+            large_delete_threshold: LARGE_DELETE_WARNING_THRESHOLD,
+        }
+    }
 }
 
 /// Preview snapshot with only the included pairs and effective settings.
@@ -38,4 +101,394 @@ pub struct Plan {
     pub transfer_bytes: u64,
     pub requires_approval: bool,
     pub warnings: Vec<SyncError>,
+}
+
+impl Plan {
+    pub fn counts(&self) -> OperationCounts {
+        let mut counts = OperationCounts::default();
+        for item in &self.items {
+            match item.action {
+                Action::Create { .. } => counts.create += 1,
+                Action::Update { .. } => counts.update += 1,
+                Action::Delete { .. } => counts.delete += 1,
+                Action::Unchanged => counts.unchanged += 1,
+                Action::Skip => counts.skip += 1,
+                Action::Conflict => counts.conflict += 1,
+            }
+        }
+        counts
+    }
+
+    pub fn is_expired(&self, now_unix_s: i64) -> bool {
+        now_unix_s >= self.expires_at_unix_s
+    }
+
+    /// Stable BLAKE3 digest binding approval to the exact ordered actions,
+    /// roots, filter settings and deletion policy of this plan.
+    pub fn action_digest(&self) -> String {
+        fn feed_str(h: &mut blake3::Hasher, s: &str) {
+            h.update(&(s.len() as u64).to_le_bytes());
+            h.update(s.as_bytes());
+        }
+        fn feed_outcome(h: &mut blake3::Hasher, outcome: &ScanOutcome) {
+            match outcome {
+                ScanOutcome::Present { state } => {
+                    h.update(&[1]);
+                    h.update(&[state.kind as u8]);
+                    h.update(&state.size_bytes.to_le_bytes());
+                    h.update(&[u8::from(state.modified_unix_ns.is_some())]);
+                    if let Some(ts) = state.modified_unix_ns {
+                        h.update(&ts.to_le_bytes());
+                    }
+                    h.update(&[u8::from(state.blake3.is_some())]);
+                    if let Some(digest) = &state.blake3 {
+                        feed_str(h, digest);
+                    }
+                }
+                ScanOutcome::Missing => {
+                    h.update(&[2]);
+                }
+                ScanOutcome::Excluded { exclusion } => {
+                    h.update(&[3]);
+                    match exclusion {
+                        crate::Exclusion::Rule {
+                            pattern,
+                            source,
+                            line,
+                        } => {
+                            h.update(&[1]);
+                            feed_str(h, pattern);
+                            feed_str(h, &source.to_string_lossy());
+                            h.update(&(line.get() as u64).to_le_bytes());
+                        }
+                        crate::Exclusion::GitMetadata => {
+                            h.update(&[2]);
+                        }
+                        crate::Exclusion::NotIncluded => {
+                            h.update(&[3]);
+                        }
+                        crate::Exclusion::Link => {
+                            h.update(&[4]);
+                        }
+                    }
+                }
+                ScanOutcome::Unreadable { code, message } => {
+                    h.update(&[4, *code as u8]);
+                    feed_str(h, message);
+                }
+                ScanOutcome::Unknown => {
+                    h.update(&[5]);
+                }
+            }
+        }
+
+        let mut h = blake3::Hasher::new();
+        h.update(b"cleansync-plan-v1\0");
+        h.update(&[self.profile.mode as u8, self.profile.comparison as u8]);
+        h.update(&[
+            self.profile.safety.deletion_policy as u8,
+            u8::from(self.profile.safety.confirm_deletions),
+            u8::from(self.profile.safety.verify_after_copy),
+        ]);
+        h.update(&[
+            match self.profile.filters.respect_gitignore {
+                None => 0,
+                Some(false) => 1,
+                Some(true) => 2,
+            },
+            u8::from(self.profile.filters.read_nested_rules),
+            u8::from(self.profile.filters.inherit_parent_rules),
+            u8::from(self.profile.filters.exclude_git_directory),
+            u8::from(self.profile.filters.use_global_gitignore),
+            u8::from(self.profile.filters.use_git_info_exclude),
+        ]);
+        h.update(&(self.profile.filters.include.len() as u64).to_le_bytes());
+        for p in &self.profile.filters.include {
+            feed_str(&mut h, p);
+        }
+        h.update(&(self.profile.filters.exclude.len() as u64).to_le_bytes());
+        for p in &self.profile.filters.exclude {
+            feed_str(&mut h, p);
+        }
+        h.update(&(self.profile.folders.len() as u64).to_le_bytes());
+        for pair in &self.profile.folders {
+            feed_str(&mut h, &pair.id.to_string());
+            feed_str(&mut h, &pair.left.to_string_lossy());
+            feed_str(&mut h, &pair.right.to_string_lossy());
+        }
+        h.update(&(self.items.len() as u64).to_le_bytes());
+        for item in &self.items {
+            feed_str(&mut h, &item.expected.key.pair_id.to_string());
+            feed_str(
+                &mut h,
+                item.expected
+                    .key
+                    .relative_path
+                    .as_path()
+                    .to_str()
+                    .unwrap_or_default(),
+            );
+            feed_outcome(&mut h, &item.expected.left);
+            feed_outcome(&mut h, &item.expected.right);
+            match item.action {
+                Action::Create { target } => h.update(&[1, target as u8]),
+                Action::Update { target } => h.update(&[2, target as u8]),
+                Action::Delete { target, method } => h.update(&[3, target as u8, method as u8]),
+                Action::Unchanged => h.update(&[4]),
+                Action::Skip => h.update(&[5]),
+                Action::Conflict => h.update(&[6]),
+            };
+        }
+        h.finalize().to_hex().to_string()
+    }
+}
+
+impl ComparisonReport {
+    /// Build a deterministic, immutable Update or Mirror plan from a complete
+    /// comparison. Incomplete scans and unsupported modes fail closed.
+    pub fn plan(&self, options: PlanOptions) -> Result<Plan, SyncError> {
+        self.scan().require_complete()?;
+        let profile = self.scan().profile();
+        if !matches!(profile.mode, SyncMode::Update | SyncMode::Mirror) {
+            return Err(SyncError::new(
+                ErrorCode::InvalidArguments,
+                "Only Update and Mirror modes are currently supported for sync planning",
+            ));
+        }
+
+        let mut items = Vec::new();
+        let mut warnings = Vec::new();
+        let mut transfer_bytes = 0u64;
+        let mut total_deletes = 0usize;
+        let mut total_conflicts = 0usize;
+        let mut empty_source_warning = false;
+
+        for (pair, diffs) in self.pairs() {
+            if pair.root_exclusion.is_some() {
+                warnings.push(SyncError {
+                    code: ErrorCode::SafetyCheckFailed,
+                    message: "Selected root is protected by ignore rules; no changes planned."
+                        .into(),
+                    location: Some(ErrorLocation {
+                        pair_id: pair.pair_id,
+                        side: None,
+                        relative_path: None,
+                    }),
+                });
+                continue;
+            }
+
+            // Pass 1 (top-down): classify every entry and propagate unresolved
+            // ancestor conflicts so children of conflicted paths are never written or deleted.
+            let mut conflicted_ancestors: HashSet<&Path> = HashSet::new();
+            let mut classified: Vec<(&ScanEntry, Action)> = Vec::with_capacity(pair.entries.len());
+            let mut pair_source_present = 0usize;
+
+            for (row, &diff) in pair.entries.iter().zip(diffs) {
+                if matches!(diff, Difference::Inaccessible | Difference::Unknown) {
+                    return Err(SyncError {
+                        code: ErrorCode::PartialCompletion,
+                        message: "Cannot build sync plan from incomplete comparison entry".into(),
+                        location: Some(ErrorLocation {
+                            pair_id: pair.pair_id,
+                            side: None,
+                            relative_path: Some(row.key.relative_path.clone()),
+                        }),
+                    });
+                }
+                if matches!(row.left, ScanOutcome::Present { .. }) {
+                    pair_source_present += 1;
+                }
+                let path = row.key.relative_path.as_path();
+                let ancestor_conflict = path.ancestors().skip(1).any(|ancestor| {
+                    !ancestor.as_os_str().is_empty() && conflicted_ancestors.contains(ancestor)
+                });
+
+                let action = if diff == Difference::Protected {
+                    Action::Skip
+                } else if ancestor_conflict {
+                    Action::Conflict
+                } else {
+                    classify_action(profile.mode, diff, profile.safety.deletion_policy)
+                };
+
+                if action == Action::Conflict {
+                    conflicted_ancestors.insert(path);
+                }
+                classified.push((row, action));
+            }
+
+            // Pass 2 (bottom-up): never delete a directory that still contains
+            // any non-deleted (protected, skipped, unchanged, or conflicted) descendant.
+            let mut kept_ancestors: HashSet<&Path> = HashSet::new();
+            for (row, action) in classified.iter_mut().rev() {
+                let path = row.key.relative_path.as_path();
+                if action.is_delete() && kept_ancestors.contains(path) {
+                    *action = Action::Skip;
+                }
+                if !action.is_delete() {
+                    for ancestor in path.ancestors().skip(1) {
+                        if !ancestor.as_os_str().is_empty() {
+                            kept_ancestors.insert(ancestor);
+                        }
+                    }
+                }
+            }
+
+            // Pass 3: deterministic ordering — non-deletes top-down (parents before
+            // children for creates/updates), deletes bottom-up (children before parents).
+            let mut non_deletes = Vec::new();
+            let mut deletes = Vec::new();
+            let mut pair_deletes = 0usize;
+
+            for (row, action) in classified {
+                match action {
+                    Action::Create {
+                        target: Side::Right,
+                    }
+                    | Action::Update {
+                        target: Side::Right,
+                    } => {
+                        if let ScanOutcome::Present { state } = &row.left
+                            && state.kind == EntryKind::File
+                        {
+                            transfer_bytes = transfer_bytes.saturating_add(state.size_bytes);
+                        }
+                        non_deletes.push(PlanItem {
+                            expected: row.clone(),
+                            action,
+                        });
+                    }
+                    Action::Delete { .. } => {
+                        pair_deletes += 1;
+                        total_deletes += 1;
+                        deletes.push(PlanItem {
+                            expected: row.clone(),
+                            action,
+                        });
+                    }
+                    Action::Conflict => {
+                        total_conflicts += 1;
+                        non_deletes.push(PlanItem {
+                            expected: row.clone(),
+                            action,
+                        });
+                    }
+                    _ => {
+                        non_deletes.push(PlanItem {
+                            expected: row.clone(),
+                            action,
+                        });
+                    }
+                }
+            }
+
+            // Reverse deletes so leaf files and nested subdirectories precede their parents.
+            deletes.reverse();
+            items.extend(non_deletes);
+            items.extend(deletes);
+
+            if pair_source_present == 0 && pair_deletes > 0 {
+                empty_source_warning = true;
+                warnings.push(SyncError {
+                    code: ErrorCode::SafetyCheckFailed,
+                    message: format!(
+                        "Source folder is empty and Mirror would delete {pair_deletes} destination {}. Verify the source drive before approving.",
+                        if pair_deletes == 1 { "entry" } else { "entries" }
+                    ),
+                    location: Some(ErrorLocation {
+                        pair_id: pair.pair_id,
+                        side: Some(Side::Left),
+                        relative_path: None,
+                    }),
+                });
+            }
+        }
+
+        let large_delete_warning =
+            options.large_delete_threshold > 0 && total_deletes >= options.large_delete_threshold;
+        if large_delete_warning {
+            warnings.push(SyncError::new(
+                ErrorCode::SafetyCheckFailed,
+                format!(
+                    "Plan schedules {total_deletes} deletions (warning threshold: {}). Review carefully before approving.",
+                    options.large_delete_threshold
+                ),
+            ));
+        }
+
+        if total_deletes > 0 && profile.safety.deletion_policy == DeletionPolicy::Permanent {
+            warnings.push(SyncError::new(
+                ErrorCode::SafetyCheckFailed,
+                format!(
+                    "Permanent deletion is enabled for {total_deletes} {}. Deleted files cannot be recovered from Trash.",
+                    if total_deletes == 1 { "entry" } else { "entries" }
+                ),
+            ));
+        }
+
+        if total_conflicts > 0 {
+            warnings.push(SyncError::new(
+                ErrorCode::Conflict,
+                format!(
+                    "{total_conflicts} unresolved {} will be left untouched.",
+                    if total_conflicts == 1 {
+                        "conflict"
+                    } else {
+                        "conflicts"
+                    }
+                ),
+            ));
+        }
+
+        let requires_approval = total_deletes > 0
+            && (profile.safety.confirm_deletions
+                || profile.safety.deletion_policy == DeletionPolicy::Permanent
+                || empty_source_warning
+                || large_delete_warning);
+
+        Ok(Plan {
+            plan_id: format!("plan_{}", Uuid::new_v4().simple()),
+            expires_at_unix_s: options.now_unix_s.saturating_add(options.lifetime_s.max(1)),
+            profile: profile.clone(),
+            items,
+            transfer_bytes,
+            requires_approval,
+            warnings,
+        })
+    }
+}
+
+fn classify_action(mode: SyncMode, diff: Difference, policy: DeletionPolicy) -> Action {
+    use Difference::*;
+    match diff {
+        Protected => Action::Skip,
+        Identical => Action::Unchanged,
+        Ambiguous { .. } => Action::Conflict,
+        SourceOnly => Action::Create {
+            target: Side::Right,
+        },
+        DestinationOnly => match mode {
+            SyncMode::Mirror => Action::Delete {
+                target: Side::Right,
+                method: policy,
+            },
+            SyncMode::Update => Action::Skip,
+            SyncMode::TwoWay | SyncMode::Custom => unreachable!("checked before classification"),
+        },
+        Changed { newer } => match mode {
+            SyncMode::Mirror => Action::Update {
+                target: Side::Right,
+            },
+            SyncMode::Update => match newer {
+                Some(Side::Left) => Action::Update {
+                    target: Side::Right,
+                },
+                Some(Side::Right) => Action::Skip,
+                None => Action::Conflict,
+            },
+            SyncMode::TwoWay | SyncMode::Custom => unreachable!("checked before classification"),
+        },
+        Inaccessible | Unknown => unreachable!("rejected before classification"),
+    }
 }

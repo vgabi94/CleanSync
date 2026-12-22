@@ -14,9 +14,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use cleansync_core::{
     Action, CancellationToken, CompareOptions, CompareProgress, Comparison, ComparisonReport,
-    CompleteScan, ConflictReason, CopyConcurrency, DeletionPolicy, Difference, DirectoryFilter,
-    EntryKey, EntryKind, ErrorCode, ErrorLocation, Exclusion, FileState, FilterDecision,
-    FilterOptions, Filters, FolderPair, PairId, PairScan, Performance, Plan, PlanItem, Profile,
+    CompleteScan, ConflictReason, CopyConcurrency, DEFAULT_PLAN_LIFETIME_S, DeletionPolicy,
+    Difference, DirectoryFilter, EntryKey, EntryKind, ErrorCode, ErrorLocation, Exclusion,
+    FileState, FilterDecision, FilterOptions, Filters, FolderPair, LARGE_DELETE_WARNING_THRESHOLD,
+    OperationCounts, PairId, PairScan, Performance, Plan, PlanItem, PlanOptions, Profile,
     RelativePath, Safety, ScanEntry, ScanOutcome, ScanProgress, ScanReport, Side, SyncError,
     SyncMode,
 };
