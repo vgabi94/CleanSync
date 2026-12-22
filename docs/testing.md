@@ -110,6 +110,17 @@ the paths it describes.
 | N12 | `normalization_and_full_case_folding_find_same_side_aliases` | Check synthetic canonical Unicode equivalents, case folds and descendants independently of host naming restrictions. | Windows, Linux, macOS |
 | N12 | `timestamps_preserve_subsecond_ticks_before_and_after_epoch` | Check nanosecond and millisecond resolution, negative timestamps and extreme values. | Windows, Linux, macOS |
 | N12 | `unknown_observations_and_unavailable_times_do_not_imply_equality` | Distinguish an unknown side and missing timestamps from confirmed absence and equality. | Windows, Linux, macOS |
+| N13 | `comparison_dialog_applies_each_method_and_cancel_keeps_results` | Frame 03 switches between all four comparison methods, updates results after Compare and preserves the comparison on Cancel. | Windows, Linux, macOS |
+| N13 | `all_review_tabs_preserve_preview_and_expose_real_details_in_both_layouts` | All four tabs work in desktop and compact layouts without changing totals, expose action icon accessibility details and open conflict and ignored dialogs. | Windows, Linux, macOS |
+| N13 | `sorting_search_and_action_filter_leave_the_comparison_intact` | Column sorting, case-insensitive path search with preserved ancestors and action filtering rebuild views off the UI thread without altering comparison totals. | Windows, Linux, macOS |
+| N13 | `deep_trees_share_keyboard_expansion_across_columns_and_tabs` | A 26-level tree caps indentation, shares expansion across both columns and tabs and responds to keyboard navigation. | Windows, Linux, macOS |
+| N13 | `multi_pair_grouping_hides_ignored_only_folders_and_supports_keyboard_tooltips` | Multiple pairs group per tab with per-pair and combined counts, omit ignored-only parent folders from All files, sort by destination size and action, and step keyboard focus across icons and pair headers. | Windows, Linux, macOS |
+| N14 | `compare_byte_budget_splits_pages_without_dropping_long_paths` | Large comparison items split pages under the 128 KiB JSON budget without gaps or truncation. | Windows, Linux, macOS |
+| N14 | `cli_and_mcp_compare_match_gui_fixture_and_all_four_methods` | CLI and MCP compare outputs agree on the GUI review fixture totals, category filters and all four comparison methods without modifying files. | Windows, Linux, macOS |
+| N14 | `verify_detects_mismatched_contents_missing_destination_and_preserves_ignored` | Verify passes with exit 0 when protected files exist, fails with exit 9 and identical structured payloads on same-size content corruption or missing destinations, and honors text and quiet modes. | Windows, Linux, macOS |
+| N14 | `compare_and_verify_pagination_and_cursor_invalidation_work_across_interfaces` | Continue 205-entry compare and verify pages from CLI in MCP. Reject stale cursors after content, timestamp, filter, method or cross-command changes and bad limits. | Windows, Linux, macOS |
+| N14 | `profile_compare_and_verify_keep_pair_ids_skip_offline_and_respect_overrides` | Multi-pair TOML compare and verify preserve persistent pair IDs and per-pair counts, skip excluded offline pairs, enforce content verification over profile metadata defaults and leave files untouched. | Windows, Linux, macOS |
+| N14 | `compare_and_verify_errors_and_cancellation_match_exit_codes` | Invalid inputs, missing sources, overlapping roots, malformed nested rules, timeouts and MCP cancellations return the documented codes and keep MCP responsive. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 
@@ -134,15 +145,13 @@ Keep screenshots in the ignored design directory.
 ## N05 desktop review
 
 Run the GUI tests above and `cargo test --locked -p cleansync-api --lib`.
-The original review tree, overdue ages, example logs, exclusions and deletion
-tooltips are test fixtures. The running desktop now starts with an empty
-profile. Use the N10 procedure below for real folder scans.
+The original review tree, overdue ages, example logs, exclusions and the
+million-row virtualization check are headless test fixtures. The running
+desktop starts with an empty profile. Use the N10 and N13 procedures below
+for real folder comparisons.
 
-Enable the million-file sample in Settings. Scroll, switch tabs and return,
-then press End to reach `document-1000000.txt`. Resize the panels, close
-and relaunch. Check that the layout returns and the sample resets. The
-bounded-row test measures virtualization, not native frame timing or disk
-throughput. No real scan, log lookup or synchronization is exercised.
+The bounded-row test measures virtualization, not native frame timing or
+disk throughput. No real log lookup or synchronization is exercised.
 
 ## N06 machine contracts
 
@@ -150,8 +159,10 @@ Run `cargo test --locked -p cleansync-cli --tests`. The tests use the compiled
 executable and isolate its data directory. They compare parsed JSON against
 [the CLI schema](../schemas/cli-v1.json) and
 the MCP definitions for [discovery](../schemas/mcp-get-capabilities-v1.json),
-[scan](../schemas/mcp-scan-folder-v1.json) and
-[explain](../schemas/mcp-explain-ignore-v1.json).
+[scan](../schemas/mcp-scan-folder-v1.json),
+[compare](../schemas/mcp-compare-folders-v1.json),
+[explain](../schemas/mcp-explain-ignore-v1.json) and
+[verify](../schemas/mcp-verify-sync-v1.json).
 When the wire format changes, review the schema diff and compatibility before
 updating the snapshots. Generate CLI schema data with `cleansync schema`.
 Each MCP snapshot is the corresponding tool object returned in `tools/list`.
@@ -232,6 +243,31 @@ and modification times. Access times may change during reads. Progress callbacks
 trigger cancellation and truncation between blocks without timing assumptions.
 The coarse timestamp test supplies a two-second resolution in the request.
 Physical removable drives and network shares need separate coverage.
+
+## N13 desktop comparison review
+
+Run `cargo test --locked -p cleansync-gui --lib`. The
+[review tests](../crates/cleansync-gui/src/tests/review.rs) compare real
+temporary trees on background threads and drive frame 03, all four review tabs,
+sorting, search, action filters, multi-pair grouping, shared tree expansion and
+keyboard navigation in both desktop and compact layouts. Re-indexing runs on a
+worker thread and coalesces rapid queries without blocking the UI.
+
+For native checks, launch an isolated copy of the release binary, add two
+temporary folder pairs, switch between comparison methods in **Compare files**,
+and verify Changes, All files, Conflicts and Ignored in light and dark themes
+at wide and compact widths. Check that switching tabs, sorting, searching and
+expanding trees never alters totals or triggers file writes.
+
+## N14 CLI and MCP comparison and verification
+
+Run `cargo test --locked -p cleansync-cli --test comparison` and
+`cargo test --locked -p cleansync-api --lib inspection`. The
+[comparison CLI/MCP tests](../crates/cleansync-cli/tests/comparison.rs) run the
+compiled binary and stdio MCP server against isolated trees, including the GUI
+review fixture, same-size content corruption, cross-interface pagination, cursor
+invalidation and exit codes 0, 2, 4, 6, 7, 8 and 9. Keep the published schemas
+in `schemas/` aligned with `cleansync schema` and `tools/list`.
 
 ## Isolated fixtures
 

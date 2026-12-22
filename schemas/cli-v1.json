@@ -1,29 +1,285 @@
 {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CleanSync CLI response",
+  "type": "object",
+  "properties": {
+    "errors": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SyncError"
+      }
+    },
+    "schema_version": {
+      "type": "integer",
+      "format": "uint8",
+      "const": 1,
+      "maximum": 255,
+      "minimum": 0
+    },
+    "success": {
+      "type": "boolean"
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SyncError"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "error"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "success": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "else": {
+        "properties": {
+          "errors": {
+            "maxItems": 0
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "success": {
+            "const": false
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "errors": {
+            "minItems": 1
+          }
+        }
+      }
+    }
+  ],
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "version"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "version"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "help"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "schema"
+        },
+        "schema": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "kind",
+        "schema"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "arch": {
+          "type": "string"
+        },
+        "check_for_updates_on_startup": {
+          "type": "boolean"
+        },
+        "data_dir": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "doctor"
+        },
+        "mcp": {
+          "$ref": "#/$defs/Capabilities"
+        },
+        "os": {
+          "type": "string"
+        },
+        "settings_schema_version": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "version",
+        "os",
+        "arch",
+        "data_dir",
+        "settings_schema_version",
+        "check_for_updates_on_startup",
+        "mcp"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "scan"
+        },
+        "result": {
+          "$ref": "#/$defs/ScanResult"
+        }
+      },
+      "required": [
+        "kind",
+        "result"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "compare"
+        },
+        "result": {
+          "$ref": "#/$defs/CompareResult"
+        }
+      },
+      "required": [
+        "kind",
+        "result"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "verify"
+        },
+        "result": {
+          "$ref": "#/$defs/VerifyResult"
+        }
+      },
+      "required": [
+        "kind",
+        "result"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "explain"
+        },
+        "result": {
+          "$ref": "#/$defs/Explanation"
+        }
+      },
+      "required": [
+        "kind",
+        "result"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "error"
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    }
+  ],
+  "required": [
+    "schema_version",
+    "success",
+    "warnings",
+    "errors"
+  ],
+  "x-cleansync-exit-codes": {
+    "cancelled": 8,
+    "conflict": 5,
+    "invalid_arguments": 2,
+    "partial_completion": 6,
+    "path_unavailable": 4,
+    "permission_denied": 3,
+    "safety_check_failed": 7,
+    "stale_plan": 10,
+    "success": 0,
+    "unexpected": 1,
+    "verification_failed": 9
+  },
   "$defs": {
     "Access": {
+      "type": "string",
       "enum": [
         "read_only"
-      ],
-      "type": "string"
+      ]
     },
     "Capabilities": {
       "description": "Only currently callable tools and the permissions effective in this server.",
+      "type": "object",
       "properties": {
         "access": {
           "$ref": "#/$defs/Access"
         },
         "schema_version": {
-          "const": 1,
+          "type": "integer",
           "format": "uint8",
+          "const": 1,
           "maximum": 255,
-          "minimum": 0,
-          "type": "integer"
+          "minimum": 0
         },
         "tools": {
+          "type": "array",
           "items": {
             "type": "string"
-          },
-          "type": "array"
+          }
         },
         "version": {
           "type": "string"
@@ -34,19 +290,338 @@
         "version",
         "access",
         "tools"
-      ],
-      "type": "object"
+      ]
+    },
+    "CompareItem": {
+      "type": "object",
+      "properties": {
+        "difference": {
+          "$ref": "#/$defs/Difference"
+        },
+        "left": {
+          "$ref": "#/$defs/Observation"
+        },
+        "pair_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PairId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "path": {
+          "$ref": "#/$defs/RelativePath"
+        },
+        "right": {
+          "$ref": "#/$defs/Observation"
+        }
+      },
+      "required": [
+        "pair_id",
+        "path",
+        "difference",
+        "left",
+        "right"
+      ]
+    },
+    "CompareResult": {
+      "type": "object",
+      "properties": {
+        "bytes_read": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "counts": {
+          "$ref": "#/$defs/ComparisonCounts"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CompareItem"
+          }
+        },
+        "matching_rows": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "method": {
+          "$ref": "#/$defs/Comparison"
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "respect_gitignore": {
+          "type": "boolean"
+        },
+        "roots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CompareRootSummary"
+          }
+        },
+        "schema_version": {
+          "type": "integer",
+          "format": "uint8",
+          "const": 1,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "total_rows": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "schema_version",
+        "method",
+        "respect_gitignore",
+        "bytes_read",
+        "counts",
+        "roots",
+        "total_rows",
+        "matching_rows",
+        "entries",
+        "next_cursor"
+      ]
+    },
+    "CompareRootSummary": {
+      "type": "object",
+      "properties": {
+        "counts": {
+          "$ref": "#/$defs/ComparisonCounts"
+        },
+        "destination_exists": {
+          "type": "boolean"
+        },
+        "pair_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PairId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "root_exclusion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Exclusion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rows": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "pair_id",
+        "destination_exists",
+        "root_exclusion",
+        "rows",
+        "counts"
+      ]
+    },
+    "Comparison": {
+      "type": "string",
+      "enum": [
+        "time_and_size",
+        "size_only",
+        "blake3",
+        "byte_by_byte"
+      ]
+    },
+    "ComparisonCounts": {
+      "type": "object",
+      "properties": {
+        "ambiguous": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "changed": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "destination_only": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "identical": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "protected": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "source_only": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "source_only",
+        "destination_only",
+        "changed",
+        "identical",
+        "protected",
+        "ambiguous"
+      ]
+    },
+    "ConflictReason": {
+      "type": "string",
+      "enum": [
+        "name_collision",
+        "type_mismatch",
+        "missing_timestamp"
+      ]
+    },
+    "Difference": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "source_only"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "destination_only"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "identical"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The chosen method proved a difference. Equal or unavailable times\nprovide no evidence for a copy direction.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "changed"
+            },
+            "newer": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Side"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "newer"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "protected"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ambiguous"
+            },
+            "reason": {
+              "$ref": "#/$defs/ConflictReason"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "inaccessible"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ]
     },
     "EntryKind": {
+      "type": "string",
       "enum": [
         "file",
         "directory",
         "symlink",
         "other"
-      ],
-      "type": "string"
+      ]
     },
     "ErrorCode": {
+      "type": "string",
       "enum": [
         "unexpected",
         "invalid_arguments",
@@ -58,11 +633,11 @@
         "cancelled",
         "verification_failed",
         "stale_plan"
-      ],
-      "type": "string"
+      ]
     },
     "ErrorLocation": {
       "description": "A missing relative path indicates a problem with the root or pair itself.",
+      "type": "object",
       "properties": {
         "pair_id": {
           "$ref": "#/$defs/PairId"
@@ -92,24 +667,24 @@
         "pair_id",
         "side",
         "relative_path"
-      ],
-      "type": "object"
+      ]
     },
     "Exclusion": {
       "oneOf": [
         {
+          "type": "object",
           "properties": {
             "line": {
+              "type": "integer",
               "format": "uint",
-              "minimum": 1,
-              "type": "integer"
+              "minimum": 1
             },
             "pattern": {
               "type": "string"
             },
             "reason": {
-              "const": "rule",
-              "type": "string"
+              "type": "string",
+              "const": "rule"
             },
             "source": {
               "type": "string"
@@ -120,49 +695,49 @@
             "pattern",
             "source",
             "line"
-          ],
-          "type": "object"
+          ]
         },
         {
+          "type": "object",
           "properties": {
             "reason": {
-              "const": "git_metadata",
-              "type": "string"
+              "type": "string",
+              "const": "git_metadata"
             }
           },
           "required": [
             "reason"
-          ],
-          "type": "object"
+          ]
         },
         {
           "description": "An active include list has no matching positive rule.",
+          "type": "object",
           "properties": {
             "reason": {
-              "const": "not_included",
-              "type": "string"
+              "type": "string",
+              "const": "not_included"
             }
           },
           "required": [
             "reason"
-          ],
-          "type": "object"
+          ]
         },
         {
+          "type": "object",
           "properties": {
             "reason": {
-              "const": "link",
-              "type": "string"
+              "type": "string",
+              "const": "link"
             }
           },
           "required": [
             "reason"
-          ],
-          "type": "object"
+          ]
         }
       ]
     },
     "Explanation": {
+      "type": "object",
       "properties": {
         "exclusion": {
           "anyOf": [
@@ -187,11 +762,11 @@
           "type": "string"
         },
         "schema_version": {
-          "const": 1,
+          "type": "integer",
           "format": "uint8",
+          "const": 1,
           "maximum": 255,
-          "minimum": 0,
-          "type": "integer"
+          "minimum": 0
         }
       },
       "required": [
@@ -201,10 +776,10 @@
         "respect_gitignore",
         "ignored",
         "exclusion"
-      ],
-      "type": "object"
+      ]
     },
     "Item": {
+      "type": "object",
       "properties": {
         "left": {
           "$ref": "#/$defs/Observation"
@@ -238,73 +813,73 @@
         "path",
         "left",
         "right"
-      ],
-      "type": "object"
+      ]
     },
     "Observation": {
       "oneOf": [
         {
+          "type": "object",
           "properties": {
             "kind": {
               "$ref": "#/$defs/EntryKind"
             },
             "size_bytes": {
+              "type": "integer",
               "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
+              "minimum": 0
             },
             "status": {
-              "const": "present",
-              "type": "string"
+              "type": "string",
+              "const": "present"
             }
           },
           "required": [
             "status",
             "kind",
             "size_bytes"
-          ],
-          "type": "object"
+          ]
         },
         {
+          "type": "object",
           "properties": {
             "exclusion": {
               "$ref": "#/$defs/Exclusion"
             },
             "status": {
-              "const": "excluded",
-              "type": "string"
+              "type": "string",
+              "const": "excluded"
             }
           },
           "required": [
             "status",
             "exclusion"
-          ],
-          "type": "object"
+          ]
         },
         {
+          "type": "object",
           "properties": {
             "status": {
-              "const": "missing",
-              "type": "string"
+              "type": "string",
+              "const": "missing"
             }
           },
           "required": [
             "status"
-          ],
-          "type": "object"
+          ]
         }
       ]
     },
     "PairId": {
       "description": "Generated once when a pair is added. Reordering or editing its roots keeps this ID.",
-      "format": "uuid",
-      "type": "string"
+      "type": "string",
+      "format": "uuid"
     },
     "RelativePath": {
       "description": "Canonical slash-separated wire path, always relative to a folder pair.\nThis lexical check cannot detect symlinks or replace filesystem revalidation.",
       "type": "string"
     },
     "RootSummary": {
+      "type": "object",
       "properties": {
         "destination_exists": {
           "type": [
@@ -333,9 +908,9 @@
           ]
         },
         "rows": {
+          "type": "integer",
           "format": "uint",
-          "minimum": 0,
-          "type": "integer"
+          "minimum": 0
         }
       },
       "required": [
@@ -343,26 +918,26 @@
         "destination_exists",
         "root_exclusion",
         "rows"
-      ],
-      "type": "object"
+      ]
     },
     "ScanResult": {
+      "type": "object",
       "properties": {
         "entries": {
+          "type": "array",
           "items": {
             "$ref": "#/$defs/Item"
-          },
-          "type": "array"
+          }
         },
         "entries_seen": {
+          "type": "integer",
           "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
+          "minimum": 0
         },
         "ignored_files": {
+          "type": "integer",
           "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
+          "minimum": 0
         },
         "next_cursor": {
           "type": [
@@ -371,35 +946,35 @@
           ]
         },
         "pruned_directories": {
+          "type": "integer",
           "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
+          "minimum": 0
         },
         "respect_gitignore": {
           "type": "boolean"
         },
         "roots": {
+          "type": "array",
           "items": {
             "$ref": "#/$defs/RootSummary"
-          },
-          "type": "array"
+          }
         },
         "schema_version": {
-          "const": 1,
+          "type": "integer",
           "format": "uint8",
+          "const": 1,
           "maximum": 255,
-          "minimum": 0,
-          "type": "integer"
+          "minimum": 0
         },
         "skipped_links": {
+          "type": "integer",
           "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
+          "minimum": 0
         },
         "total_rows": {
+          "type": "integer",
           "format": "uint",
-          "minimum": 0,
-          "type": "integer"
+          "minimum": 0
         }
       },
       "required": [
@@ -413,17 +988,17 @@
         "total_rows",
         "entries",
         "next_cursor"
-      ],
-      "type": "object"
+      ]
     },
     "Side": {
+      "type": "string",
       "enum": [
         "left",
         "right"
-      ],
-      "type": "string"
+      ]
     },
     "SyncError": {
+      "type": "object",
       "properties": {
         "code": {
           "$ref": "#/$defs/ErrorCode"
@@ -446,217 +1021,84 @@
         "code",
         "message",
         "location"
-      ],
-      "type": "object"
-    }
-  },
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "else": {
-    "properties": {
-      "errors": {
-        "maxItems": 0
-      },
-      "success": {
-        "const": true
-      }
-    }
-  },
-  "if": {
-    "properties": {
-      "kind": {
-        "const": "error"
-      }
-    }
-  },
-  "oneOf": [
-    {
-      "properties": {
-        "kind": {
-          "const": "version",
-          "type": "string"
-        },
-        "version": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "kind",
-        "version"
-      ],
-      "type": "object"
+      ]
     },
-    {
-      "properties": {
-        "kind": {
-          "const": "help",
-          "type": "string"
-        },
-        "text": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "kind",
-        "text"
-      ],
-      "type": "object"
+    "VerifyMethod": {
+      "type": "string",
+      "enum": [
+        "blake3",
+        "byte_by_byte"
+      ]
     },
-    {
+    "VerifyResult": {
+      "type": "object",
       "properties": {
-        "kind": {
-          "const": "schema",
-          "type": "string"
+        "bytes_read": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
         },
-        "schema": {
-          "additionalProperties": true,
-          "type": "object"
-        }
-      },
-      "required": [
-        "kind",
-        "schema"
-      ],
-      "type": "object"
-    },
-    {
-      "properties": {
-        "arch": {
-          "type": "string"
+        "counts": {
+          "$ref": "#/$defs/ComparisonCounts"
         },
-        "check_for_updates_on_startup": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CompareItem"
+          }
+        },
+        "method": {
+          "$ref": "#/$defs/VerifyMethod"
+        },
+        "mismatches": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "respect_gitignore": {
           "type": "boolean"
         },
-        "data_dir": {
-          "type": "string"
+        "roots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CompareRootSummary"
+          }
         },
-        "kind": {
-          "const": "doctor",
-          "type": "string"
+        "schema_version": {
+          "type": "integer",
+          "format": "uint8",
+          "const": 1,
+          "maximum": 255,
+          "minimum": 0
         },
-        "mcp": {
-          "$ref": "#/$defs/Capabilities"
+        "total_rows": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
         },
-        "os": {
-          "type": "string"
-        },
-        "settings_schema_version": {
-          "format": "int64",
-          "type": "integer"
-        },
-        "version": {
-          "type": "string"
+        "verified": {
+          "type": "boolean"
         }
       },
       "required": [
-        "kind",
-        "version",
-        "os",
-        "arch",
-        "data_dir",
-        "settings_schema_version",
-        "check_for_updates_on_startup",
-        "mcp"
-      ],
-      "type": "object"
-    },
-    {
-      "properties": {
-        "kind": {
-          "const": "scan",
-          "type": "string"
-        },
-        "result": {
-          "$ref": "#/$defs/ScanResult"
-        }
-      },
-      "required": [
-        "kind",
-        "result"
-      ],
-      "type": "object"
-    },
-    {
-      "properties": {
-        "kind": {
-          "const": "explain",
-          "type": "string"
-        },
-        "result": {
-          "$ref": "#/$defs/Explanation"
-        }
-      },
-      "required": [
-        "kind",
-        "result"
-      ],
-      "type": "object"
-    },
-    {
-      "properties": {
-        "kind": {
-          "const": "error",
-          "type": "string"
-        }
-      },
-      "required": [
-        "kind"
-      ],
-      "type": "object"
+        "schema_version",
+        "verified",
+        "method",
+        "respect_gitignore",
+        "bytes_read",
+        "counts",
+        "mismatches",
+        "roots",
+        "total_rows",
+        "entries",
+        "next_cursor"
+      ]
     }
-  ],
-  "properties": {
-    "errors": {
-      "items": {
-        "$ref": "#/$defs/SyncError"
-      },
-      "type": "array"
-    },
-    "schema_version": {
-      "const": 1,
-      "format": "uint8",
-      "maximum": 255,
-      "minimum": 0,
-      "type": "integer"
-    },
-    "success": {
-      "type": "boolean"
-    },
-    "warnings": {
-      "items": {
-        "$ref": "#/$defs/SyncError"
-      },
-      "type": "array"
-    }
-  },
-  "required": [
-    "schema_version",
-    "success",
-    "warnings",
-    "errors"
-  ],
-  "then": {
-    "properties": {
-      "errors": {
-        "minItems": 1
-      },
-      "success": {
-        "const": false
-      }
-    }
-  },
-  "title": "CleanSync CLI response",
-  "type": "object",
-  "x-cleansync-exit-codes": {
-    "cancelled": 8,
-    "conflict": 5,
-    "invalid_arguments": 2,
-    "partial_completion": 6,
-    "path_unavailable": 4,
-    "permission_denied": 3,
-    "safety_check_failed": 7,
-    "stale_plan": 10,
-    "success": 0,
-    "unexpected": 1,
-    "verification_failed": 9
   }
 }

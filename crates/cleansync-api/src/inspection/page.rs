@@ -61,7 +61,7 @@ fn fingerprint(value: &ScanOutcome, hash: &mut DefaultHasher) {
 }
 
 impl Observation {
-    fn from_outcome(value: &ScanOutcome) -> Result<Self, SyncError> {
+    pub(super) fn from_outcome(value: &ScanOutcome) -> Result<Self, SyncError> {
         Ok(match value {
             ScanOutcome::Present { state } => Self::Present {
                 kind: state.kind,
@@ -82,9 +82,9 @@ impl Observation {
 }
 
 pub(super) struct Page {
-    limit: usize,
-    offset: usize,
-    stamp: Option<u64>,
+    pub(super) limit: usize,
+    pub(super) offset: usize,
+    pub(super) stamp: Option<u64>,
 }
 
 impl Page {

@@ -3,10 +3,15 @@ use std::{
     path::PathBuf,
 };
 
-use clap::Args;
+use clap::{Args, ValueEnum};
 use cleansync_api::{
-    EntryKind, ErrorCode, Exclusion, FilterOptions, PairId, SyncError,
-    inspection::{self, ExplainInput, Observation, Overrides, ScanInput, ScanResult},
+    Comparison, ConflictReason, Difference, EntryKind, ErrorCode, Exclusion, FilterOptions, PairId,
+    Side, SyncError,
+    inspection::{
+        self, CompareFilter, CompareInput, CompareItem, CompareResult, ComparisonCounts,
+        ExplainInput, Observation, Overrides, ScanInput, ScanResult, VerifyInput, VerifyMethod,
+        VerifyResult,
+    },
 };
 
 use crate::{Command, output::Body};
@@ -65,6 +70,150 @@ pub struct Scan {
     options: Options,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum CliComparison {
+    #[value(alias = "time_and_size")]
+    TimeAndSize,
+    #[value(alias = "size_only")]
+    SizeOnly,
+    Blake3,
+    #[value(alias = "byte_by_byte")]
+    ByteByByte,
+}
+
+impl From<CliComparison> for Comparison {
+    fn from(value: CliComparison) -> Self {
+        match value {
+            CliComparison::TimeAndSize => Self::TimeAndSize,
+            CliComparison::SizeOnly => Self::SizeOnly,
+            CliComparison::Blake3 => Self::Blake3,
+            CliComparison::ByteByByte => Self::ByteByByte,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CliVerifyMethod {
+    Blake3,
+    #[value(alias = "byte_by_byte")]
+    ByteByByte,
+}
+
+impl From<CliVerifyMethod> for VerifyMethod {
+    fn from(value: CliVerifyMethod) -> Self {
+        match value {
+            CliVerifyMethod::Blake3 => Self::Blake3,
+            CliVerifyMethod::ByteByByte => Self::ByteByByte,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CliCompareFilter {
+    Differences,
+    #[value(alias = "source_only")]
+    SourceOnly,
+    #[value(alias = "destination_only")]
+    DestinationOnly,
+    Changed,
+    Identical,
+    Protected,
+    Ambiguous,
+}
+
+impl From<CliCompareFilter> for CompareFilter {
+    fn from(value: CliCompareFilter) -> Self {
+        match value {
+            CliCompareFilter::Differences => Self::Differences,
+            CliCompareFilter::SourceOnly => Self::SourceOnly,
+            CliCompareFilter::DestinationOnly => Self::DestinationOnly,
+            CliCompareFilter::Changed => Self::Changed,
+            CliCompareFilter::Identical => Self::Identical,
+            CliCompareFilter::Protected => Self::Protected,
+            CliCompareFilter::Ambiguous => Self::Ambiguous,
+        }
+    }
+}
+
+#[derive(Args)]
+pub struct Compare {
+    /// Source folder to compare.
+    #[arg(
+        required_unless_present = "profile",
+        requires = "right",
+        conflicts_with = "profile"
+    )]
+    left: Option<PathBuf>,
+    /// Destination folder to compare.
+    #[arg(
+        required_unless_present = "profile",
+        requires = "left",
+        conflicts_with = "profile"
+    )]
+    right: Option<PathBuf>,
+    /// Read pairs and defaults from a TOML profile file.
+    #[arg(long, value_name = "FILE")]
+    profile: Option<PathBuf>,
+    /// Skip one profile pair by UUID. Repeat to skip more.
+    #[arg(long, requires = "profile")]
+    exclude_pair: Vec<PairId>,
+    /// Override comparison method (time-and-size, size-only, blake3, byte-by-byte).
+    #[arg(long, value_enum)]
+    method: Option<CliComparison>,
+    /// Filter returned entries to one category.
+    #[arg(long, value_enum)]
+    filter: Option<CliCompareFilter>,
+    /// Print totals only (default).
+    #[arg(long, conflicts_with = "limit")]
+    summary: bool,
+    /// Return up to 1–200 entries.
+    #[arg(long)]
+    limit: Option<u16>,
+    /// Continue a previous page using its next_cursor.
+    #[arg(long, requires = "limit")]
+    cursor: Option<String>,
+    #[command(flatten)]
+    options: Options,
+}
+
+#[derive(Args)]
+pub struct Verify {
+    /// Source folder to verify.
+    #[arg(
+        required_unless_present = "profile",
+        requires = "right",
+        conflicts_with = "profile"
+    )]
+    left: Option<PathBuf>,
+    /// Destination folder to verify.
+    #[arg(
+        required_unless_present = "profile",
+        requires = "left",
+        conflicts_with = "profile"
+    )]
+    right: Option<PathBuf>,
+    /// Read pairs from a TOML profile file.
+    #[arg(long, value_name = "FILE")]
+    profile: Option<PathBuf>,
+    /// Skip one profile pair by UUID. Repeat to skip more.
+    #[arg(long, requires = "profile")]
+    exclude_pair: Vec<PairId>,
+    /// Content verification method (blake3 or byte-by-byte).
+    #[arg(long, value_enum, default_value = "blake3")]
+    method: CliVerifyMethod,
+    /// Print totals only (default).
+    #[arg(long, conflicts_with = "limit")]
+    summary: bool,
+    /// Return up to 1–200 mismatched entries.
+    #[arg(long)]
+    limit: Option<u16>,
+    /// Continue a previous page using its next_cursor.
+    #[arg(long, requires = "limit")]
+    cursor: Option<String>,
+    #[command(flatten)]
+    options: Options,
+}
+
 #[derive(Args)]
 pub struct Explain {
     /// Path within the selection. May be hypothetical.
@@ -107,6 +256,49 @@ pub fn run(command: Command, options: FilterOptions) -> Result<Body, SyncError> 
                     input
                         .execute(options, cancel)
                         .map(|result| Body::Scan { result })
+                },
+            ))
+        }
+        Command::Compare(compare) => {
+            let input = CompareInput {
+                left: compare.left,
+                right: compare.right,
+                profile: compare.profile,
+                exclude_pairs: compare.exclude_pair.into_iter().collect(),
+                method: compare.method.map(Into::into),
+                filter: compare.filter.map(Into::into),
+                limit: compare.limit,
+                cursor: compare.cursor,
+                overrides: compare.options.into(),
+            };
+            runtime.block_on(inspection::run(
+                input.overrides.timeout,
+                stop,
+                move |cancel| {
+                    input
+                        .execute(options, cancel)
+                        .map(|result| Body::Compare { result })
+                },
+            ))
+        }
+        Command::Verify(verify) => {
+            let input = VerifyInput {
+                left: verify.left,
+                right: verify.right,
+                profile: verify.profile,
+                exclude_pairs: verify.exclude_pair.into_iter().collect(),
+                method: verify.method.into(),
+                limit: verify.limit,
+                cursor: verify.cursor,
+                overrides: verify.options.into(),
+            };
+            runtime.block_on(inspection::run(
+                input.overrides.timeout,
+                stop,
+                move |cancel| {
+                    input
+                        .execute(options, cancel)
+                        .map(|result| Body::Verify { result })
                 },
             ))
         }
@@ -185,6 +377,108 @@ pub fn print_scan(out: &mut impl Write, result: &ScanResult) -> io::Result<()> {
         }
         writeln!(out)?;
     }
+    if let Some(cursor) = &result.next_cursor {
+        writeln!(out, "Next cursor: {cursor}")?;
+    }
+    Ok(())
+}
+
+fn describe_difference(diff: Difference) -> &'static str {
+    match diff {
+        Difference::SourceOnly => "source_only",
+        Difference::DestinationOnly => "destination_only",
+        Difference::Identical => "identical",
+        Difference::Changed {
+            newer: Some(Side::Left),
+        } => "changed (left newer)",
+        Difference::Changed {
+            newer: Some(Side::Right),
+        } => "changed (right newer)",
+        Difference::Changed { newer: None } => "changed",
+        Difference::Protected => "protected",
+        Difference::Ambiguous {
+            reason: ConflictReason::NameCollision,
+        } => "ambiguous (name collision)",
+        Difference::Ambiguous {
+            reason: ConflictReason::TypeMismatch,
+        } => "ambiguous (type mismatch)",
+        Difference::Ambiguous {
+            reason: ConflictReason::MissingTimestamp,
+        } => "ambiguous (missing timestamp)",
+        Difference::Inaccessible => "inaccessible",
+        Difference::Unknown => "unknown",
+    }
+}
+
+fn print_counts(out: &mut impl Write, counts: ComparisonCounts) -> io::Result<()> {
+    writeln!(
+        out,
+        "{} source-only, {} destination-only, {} changed, {} identical, {} protected, {} ambiguous",
+        counts.source_only,
+        counts.destination_only,
+        counts.changed,
+        counts.identical,
+        counts.protected,
+        counts.ambiguous
+    )
+}
+
+fn print_compare_items(out: &mut impl Write, entries: &[CompareItem]) -> io::Result<()> {
+    for item in entries {
+        if let Some(id) = item.pair_id {
+            write!(out, "{id}  ")?;
+        }
+        writeln!(
+            out,
+            "{}  {}  {}  {}",
+            item.path.as_path().display(),
+            describe_difference(item.difference),
+            describe(&item.left),
+            describe(&item.right),
+        )?;
+    }
+    Ok(())
+}
+
+pub fn print_compare(out: &mut impl Write, result: &CompareResult) -> io::Result<()> {
+    print_counts(out, result.counts)?;
+    for root in &result.roots {
+        if let Some(id) = root.pair_id {
+            writeln!(out, "Pair {id} ({} rows)", root.rows)?;
+        }
+        if let Some(exclusion) = &root.root_exclusion {
+            writeln!(out, "Root ignored ({})", reason(exclusion))?;
+        }
+    }
+    print_compare_items(out, &result.entries)?;
+    if let Some(cursor) = &result.next_cursor {
+        writeln!(out, "Next cursor: {cursor}")?;
+    }
+    Ok(())
+}
+
+pub fn print_verify(out: &mut impl Write, result: &VerifyResult) -> io::Result<()> {
+    writeln!(
+        out,
+        "{} ({} mismatches, {} identical, {} protected)",
+        if result.verified {
+            "Verified"
+        } else {
+            "Verification failed"
+        },
+        result.mismatches,
+        result.counts.identical,
+        result.counts.protected
+    )?;
+    for root in &result.roots {
+        if let Some(id) = root.pair_id {
+            writeln!(out, "Pair {id} ({} rows)", root.rows)?;
+        }
+        if let Some(exclusion) = &root.root_exclusion {
+            writeln!(out, "Root ignored ({})", reason(exclusion))?;
+        }
+    }
+    print_compare_items(out, &result.entries)?;
     if let Some(cursor) = &result.next_cursor {
         writeln!(out, "Next cursor: {cursor}")?;
     }

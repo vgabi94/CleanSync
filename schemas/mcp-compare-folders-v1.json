@@ -1,0 +1,621 @@
+{
+  "name": "compare_folders",
+  "description": "Compare two folders or a TOML profile without modifying either side. Returns summary counts by default. Set limit and optional filter for sorted differences. Continue with next_cursor and limit. Each page rescans and rechecks.",
+  "inputSchema": {
+    "$defs": {
+      "CompareFilter": {
+        "oneOf": [
+          {
+            "enum": [
+              "source_only",
+              "destination_only",
+              "changed",
+              "identical",
+              "protected",
+              "ambiguous"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "differences",
+            "description": "Any non-identical, non-protected path (source_only, destination_only, changed, ambiguous).",
+            "type": "string"
+          }
+        ]
+      },
+      "Comparison": {
+        "enum": [
+          "time_and_size",
+          "size_only",
+          "blake3",
+          "byte_by_byte"
+        ],
+        "type": "string"
+      },
+      "PairId": {
+        "description": "Generated once when a pair is added. Reordering or editing its roots keeps this ID.",
+        "format": "uuid",
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "cursor": {
+        "description": "Resume with next_cursor and the same inputs, including a limit.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "exclude": {
+        "default": [],
+        "description": "Additional ordered exclude patterns, one per element.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "exclude_pairs": {
+        "default": [],
+        "description": "Skip these profile pair IDs before accessing their folders.",
+        "items": {
+          "$ref": "#/$defs/PairId"
+        },
+        "type": "array",
+        "uniqueItems": true
+      },
+      "filter": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/CompareFilter"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Filter paginated entries to one category. Omit for all entries."
+      },
+      "include": {
+        "default": [],
+        "description": "Additional ordered include patterns, one per element.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "left": {
+        "description": "Source folder. Supply left and right together, or profile.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "limit": {
+        "description": "Omit for totals only. Supply 1 to 200 for a page of entries.",
+        "format": "uint16",
+        "maximum": 200,
+        "minimum": 1,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "method": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Comparison"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Override comparison method (time_and_size, size_only, blake3, byte_by_byte)."
+      },
+      "profile": {
+        "description": "TOML profile file. Relative pairs resolve beside the file.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "respect_gitignore": {
+        "description": "Override the portable or profile setting for this request only.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "right": {
+        "description": "Destination folder. Supply left and right together, or profile.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "timeout": {
+        "description": "Cooperative timeout in seconds. Zero cancels immediately.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "type": "object"
+  },
+  "outputSchema": {
+    "$defs": {
+      "CompareItem": {
+        "properties": {
+          "difference": {
+            "$ref": "#/$defs/Difference"
+          },
+          "left": {
+            "$ref": "#/$defs/Observation"
+          },
+          "pair_id": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "path": {
+            "$ref": "#/$defs/RelativePath"
+          },
+          "right": {
+            "$ref": "#/$defs/Observation"
+          }
+        },
+        "required": [
+          "pair_id",
+          "path",
+          "difference",
+          "left",
+          "right"
+        ],
+        "type": "object"
+      },
+      "CompareRootSummary": {
+        "properties": {
+          "counts": {
+            "$ref": "#/$defs/ComparisonCounts"
+          },
+          "destination_exists": {
+            "type": "boolean"
+          },
+          "pair_id": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "root_exclusion": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Exclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rows": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pair_id",
+          "destination_exists",
+          "root_exclusion",
+          "rows",
+          "counts"
+        ],
+        "type": "object"
+      },
+      "Comparison": {
+        "enum": [
+          "time_and_size",
+          "size_only",
+          "blake3",
+          "byte_by_byte"
+        ],
+        "type": "string"
+      },
+      "ComparisonCounts": {
+        "properties": {
+          "ambiguous": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "changed": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "destination_only": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "identical": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "protected": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "source_only": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source_only",
+          "destination_only",
+          "changed",
+          "identical",
+          "protected",
+          "ambiguous"
+        ],
+        "type": "object"
+      },
+      "ConflictReason": {
+        "enum": [
+          "name_collision",
+          "type_mismatch",
+          "missing_timestamp"
+        ],
+        "type": "string"
+      },
+      "Difference": {
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "source_only",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "destination_only",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "identical",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The chosen method proved a difference. Equal or unavailable times\nprovide no evidence for a copy direction.",
+            "properties": {
+              "kind": {
+                "const": "changed",
+                "type": "string"
+              },
+              "newer": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "newer"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "protected",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "ambiguous",
+                "type": "string"
+              },
+              "reason": {
+                "$ref": "#/$defs/ConflictReason"
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "inaccessible",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "unknown",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "EntryKind": {
+        "enum": [
+          "file",
+          "directory",
+          "symlink",
+          "other"
+        ],
+        "type": "string"
+      },
+      "Exclusion": {
+        "oneOf": [
+          {
+            "properties": {
+              "line": {
+                "format": "uint",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "pattern": {
+                "type": "string"
+              },
+              "reason": {
+                "const": "rule",
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "pattern",
+              "source",
+              "line"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "const": "git_metadata",
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "An active include list has no matching positive rule.",
+            "properties": {
+              "reason": {
+                "const": "not_included",
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "const": "link",
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Observation": {
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/EntryKind"
+              },
+              "size_bytes": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "status": {
+                "const": "present",
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "kind",
+              "size_bytes"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "exclusion": {
+                "$ref": "#/$defs/Exclusion"
+              },
+              "status": {
+                "const": "excluded",
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "exclusion"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "status": {
+                "const": "missing",
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "PairId": {
+        "description": "Generated once when a pair is added. Reordering or editing its roots keeps this ID.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "RelativePath": {
+        "description": "Canonical slash-separated wire path, always relative to a folder pair.\nThis lexical check cannot detect symlinks or replace filesystem revalidation.",
+        "type": "string"
+      },
+      "Side": {
+        "enum": [
+          "left",
+          "right"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "bytes_read": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "counts": {
+        "$ref": "#/$defs/ComparisonCounts"
+      },
+      "entries": {
+        "items": {
+          "$ref": "#/$defs/CompareItem"
+        },
+        "type": "array"
+      },
+      "matching_rows": {
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "method": {
+        "$ref": "#/$defs/Comparison"
+      },
+      "next_cursor": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "respect_gitignore": {
+        "type": "boolean"
+      },
+      "roots": {
+        "items": {
+          "$ref": "#/$defs/CompareRootSummary"
+        },
+        "type": "array"
+      },
+      "schema_version": {
+        "const": 1,
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "total_rows": {
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "schema_version",
+      "method",
+      "respect_gitignore",
+      "bytes_read",
+      "counts",
+      "roots",
+      "total_rows",
+      "matching_rows",
+      "entries",
+      "next_cursor"
+    ],
+    "type": "object"
+  },
+  "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true
+  }
+}

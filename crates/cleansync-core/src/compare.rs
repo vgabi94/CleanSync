@@ -26,7 +26,7 @@ pub struct CompareOptions {
     pub timestamp_precision_ns: BTreeMap<PairId, NonZeroU64>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ConflictReason {
     NameCollision,
@@ -34,7 +34,7 @@ pub enum ConflictReason {
     MissingTimestamp,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Difference {
     SourceOnly,

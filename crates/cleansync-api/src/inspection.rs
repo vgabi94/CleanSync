@@ -1,5 +1,10 @@
 //! Shared read-only requests for the CLI and the stdio server.
+mod compare;
 mod page;
+pub use compare::{
+    CompareFilter, CompareInput, CompareItem, CompareResult, CompareRootSummary, ComparisonCounts,
+    VerifyInput, VerifyMethod, VerifyResult,
+};
 pub use page::{Item, Observation, ScanResult};
 
 use std::{

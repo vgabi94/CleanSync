@@ -194,11 +194,15 @@ fn mcp_discovers_only_callable_tools_and_rejects_invalid_requests() -> io::Resul
     ))?;
     let scan: Value =
         serde_json::from_str(include_str!("../../../schemas/mcp-scan-folder-v1.json"))?;
+    let compare: Value =
+        serde_json::from_str(include_str!("../../../schemas/mcp-compare-folders-v1.json"))?;
     let explain: Value =
         serde_json::from_str(include_str!("../../../schemas/mcp-explain-ignore-v1.json"))?;
+    let verify: Value =
+        serde_json::from_str(include_str!("../../../schemas/mcp-verify-sync-v1.json"))?;
     assert_eq!(
         replies[0]["result"],
-        json!({"tools": [expected, scan, explain]})
+        json!({"tools": [expected, scan, compare, explain, verify]})
     );
     let result = &replies[1]["result"];
     let capabilities = &result["structuredContent"];
@@ -207,7 +211,7 @@ fn mcp_discovers_only_callable_tools_and_rejects_invalid_requests() -> io::Resul
         *capabilities,
         json!({
             "schema_version":1, "version":env!("CARGO_PKG_VERSION"),
-            "access":"read_only", "tools":["get_capabilities", "scan_folder", "explain_ignore"]
+            "access":"read_only", "tools":["get_capabilities", "scan_folder", "compare_folders", "explain_ignore", "verify_sync"]
         })
     );
     let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap())?;

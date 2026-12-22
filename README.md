@@ -3,11 +3,10 @@
 CleanSync is a Rust file synchronization project. The desktop app, CLI and MCP
 server share one executable.
 
-The desktop scans real folder pairs and explains ignored paths. **Compare**
-currently builds a read-only inventory. The Rust API can compare that inventory
-using four methods. Desktop, CLI and MCP integration for comparison is pending.
-The CLI and MCP server support read-only scans, ignore explanations and
-versioned JSON results. Synchronization and update checks are still in development.
+The desktop, CLI and MCP server share read-only folder scanning, ignore
+explanations and four-method comparison. The CLI and MCP server also expose
+content verification (`verify` / `verify_sync`) and versioned JSON results.
+Planning, synchronization and update checks are still in development.
 
 ## Build and run
 
@@ -114,6 +113,37 @@ cleansync explain --root ./source node_modules/package.json --json
   return. An incomplete listing fails with exit 6. Neither case returns
   a successful inventory.
 
+## Compare and verify from the command line
+
+```sh
+cleansync compare ./source ./backup --summary --json
+cleansync compare ./source ./backup --method blake3 --filter differences --limit 50 --json
+cleansync compare --profile ./projects.toml --exclude-pair 1276fb05-7834-45e6-bd5b-e628337ba801 --json
+cleansync verify ./source ./backup --json
+cleansync verify ./source ./backup --method byte-by-byte --limit 50 --json
+cleansync verify --profile ./projects.toml --json
+```
+
+- `compare` takes either two folders (`LEFT RIGHT`) or `--profile FILE` with
+  optional `--exclude-pair UUID`. It defaults to a compact summary (`entries: []`)
+  with combined and per-pair `counts` (`source_only`, `destination_only`,
+  `changed`, `identical`, `protected`, `ambiguous`). A successful comparison
+  exits with code `0` even when differences are found.
+- Use `--method` (`time-and-size`, `size-only`, `blake3`, `byte-by-byte`;
+  underscore aliases accepted) to override the profile or default `time_and_size`
+  method. Use `--filter` (`differences`, `source-only`, `destination-only`,
+  `changed`, `identical`, `protected`, `ambiguous`) with `--limit 1` through
+  `--limit 200` and `--cursor` to page through sorted results within the
+  128 KiB JSON budget. Cursors rescan and invalidate on content, timestamp,
+  filter or method changes.
+- `verify` checks content integrity using `blake3` (default) or `byte-by-byte`,
+  even if a TOML profile configures metadata-only comparison. Protected paths
+  do not fail verification. When all included paths match and every non-protected
+  destination exists, `verify` returns `verified: true` with exit code `0`.
+  Mismatched contents, missing destinations or conflicts return `verified: false`
+  with exit code `9` (`verification_failed`), preserving the structured `result`
+  so callers can inspect or paginate mismatched entries with `--limit` and `--cursor`.
+
 ## Portable startup
 
 Launch the executable with no arguments to open the desktop window. The
@@ -139,15 +169,18 @@ After initialization, use `tools/list` to discover the read-only tools.
 |---|---|
 | [`get_capabilities`](schemas/mcp-get-capabilities-v1.json) | `{}` |
 | [`scan_folder`](schemas/mcp-scan-folder-v1.json) | `{"path":"./source","limit":50,"respect_gitignore":true}` |
+| [`compare_folders`](schemas/mcp-compare-folders-v1.json) | `{"left":"./source","right":"./backup","method":"blake3","filter":"differences","limit":50}` |
 | [`explain_ignore`](schemas/mcp-explain-ignore-v1.json) | `{"root":"./source","path":"cache/item","exclude":["*.tmp"]}` |
+| [`verify_sync`](schemas/mcp-verify-sync-v1.json) | `{"left":"./source","right":"./backup","method":"blake3","limit":50}` |
 
-Scan and explain return the same data in MCP `structuredContent` as in
-the CLI's `result`. Use absolute paths when the server's working directory
-is unknown. Pass `profile` instead of `path` for a TOML scan. The optional
-`exclude_pairs`, `include` and `exclude` fields are arrays.
-Each server runs one scan at a time. A second concurrent scan reports
-`conflict`. Use `notifications/cancelled` with the request ID to stop work,
-or pass a `timeout` in seconds for a structured `cancelled` error.
+Scan, compare, explain and verify return the same data in MCP `structuredContent`
+as in the CLI's `result`. Use absolute paths when the server's working directory
+is unknown. Pass `profile` instead of `path` or `left`/`right` for a TOML file.
+The optional `exclude_pairs`, `include` and `exclude` fields are arrays.
+Each server runs one scan, comparison or verification at a time. A second
+concurrent request reports `conflict`. Use `notifications/cancelled` with the
+request ID to stop work, or pass a `timeout` in seconds for a structured
+`cancelled` error.
 Unexpected arguments return `isError` with an `invalid_arguments` code.
 Unknown tool names and invalid list cursors return JSON-RPC error `-32602`.
 Close stdin to stop the server.
@@ -299,7 +332,7 @@ digests in the returned file states after successful reads.
   Cancellation discards the result. Comparisons are observations of a live
   filesystem. Future sync plans must revalidate before writing.
 
-## Scan folders on the desktop
+## Compare folders on the desktop
 
 1. Choose a source and destination using the folder buttons or type their
    paths. Use absolute paths for clarity. Relative paths in a session profile
@@ -308,16 +341,24 @@ digests in the returned file states after successful reads.
 2. Select **Filters** to adjust Git rules or enter extra exclusions and
    include patterns. **Apply filters** reports invalid patterns by line.
    **Cancel** discards dialog edits.
-3. Check **Exclude** beside any pair to skip it for this run. Exclusions
+3. Select the comparison method button beside **Filters** (`Time and size` by
+   default) to choose between size and modification time, file size only,
+   BLAKE3 content hash and byte-by-byte comparison. Symbolic links and
+   junctions remain skipped.
+4. Check **Exclude** beside any pair to skip it for this run. Exclusions
    stay in effect during review. Switching profiles, cancelling a scan or
    ending a failed run resets the checkboxes.
-4. Click **Compare**. You can pause, resume or cancel during scanning.
-   **All files** shows relative paths and sizes grouped by pair. Each file
-   path counts once per pair. **Ignored** lists protected paths, including
-   skipped directory roots. Select a row to see the rule and its origin.
-5. Editing paths, mode, selection or filters clears the previous scan.
-   Changes and Conflicts await comparison. **Synchronize** stays disabled
-   for scan results.
+5. Click **Compare**. You can pause, resume or cancel while scanning and
+   comparing. **Changes**, **All files**, **Conflicts** and **Ignored**
+   preserve the comparison and totals when you switch tabs. Multiple included
+   pairs are grouped with per-pair and combined counts. Folders expand and
+   collapse identically across both columns and tabs. Sort by column header,
+   search paths with Ctrl/Cmd+F (Esc clears), or filter by action without
+   re-running the comparison. Select a conflict's **Resolve** button or an
+   ignored row for details.
+6. Editing paths, mode, comparison method, selection or filters clears the
+   previous comparison. **Synchronize** stays disabled until planning and
+   execution are implemented.
 
 ## Desktop layout
 
@@ -328,9 +369,8 @@ digests in the returned file states after successful reads.
   panel sizes, manual collapse and column split in portable settings.
   The window reopens centered. Session profiles, paths, exclusions and
   theme overrides are temporary.
-- In **Settings**, enable **Preview 1,000,000 sample files** and select
-  **Done**. Scroll the table, or use **Home** and **End** to jump to the
-  first and last pages. The app generates the visible rows on demand.
+- Use **Home**, **End**, **ArrowUp**, **ArrowDown**, **ArrowLeft** and
+  **ArrowRight** to navigate rows and expand or collapse shared folder trees.
 
 ## Desktop assets
 

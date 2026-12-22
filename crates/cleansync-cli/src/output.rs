@@ -61,6 +61,12 @@ pub enum Body {
     Scan {
         result: cleansync_api::inspection::ScanResult,
     },
+    Compare {
+        result: cleansync_api::inspection::CompareResult,
+    },
+    Verify {
+        result: cleansync_api::inspection::VerifyResult,
+    },
     Explain {
         result: cleansync_api::inspection::Explanation,
     },
@@ -85,20 +91,18 @@ impl Body {
         }
         schema.insert("x-cleansync-exit-codes".into(), Value::Object(codes));
         schema.insert(
-            "if".into(),
-            serde_json::json!({"properties": {"kind": {"const": "error"}}}),
-        );
-        schema.insert(
-            "then".into(),
-            serde_json::json!({"properties": {
-                "success": {"const": false}, "errors": {"minItems": 1}
-            }}),
-        );
-        schema.insert(
-            "else".into(),
-            serde_json::json!({"properties": {
-                "success": {"const": true}, "errors": {"maxItems": 0}
-            }}),
+            "allOf".into(),
+            serde_json::json!([
+                {
+                    "if": {"properties": {"kind": {"const": "error"}}},
+                    "then": {"properties": {"success": {"const": false}}}
+                },
+                {
+                    "if": {"properties": {"success": {"const": false}}},
+                    "then": {"properties": {"errors": {"minItems": 1}}},
+                    "else": {"properties": {"errors": {"maxItems": 0}}}
+                }
+            ]),
         );
         Self::Schema { schema }
     }
@@ -145,6 +149,8 @@ impl Body {
                 )
             }
             Self::Scan { result } => crate::inspection::print_scan(out, result),
+            Self::Compare { result } => crate::inspection::print_compare(out, result),
+            Self::Verify { result } => crate::inspection::print_verify(out, result),
             Self::Explain { result } => {
                 let path = result.path.as_path().display();
                 match &result.exclusion {
@@ -172,6 +178,23 @@ pub enum Format {
 impl Format {
     pub fn finish(self, result: Result<Body, SyncError>) -> ExitCode {
         let (body, errors, status) = match result {
+            Ok(Body::Verify { result }) if !result.verified => {
+                let message = if result.mismatches > 0 {
+                    format!(
+                        "Verification failed: {} mismatched {}",
+                        result.mismatches,
+                        if result.mismatches == 1 {
+                            "path"
+                        } else {
+                            "paths"
+                        }
+                    )
+                } else {
+                    "Verification failed: destination folder does not exist".into()
+                };
+                let error = SyncError::new(ErrorCode::VerificationFailed, message);
+                (Body::Verify { result }, vec![error], ExitCode::from(9))
+            }
             Ok(body) => (body, Vec::new(), ExitCode::SUCCESS),
             Err(error) => {
                 let code = EXIT_CODES
@@ -206,11 +229,15 @@ impl Format {
                 }
                 writeln!(out)?;
             }
-            Self::Text | Self::Quiet => {
+            Self::Text => {
+                report.body.print(&mut out)?;
                 if let Some(error) = report.errors.first() {
                     eprintln!("CleanSync: {error}");
-                } else if matches!(self, Self::Text) {
-                    report.body.print(&mut out)?;
+                }
+            }
+            Self::Quiet => {
+                if let Some(error) = report.errors.first() {
+                    eprintln!("CleanSync: {error}");
                 }
             }
         }

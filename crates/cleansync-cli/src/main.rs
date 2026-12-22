@@ -51,6 +51,10 @@ enum Command {
     Doctor,
     /// Inspect a folder or TOML profile without modifying its contents.
     Scan(inspection::Scan),
+    /// Compare two folders or a TOML profile without modifying either side.
+    Compare(inspection::Compare),
+    /// Verify content integrity between two folders or a TOML profile.
+    Verify(inspection::Verify),
     /// Explain why a path is included or ignored.
     Explain(inspection::Explain),
     /// Connect an AI client using the Model Context Protocol.
@@ -124,7 +128,12 @@ fn main() -> ExitCode {
             tracing::info!("Starting MCP stdio");
             cleansync_mcp::serve(state.settings.filter_options(None))
         }
-        Some(command @ (Command::Scan(_) | Command::Explain(_))) => {
+        Some(
+            command @ (Command::Scan(_)
+            | Command::Compare(_)
+            | Command::Verify(_)
+            | Command::Explain(_)),
+        ) => {
             return format.finish(inspection::run(
                 command,
                 state.settings.filter_options(None),

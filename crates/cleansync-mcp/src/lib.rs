@@ -2,7 +2,10 @@
 
 use cleansync_api::{
     ErrorCode, FilterOptions, SCHEMA_VERSION, SyncError, VERSION,
-    inspection::{self, ExplainInput, Explanation, ScanInput, ScanResult},
+    inspection::{
+        self, CompareInput, CompareResult, ExplainInput, Explanation, ScanInput, ScanResult,
+        VerifyInput, VerifyResult,
+    },
 };
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
@@ -18,7 +21,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 const SCAN: &str = "scan_folder";
+const COMPARE: &str = "compare_folders";
 const EXPLAIN: &str = "explain_ignore";
+const VERIFY: &str = "verify_sync";
 const GET_CAPABILITIES: &str = "get_capabilities";
 
 #[derive(Deserialize, JsonSchema)]
@@ -46,7 +51,7 @@ pub fn capabilities() -> Capabilities {
         schema_version: SCHEMA_VERSION,
         version: VERSION,
         access: Access::ReadOnly,
-        tools: &[GET_CAPABILITIES, SCAN, EXPLAIN],
+        tools: &[GET_CAPABILITIES, SCAN, COMPARE, EXPLAIN, VERIFY],
     }
 }
 
@@ -93,11 +98,37 @@ impl CleanSync {
             SCAN => {
                 let input: ScanInput = parse(args)?;
                 // One bounded worker pool per server. Discovery and point
-                // explanations remain responsive while a scan runs.
+                // explanations remain responsive while a scan or comparison runs.
                 let _permit = self.scans.try_acquire().map_err(|_| {
                     SyncError::new(
                         ErrorCode::Conflict,
-                        "A folder scan is already running. Retry after it completes.",
+                        "A folder inspection is already running. Retry after it completes.",
+                    )
+                })?;
+                inspection::run(input.overrides.timeout, stop, move |cancel| {
+                    input.execute(options, cancel).map(|result| json!(result))
+                })
+                .await
+            }
+            COMPARE => {
+                let input: CompareInput = parse(args)?;
+                let _permit = self.scans.try_acquire().map_err(|_| {
+                    SyncError::new(
+                        ErrorCode::Conflict,
+                        "A folder inspection is already running. Retry after it completes.",
+                    )
+                })?;
+                inspection::run(input.overrides.timeout, stop, move |cancel| {
+                    input.execute(options, cancel).map(|result| json!(result))
+                })
+                .await
+            }
+            VERIFY => {
+                let input: VerifyInput = parse(args)?;
+                let _permit = self.scans.try_acquire().map_err(|_| {
+                    SyncError::new(
+                        ErrorCode::Conflict,
+                        "A folder inspection is already running. Retry after it completes.",
                     )
                 })?;
                 inspection::run(input.overrides.timeout, stop, move |cancel| {
@@ -143,11 +174,23 @@ impl ServerHandler for CleanSync {
                 .with_input_schema::<ScanInput>()
                 .with_output_schema::<ScanResult>()
                 .with_annotations(read_only.clone()),
+            Tool::new(COMPARE,
+                "Compare two folders or a TOML profile without modifying either side. Returns summary counts by default. Set limit and optional filter for sorted differences. Continue with next_cursor and limit. Each page rescans and rechecks.",
+                serde_json::Map::new())
+                .with_input_schema::<CompareInput>()
+                .with_output_schema::<CompareResult>()
+                .with_annotations(read_only.clone()),
             Tool::new(EXPLAIN,
                 "Explain an included or ignored path without scanning siblings. Pass the original scan folder as root for the same filter scope. Returns the winning exclusion and rule location when available.",
                 serde_json::Map::new())
                 .with_input_schema::<ExplainInput>()
                 .with_output_schema::<Explanation>()
+                .with_annotations(read_only.clone()),
+            Tool::new(VERIFY,
+                "Verify content integrity between two folders or a TOML profile using BLAKE3 or byte-by-byte reads without modifying either side. Returns verified status and counts by default. Set limit to page through mismatched entries.",
+                serde_json::Map::new())
+                .with_input_schema::<VerifyInput>()
+                .with_output_schema::<VerifyResult>()
                 .with_annotations(read_only),
         ]))
     }
