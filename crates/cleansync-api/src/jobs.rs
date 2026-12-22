@@ -354,6 +354,7 @@ pub fn execute_plan(
         expected_volumes: Default::default(),
         concurrency: options.concurrency,
         verify_after_copy: options.verify_after_copy,
+        ..CopyOptions::default()
     };
 
     let expected_volumes = preflight_destinations(plan, copy_backend, &Default::default())?;

@@ -17,8 +17,11 @@ use std::{
 use uuid::Uuid;
 
 use crate::{
-    Action, CancellationToken, CopyConcurrency, EntryKey, EntryKind, ErrorCode, ErrorLocation,
-    PairId, Plan, PlanItem, ScanOutcome, Side, SyncError,
+    Action, AdaptiveConfig, AdaptiveCoordinator, AdaptiveDecisionEvent,
+    COPY_BUFFER_RESERVATION_BYTES, CancellationToken, CopyConcurrency, DeviceBudget, DeviceClass,
+    DeviceId, DirectedPair, EndpointDevice, EndpointResolver, EntryKey, EntryKind, ErrorCode,
+    ErrorLocation, PairController, PairId, Plan, PlanItem, ResourceLimits, ScanOutcome, Side,
+    SyncError, WindowObservation, WorkloadClass, validate_copy_concurrency,
 };
 
 pub const STAGING_PREFIX: &str = ".cleansync-stage-";
@@ -173,7 +176,7 @@ impl CopyBackend for OsCopyBackend {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct CopyOptions {
     /// Expected volume identities captured before execution (keyed by pair ID).
     pub expected_volumes: HashMap<PairId, VolumeIdentity>,
@@ -181,6 +184,28 @@ pub struct CopyOptions {
     pub concurrency: Option<CopyConcurrency>,
     /// Override post-copy verification; defaults to `plan.profile.safety.verify_after_copy`.
     pub verify_after_copy: Option<bool>,
+    /// Optional shared admission budget across jobs/pairs.
+    pub budget: Option<Arc<DeviceBudget>>,
+    /// Optional endpoint resolver (defaults to backend volume identity).
+    pub resolver: Option<Arc<dyn EndpointResolver>>,
+    /// Adaptive tuning configuration used when `concurrency` is `Auto`.
+    pub adaptive_config: AdaptiveConfig,
+    /// Global resource ceilings when constructing a job-local budget.
+    pub resource_limits: ResourceLimits,
+}
+
+impl std::fmt::Debug for CopyOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CopyOptions")
+            .field("expected_volumes", &self.expected_volumes)
+            .field("concurrency", &self.concurrency)
+            .field("verify_after_copy", &self.verify_after_copy)
+            .field("has_budget", &self.budget.is_some())
+            .field("has_resolver", &self.resolver.is_some())
+            .field("adaptive_config", &self.adaptive_config)
+            .field("resource_limits", &self.resource_limits)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -191,6 +216,8 @@ pub struct CopyReport {
     pub failed: Vec<(EntryKey, SyncError)>,
     pub bytes_copied: u64,
     pub halted_pairs: HashSet<PairId>,
+    pub effective_limit: usize,
+    pub adaptive_events: Vec<AdaptiveDecisionEvent>,
 }
 
 /// Capture destination volume identities and verify free-space preflight
@@ -297,12 +324,14 @@ pub fn execute_copies(
     let verify = options
         .verify_after_copy
         .unwrap_or(plan.profile.safety.verify_after_copy);
-    let concurrency = options
-        .concurrency
-        .unwrap_or(plan.profile.performance.copy_concurrency);
-    let max_per_device = match concurrency {
-        CopyConcurrency::Auto => 2,
-        CopyConcurrency::Fixed(n) => n.get().min(16),
+    let concurrency = validate_copy_concurrency(
+        options
+            .concurrency
+            .unwrap_or(plan.profile.performance.copy_concurrency),
+    )?;
+    let initial_per_device = match concurrency {
+        CopyConcurrency::Auto => 1,
+        CopyConcurrency::Fixed(n) => n.get(),
     };
 
     let pair_map: HashMap<PairId, (&Path, &Path)> = plan
@@ -312,8 +341,36 @@ pub fn execute_copies(
         .map(|p| (p.id, (p.left.as_path(), p.right.as_path())))
         .collect();
 
-    let mut report = CopyReport::default();
-    let mut file_tasks: Vec<(&PlanItem, PathBuf, PathBuf, VolumeIdentity)> = Vec::new();
+    let resolve_endpoint = |path: &Path, fallback_vol: Option<&VolumeIdentity>| -> EndpointDevice {
+        if let Some(resolver) = &options.resolver {
+            return resolver.resolve(path);
+        }
+        if let Some(vol) = fallback_vol
+            && !vol.0.is_empty()
+        {
+            return EndpointDevice {
+                id: DeviceId::Resolved(vol.0.clone()),
+                class: DeviceClass::Unknown,
+            };
+        }
+        match backend.volume_identity(path) {
+            Ok(vol) if !vol.0.is_empty() => EndpointDevice {
+                id: DeviceId::Resolved(vol.0),
+                class: DeviceClass::Unknown,
+            },
+            _ => EndpointDevice {
+                id: DeviceId::UnknownShared,
+                class: DeviceClass::Unknown,
+            },
+        }
+    };
+
+    let mut report = CopyReport {
+        effective_limit: initial_per_device,
+        ..CopyReport::default()
+    };
+    let mut file_tasks: Vec<(&PlanItem, PathBuf, PathBuf, EndpointDevice, EndpointDevice)> =
+        Vec::new();
 
     // 1. Create directories sequentially top-down before launching file copies.
     for item in &plan.items {
@@ -351,11 +408,9 @@ pub fn execute_copies(
                 report.created_dirs.push(item.expected.key.clone());
             }
         } else {
-            let vol = identities
-                .get(&item.expected.key.pair_id)
-                .cloned()
-                .unwrap_or_else(|| VolumeIdentity(right_root.display().to_string()));
-            file_tasks.push((item, src, dst, vol));
+            let src_dev = resolve_endpoint(left_root, None);
+            let dst_dev = resolve_endpoint(right_root, identities.get(&item.expected.key.pair_id));
+            file_tasks.push((item, src, dst, src_dev, dst_dev));
         }
     }
 
@@ -363,21 +418,65 @@ pub fn execute_copies(
         return Ok(report);
     }
 
-    // 2. Copy files with bounded concurrency per destination volume.
-    let device_slots: HashMap<VolumeIdentity, Arc<DeviceSemaphore>> = identities
-        .values()
-        .cloned()
-        .map(|v| (v, Arc::new(DeviceSemaphore::new(max_per_device))))
-        .collect();
+    // 2. Initialize shared admission budget + adaptive coordinator across directed pairs.
+    let budget = options
+        .budget
+        .clone()
+        .unwrap_or_else(|| DeviceBudget::new(initial_per_device, options.resource_limits));
+    let mut coordinator = AdaptiveCoordinator::new();
+    let mut pair_stats: HashMap<DirectedPair, (EndpointDevice, EndpointDevice, usize, u64)> =
+        HashMap::new();
+    for (item, _, _, src_dev, dst_dev) in &file_tasks {
+        let size = match &item.expected.left {
+            ScanOutcome::Present { state } => state.size_bytes,
+            _ => 0,
+        };
+        let dp = DirectedPair {
+            source: src_dev.id.clone(),
+            dest: dst_dev.id.clone(),
+        };
+        pair_stats
+            .entry(dp)
+            .and_modify(|(_, _, c, b)| {
+                *c += 1;
+                *b = b.saturating_add(size);
+            })
+            .or_insert_with(|| (src_dev.clone(), dst_dev.clone(), 1, size));
+    }
+    for (src_dev, dst_dev, count, total_bytes) in pair_stats.values() {
+        let workload = WorkloadClass::classify(*count as u64, *total_bytes);
+        let ctrl = PairController::new(
+            src_dev.clone(),
+            dst_dev.clone(),
+            concurrency,
+            workload,
+            *count,
+            options.resource_limits.max_global_workers,
+            0,
+            None,
+            options.adaptive_config,
+        );
+        coordinator.register(ctrl, Some(&budget));
+    }
+    let coordinator = Mutex::new(coordinator);
+
+    let max_possible_limit = match concurrency {
+        CopyConcurrency::Auto => options.adaptive_config.max_auto_limit,
+        CopyConcurrency::Fixed(n) => n.get(),
+    };
+    let worker_count = max_possible_limit
+        .saturating_mul(pair_stats.len().max(1))
+        .clamp(1, options.resource_limits.max_global_workers.max(1))
+        .min(file_tasks.len());
+
     let halted = Mutex::new(report.halted_pairs.clone());
     type CopyOutcome = Result<(EntryKey, u64), (EntryKey, SyncError, bool)>;
     let results: Mutex<Vec<CopyOutcome>> = Mutex::new(Vec::with_capacity(file_tasks.len()));
     let next_index = AtomicUsize::new(0);
-    let worker_count = max_per_device
-        .saturating_mul(device_slots.len().max(1))
-        .clamp(1, 8)
-        .min(file_tasks.len());
+    let remaining = AtomicUsize::new(file_tasks.len());
     let cancelled = AtomicBool::new(false);
+    let start_instant = std::time::Instant::now();
+    let window_state: Mutex<HashMap<DirectedPair, (u64, u64, u64)>> = Mutex::new(HashMap::new());
 
     std::thread::scope(|scope| {
         for _ in 0..worker_count {
@@ -388,19 +487,34 @@ pub fn execute_copies(
                         break;
                     }
                     let idx = next_index.fetch_add(1, Ordering::Relaxed);
-                    let Some((item, src, dst, vol)) = file_tasks.get(idx) else {
+                    let Some((item, src, dst, src_dev, dst_dev)) = file_tasks.get(idx) else {
                         break;
                     };
                     if halted.lock().unwrap().contains(&item.expected.key.pair_id) {
+                        remaining.fetch_sub(1, Ordering::AcqRel);
                         continue;
                     }
-                    let sem = device_slots.get(vol).cloned();
-                    let _permit = sem.as_ref().map(|s| s.acquire());
+                    let permit = match budget.acquire(
+                        src_dev.id.clone(),
+                        dst_dev.id.clone(),
+                        2,
+                        COPY_BUFFER_RESERVATION_BYTES,
+                        cancel,
+                    ) {
+                        Ok(p) => p,
+                        Err(_) => {
+                            cancelled.store(true, Ordering::Release);
+                            break;
+                        }
+                    };
                     if cancel.check().is_err() {
+                        drop(permit);
                         cancelled.store(true, Ordering::Release);
                         break;
                     }
                     if halted.lock().unwrap().contains(&item.expected.key.pair_id) {
+                        drop(permit);
+                        remaining.fetch_sub(1, Ordering::AcqRel);
                         continue;
                     }
                     let (_, right_root) = pair_map[&item.expected.key.pair_id];
@@ -411,7 +525,7 @@ pub fn execute_copies(
                         }
                         _ => None,
                     };
-                    match copy_one_file(
+                    let file_res = copy_one_file(
                         backend,
                         &item.expected.key,
                         src,
@@ -422,8 +536,47 @@ pub fn execute_copies(
                         verify,
                         cancel,
                         &on_bytes,
-                    ) {
+                    );
+                    let active_now = budget.active_count(&dst_dev.id);
+                    drop(permit);
+                    let left_over = remaining.fetch_sub(1, Ordering::AcqRel).saturating_sub(1);
+
+                    match file_res {
                         Ok(bytes) => {
+                            if matches!(concurrency, CopyConcurrency::Auto) {
+                                let dp = DirectedPair {
+                                    source: src_dev.id.clone(),
+                                    dest: dst_dev.id.clone(),
+                                };
+                                let now_ms = start_instant.elapsed().as_millis() as u64;
+                                let mut ws = window_state.lock().unwrap();
+                                let entry = ws.entry(dp.clone()).or_insert((now_ms, 0, 0));
+                                entry.1 = entry.1.saturating_add(bytes);
+                                entry.2 += 1;
+                                let dur = now_ms.saturating_sub(entry.0);
+                                if dur >= options.adaptive_config.window_ms {
+                                    let (w_bytes, w_files) = (entry.1, entry.2);
+                                    *entry = (now_ms, 0, 0);
+                                    drop(ws);
+                                    let obs = WindowObservation {
+                                        now_ms,
+                                        useful_bytes: w_bytes,
+                                        completed_files: w_files,
+                                        duration_ms: dur,
+                                        backlog: left_over,
+                                        active_copies: active_now.max(1),
+                                        workload: WorkloadClass::classify(w_files, w_bytes),
+                                        distorted: false,
+                                        pressure_or_stall: false,
+                                        avg_latency_ms: dur / w_files.max(1),
+                                    };
+                                    let _ = coordinator.lock().unwrap().observe(
+                                        &dp,
+                                        obs,
+                                        Some(&budget),
+                                    );
+                                }
+                            }
                             results
                                 .lock()
                                 .unwrap()
@@ -448,6 +601,16 @@ pub fn execute_copies(
             });
         }
     });
+
+    let coord = coordinator.into_inner().unwrap();
+    let mut max_eff = 1usize;
+    for dp in pair_stats.keys() {
+        if let Some(ctrl) = coord.controller(dp) {
+            max_eff = max_eff.max(ctrl.effective_limit());
+            report.adaptive_events.extend(ctrl.events().iter().cloned());
+        }
+    }
+    report.effective_limit = max_eff;
 
     report.halted_pairs = halted.into_inner().unwrap();
     for outcome in results.into_inner().unwrap() {
@@ -639,39 +802,6 @@ pub fn cleanup_staging_files(root: &Path) -> io::Result<usize> {
         }
     }
     Ok(removed)
-}
-
-struct DeviceSemaphore {
-    state: Mutex<usize>,
-    cv: std::sync::Condvar,
-}
-
-struct DevicePermit<'a>(&'a DeviceSemaphore);
-
-impl DeviceSemaphore {
-    fn new(max: usize) -> Self {
-        Self {
-            state: Mutex::new(max.max(1)),
-            cv: std::sync::Condvar::new(),
-        }
-    }
-
-    fn acquire(&self) -> DevicePermit<'_> {
-        let mut avail = self.state.lock().unwrap();
-        while *avail == 0 {
-            avail = self.cv.wait(avail).unwrap();
-        }
-        *avail -= 1;
-        DevicePermit(self)
-    }
-}
-
-impl Drop for DevicePermit<'_> {
-    fn drop(&mut self) {
-        let mut avail = self.0.state.lock().unwrap();
-        *avail += 1;
-        self.0.cv.notify_one();
-    }
 }
 
 fn classify_copy_io_error(error: io::Error, location: Option<ErrorLocation>) -> (SyncError, bool) {

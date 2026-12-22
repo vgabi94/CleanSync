@@ -325,7 +325,11 @@ impl DeviceBudget {
                 s.waiters.retain(|&t| t != ticket);
                 return Ok(self.commit_admission(&mut s, source, dest, files_needed, bytes_needed));
             }
-            s = self.cv.wait(s).unwrap();
+            let (guard, _) = self
+                .cv
+                .wait_timeout(s, std::time::Duration::from_millis(15))
+                .unwrap();
+            s = guard;
         }
     }
 

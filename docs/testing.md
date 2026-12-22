@@ -152,6 +152,9 @@ the paths it describes.
 | N21b | `trace_matrix_noisy_falling_and_stall_backoff_then_recovery` | Noisy/alternating windows stay conservative; stalls and pressure back off toward 1 and resume exploration only after cooldown and stable demand. | Windows, Linux, macOS |
 | N21b | `trace_matrix_edge_jobs_mixed_workloads_and_distorted_windows` | Empty/single-file/zero-duration jobs never divide by zero or pollute hints; TinyFiles uses files/s; distorted, workload-changed and draining windows reset safely. | Windows, Linux, macOS |
 | N21b | `trace_matrix_shared_endpoints_manual_isolation_and_hint_cache_validation` | Serializes probes sharing endpoints, caps HDD/unknown devices at 1, keeps manual/cancelled/failed runs out of Auto hints and rejects expired, cross-host, swapped-device or corrupt hints. | Windows, Linux, macOS |
+| N21c | `seeded_randomized_trees_agree_across_serial_fixed_and_auto` | Runs identical seeded multi-pair fixtures in Update and Mirror across Fixed(1), Fixed(4) and Auto, proving zero data divergence, at-most-once commits with retries, protected-file survival and zero-write reruns. | Windows, Linux, macOS |
+| N21c | `fault_injection_cancellation_and_recovery_preserve_data_and_reclaim_resources` | Injects hard copy failures and simulated crash artifacts under Auto, proving original targets survive, budgets stay bounded and zero-leak, interrupted records and staging files recover cleanly and follow-up sync converges. | Windows, Linux, macOS |
+| N21c | `multi_pair_soak_pause_resume_cancel_and_competing_destinations` | Runs multi-pair pause/resume/cancel soak cycles and competing destination lock contention, verifying zero deadlocks, zero leaked permits and clean convergence after lock release. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 
