@@ -162,10 +162,12 @@ impl GitTree {
         self.exclusion(&self.dir.join(name), is_dir)
     }
 
-    pub fn child(&self, name: &str) -> Result<Self, SyncError> {
+    pub fn child(&self, name: &str, read_nested_rules: bool) -> Result<Self, SyncError> {
         let mut child = self.clone();
         child.dir.push(name);
-        child.local_rules()?;
+        if read_nested_rules {
+            child.local_rules()?;
+        }
         Ok(child)
     }
 }

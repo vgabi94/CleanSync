@@ -1,6 +1,6 @@
 use super::*;
 use egui::{Align, Button, Layout, ScrollArea};
-use sample::{Pair, Tab};
+use sample::Tab;
 
 impl Desktop {
     pub(super) fn dialog(&mut self, ctx: &egui::Context) {
@@ -11,14 +11,16 @@ impl Desktop {
             Dialog::Settings => "Settings",
             Dialog::About => "About CleanSync",
             Dialog::License(index) => theme::LICENSES[*index].0,
-            Dialog::EditPairs => "Folder pairs",
-            Dialog::Filters => "Filters",
+            Dialog::EditPairs(_) => "Edit profile",
+            Dialog::Filters(_) => "Filters",
+            Dialog::Scanning(_) => "Comparing folders",
+            Dialog::Ignored(_) => "Ignored path",
             Dialog::NewProfile(_) => "New profile",
             Dialog::Message(name, _) => name.as_str(),
         };
         let title = title.to_owned();
         let mut close = false;
-        let width: f32 = if matches!(view, Dialog::EditPairs | Dialog::License(_)) {
+        let width: f32 = if matches!(view, Dialog::EditPairs(_) | Dialog::License(_)) {
             548.
         } else {
             444.
@@ -27,36 +29,72 @@ impl Desktop {
             .frame(Frame::window(&ctx.global_style()).inner_margin(22))
             .show(ctx, |ui| {
                 ui.set_width(width.min(ctx.content_rect().width() - 32.) - 46.);
-                ui.heading(title.to_string());
+                ui.horizontal(|ui| {
+                    ui.heading(&title);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        close |= controls::icon_button(ui, Icon::Close, "Close dialog").clicked();
+                    });
+                });
                 ui.add_space(6.);
                 ScrollArea::vertical()
-                    .max_height((ctx.content_rect().height() - 176.).max(60.))
+                    .max_height(
+                        (ctx.content_rect().height()
+                            - 180.
+                            - if matches!(&view,Dialog::Filters(f) if f.has_error()) {
+                                50.
+                            } else {
+                                0.
+                            })
+                        .max(60.),
+                    )
                     .show(ui, |ui| {
                         self.dialog_body(ui, &mut view);
                     });
+                if let Dialog::Filters(draft) = &view {
+                    draft.show_error(ui);
+                }
                 ui.add_space(12.);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if let Dialog::NewProfile(name) = &view {
-                        if ui
-                            .add_enabled(!name.trim().is_empty(), Button::new("Create"))
-                            .clicked()
-                        {
-                            self.profiles.push(name.trim().to_owned());
-                            self.select(self.profiles.len() - 1);
-                            self.preview.pairs = vec![Pair::default()];
-                            close = true;
+                ui.spacing_mut().button_padding = vec2(12., 6.);
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 32.),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        if let Dialog::EditPairs(draft) = &mut view {
+                            close |= draft.save(ui, self);
+                        } else if let Dialog::Filters(draft) = &mut view {
+                            close |= draft.save(ui, self);
+                        } else if let Dialog::Scanning(job) = &view {
+                            job.buttons(ui);
+                        } else if let Dialog::Ignored(_) = &view {
+                            close |= ui.button("Close").clicked();
+                        } else if let Dialog::NewProfile(name) = &view {
+                            if ui
+                                .add_enabled(!name.trim().is_empty(), Button::new("Create"))
+                                .clicked()
+                            {
+                                self.profiles.push(Session::new(name.trim().to_owned()));
+                                self.select(self.profiles.len() - 1);
+
+                                close = true;
+                            }
+                            close |= ui.button("Cancel").clicked();
+                        } else if matches!(view, Dialog::License(_)) {
+                            if ui.add(Button::new((Icon::Back.atom(), "Back"))).clicked() {
+                                self.dialog = Some(Dialog::About);
+                            }
+                        } else {
+                            close |= ui.button("Done").clicked();
                         }
-                        close |= ui.button("Cancel").clicked();
-                    } else if matches!(view, Dialog::License(_)) {
-                        if ui.add(Button::new((Icon::Back.atom(), "Back"))).clicked() {
-                            self.dialog = Some(Dialog::About);
-                        }
-                    } else {
-                        close |= ui.button("Done").clicked();
-                    }
-                });
+                    },
+                );
             });
-        if !close && !modal.should_close() && self.dialog.is_none() {
+        let dismissed = close || modal.should_close();
+        if let Dialog::Scanning(job) = &view {
+            if dismissed {
+                job.cancel();
+            }
+            self.dialog = Some(view);
+        } else if !dismissed && self.dialog.is_none() {
             self.dialog = Some(view);
         }
     }
@@ -73,7 +111,8 @@ impl Desktop {
                     .checkbox(&mut self.preview.large, "Preview 1,000,000 sample files")
                     .changed()
                 {
-                    self.preview.ready = self.preview.included() > 0;
+                    self.preview.scan = None;
+                    self.preview.ready = self.preview.large && self.preview.included() > 0;
                     self.preview.tab = Tab::Changes;
                     self.table.reset_scroll();
                 }
@@ -90,7 +129,7 @@ impl Desktop {
                     std::env::consts::OS,
                     std::env::consts::ARCH
                 ));
-                ui.weak("Desktop preview with synthetic comparison data.");
+                ui.weak("Read-only folder scanning. Synchronization is in development.");
                 ui.separator();
                 for (i, (name, _)) in theme::LICENSES.iter().enumerate() {
                     if ui
@@ -104,55 +143,10 @@ impl Desktop {
             Dialog::License(i) => {
                 ui.label(theme::LICENSES[*i].1);
             }
-            Dialog::Filters => {
-                let git = ui.checkbox(&mut self.preview.respect_gitignore, "Respect .gitignore");
-                ui.label("Extra exclusions");
-                let extra = ui.add(
-                    egui::TextEdit::multiline(&mut self.preview.extra)
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(5),
-                );
-                if git.changed() || extra.changed() {
-                    self.preview.ready = false;
-                }
-                ui.weak(
-                    "One pattern per line. Only the sample rules are available in this preview.",
-                );
-            }
-            Dialog::EditPairs => {
-                let mut remove = None;
-                for (i, pair) in self.preview.pairs.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("Pair {}", i + 1));
-                        if ui.small_button("Remove").clicked() {
-                            remove = Some(i);
-                        }
-                    });
-                    for (name, path) in [
-                        ("Source", &mut pair.source),
-                        ("Destination", &mut pair.destination),
-                    ] {
-                        ui.label(name);
-                        ui.horizontal(|ui| {
-                            if controls::folder_field(ui, name, path).changed() {
-                                self.preview.ready = false;
-                            }
-                        });
-                    }
-                    ui.separator();
-                }
-                if let Some(i) = remove {
-                    self.preview.pairs.remove(i);
-                    self.preview.ready = false;
-                }
-                if ui
-                    .add(Button::new((Icon::Plus.atom(), "Add pair")))
-                    .clicked()
-                {
-                    self.preview.pairs.push(Pair::default());
-                    self.preview.ready = false;
-                }
-            }
+            Dialog::Filters(draft) => draft.body(ui),
+            Dialog::EditPairs(draft) => draft.body(ui, self.picker),
+            Dialog::Scanning(job) => job.body(ui, &self.preview),
+            Dialog::Ignored(info) => info.show(ui),
             Dialog::NewProfile(name) => {
                 ui.label("Profile name");
                 ui.text_edit_singleline(name);

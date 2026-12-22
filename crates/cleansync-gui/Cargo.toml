@@ -9,3 +9,6 @@ cleansync-api.workspace = true
 eframe.workspace = true
 rfd.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

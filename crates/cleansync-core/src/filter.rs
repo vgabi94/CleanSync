@@ -57,6 +57,7 @@ impl Filters {
 
 #[derive(Debug)]
 struct Extra {
+    read_nested_rules: bool,
     include: Rules,
     exclude: Rules,
     protect_metadata: bool,
@@ -65,6 +66,7 @@ struct Extra {
 impl Extra {
     fn compile(filters: &Filters) -> Result<Self, SyncError> {
         Ok(Self {
+            read_nested_rules: filters.read_nested_rules,
             include: Rules::compile(
                 Path::new("filters.include"),
                 filters.include.iter().map(String::as_str),
@@ -240,7 +242,7 @@ impl DirectoryFilter {
             .trees
             .iter()
             .map(|tree| {
-                tree.child(name)
+                tree.child(name, self.extra.read_nested_rules)
                     .map_err(|e| self.rule_error(e, tree.side, Some(&path)))
             })
             .collect::<Result<_, _>>()?;

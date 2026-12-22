@@ -3,11 +3,10 @@
 CleanSync is a Rust file synchronization project. The desktop app, CLI and MCP
 server share one executable.
 
-The development build supports CLI diagnostics, versioned JSON output and
-read-only MCP discovery. The desktop shows a **synthetic comparison**.
-Compare refreshes the sample and Synchronize opens a summary. The shared Rust
-API can scan real folders. Desktop, CLI and MCP scan controls, comparison,
-synchronization and update checks are still in development.
+The desktop scans real folder pairs and explains ignored paths. **Compare**
+currently builds a read-only inventory. File comparison, synchronization and
+update checks are still in development. The CLI supports diagnostics and
+versioned JSON output. MCP currently supports read-only discovery.
 
 ## Build and run
 
@@ -113,8 +112,8 @@ place between launches.
 ## Portable sync profiles
 
 The [two-pair TOML example](fixtures/two-pair-profile.toml) shows the format
-used by the shared Rust API. Profile editing and execution in the desktop,
-CLI and MCP are still in development.
+used by the shared Rust API. Desktop profile edits last for the current
+session. Saving profiles to disk and CLI and MCP profile editing are pending.
 
 - Use `Profile::from_toml` and `Profile::to_toml` to validate and round-trip
   the ordered `[[folders]]` entries without accessing either drive. Each pair
@@ -161,7 +160,9 @@ The matcher applies these checks in order.
    parent files, then `.git/info/exclude`, then global Git excludes. The
    last two sources are opt-in. Parent inheritance stops at the nearest
    repository root. In plain folders or with `inherit_parent_rules = false`,
-   start reading `.gitignore` files at the selected folder.
+   start reading `.gitignore` files at the selected folder. Turn off
+   `read_nested_rules` to skip rule files below the selection while retaining
+   the selected folder's rules and any inherited patterns.
 3. Apply the profile's `exclude` patterns in order. A later `!` can undo an
    earlier extra exclusion. Git protection still applies.
 4. If `include` contains patterns, keep only matching files and descendants
@@ -209,18 +210,34 @@ filter settings. Keep the original profile for saving.
   successful check yields a `CompleteScan`. Protected paths still require
   preservation, and all writes require separate approval and revalidation.
 
-## Try the desktop preview
+## Scan folders on the desktop
+
+1. Choose a source and destination using the folder buttons or type their
+   paths. Use absolute paths for clarity. Relative paths in a session profile
+   resolve against the portable data directory. **Edit pairs** lets you name
+   the profile, add more pairs, reorder them and remove them.
+2. Select **Filters** to adjust Git rules or enter extra exclusions and
+   include patterns. **Apply filters** reports invalid patterns by line.
+   **Cancel** discards dialog edits.
+3. Check **Exclude** beside any pair to skip it for this run. Exclusions
+   stay in effect during review. Switching profiles, cancelling a scan or
+   ending a failed run resets the checkboxes.
+4. Click **Compare**. You can pause, resume or cancel during scanning.
+   **All files** shows relative paths and sizes grouped by pair. Each file
+   path counts once per pair. **Ignored** lists protected paths, including
+   skipped directory roots. Select a row to see the rule and its origin.
+5. Editing paths, mode, selection or filters clears the previous scan.
+   Changes and Conflicts await comparison. **Synchronize** stays disabled
+   for scan results.
+
+## Desktop layout
 
 - Resize the window below 996 logical points at the default sidebar width.
-  The menu beside the profile name opens the profile drawer. Click a log
-  icon to inspect an example outcome without changing profiles.
-- Edit paths or toggle **Exclude**, then click **Compare**. Try folding a
-  folder on either side, changing tabs and opening a row in **Ignored**.
-  **Filters** contains the sample Git and extra exclusion controls.
+  The menu beside the profile name opens the profile drawer.
 - Drag the sidebar edge, the handle below the pairs, or the divider to the
   left of the Action heading. On exit, CleanSync saves the window size,
   panel sizes, manual collapse and column split in portable settings.
-  The window reopens centered. Preview profiles, paths, exclusions and
+  The window reopens centered. Session profiles, paths, exclusions and
   theme overrides are temporary.
 - In **Settings**, enable **Preview 1,000,000 sample files** and select
   **Done**. Scroll the table, or use **Home** and **End** to jump to the

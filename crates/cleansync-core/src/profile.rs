@@ -151,6 +151,7 @@ pub struct Filters {
     /// Omitted profiles inherit the application preference, which defaults to on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub respect_gitignore: Option<bool>,
+    pub read_nested_rules: bool,
     pub inherit_parent_rules: bool,
     pub exclude_git_directory: bool,
     pub use_global_gitignore: bool,
@@ -163,6 +164,7 @@ impl Default for Filters {
     fn default() -> Self {
         Self {
             respect_gitignore: None,
+            read_nested_rules: true,
             inherit_parent_rules: true,
             exclude_git_directory: true,
             use_global_gitignore: false,

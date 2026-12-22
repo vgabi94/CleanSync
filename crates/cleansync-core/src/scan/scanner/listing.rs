@@ -68,7 +68,7 @@ pub(super) fn list(
     state: &mut ScanOutcome,
 ) -> Listing {
     let mut listing = Listing::default();
-    if job.cancel.is_cancelled() || matches!(state, ScanOutcome::Missing) {
+    if job.cancel.check().is_err() || matches!(state, ScanOutcome::Missing) {
         return listing;
     }
     let dir = parent.map_or(Path::new(""), RelativePath::as_path);
@@ -82,13 +82,14 @@ pub(super) fn list(
             state.modified_unix_ns = modified(&meta).map_err(|e| io_error(&absolute, e))?;
         }
         let mut entries = fs::read_dir(&absolute).map_err(|e| io_error(&absolute, e))?;
-        while !job.cancel.is_cancelled() {
+        while job.cancel.check().is_ok() {
             let Some(entry) = entries.next() else { break };
             let entry = entry.map_err(|e| io_error(&absolute, e))?;
+            batch.pair_id = Some(pair_id);
             batch.entries_seen += 1;
             if batch.entries_seen == 128 {
                 job.record(std::mem::take(&mut batch));
-                if job.cancel.is_cancelled() {
+                if job.cancel.check().is_err() {
                     break;
                 }
             }

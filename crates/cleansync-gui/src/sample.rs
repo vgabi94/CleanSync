@@ -1,8 +1,16 @@
-//! Small, read-only display fixtures. No UI action here can start a filesystem job.
-use cleansync_api::SyncMode;
+//! Editable workspace and the synthetic review fixture used by layout tests.
+use crate::scan::ScanView;
+use cleansync_api::{Filters, FolderPair, PairId, SyncMode};
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "History fixtures until persisted run reports are available"
+    )
+)]
 pub enum Outcome {
     Success,
     Warning,
@@ -11,12 +19,14 @@ pub enum Outcome {
 }
 
 pub struct Profile {
+    #[cfg(test)]
     pub name: &'static str,
     pub age: &'static str,
     pub overdue: bool,
     pub log: Outcome,
 }
 
+#[cfg(test)]
 pub const PROFILES: [Profile; 8] = {
     use Outcome::*;
     [
@@ -71,18 +81,20 @@ pub const PROFILES: [Profile; 8] = {
     ]
 };
 
-#[derive(Default, Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Pair {
+    pub id: PairId,
     pub source: String,
     pub destination: String,
     pub excluded: bool,
 }
 
-impl Pair {
-    pub fn named(name: &str) -> Self {
+impl Default for Pair {
+    fn default() -> Self {
         Self {
-            source: format!("D:/{name}"),
-            destination: format!("E:/Backup/{name}"),
+            id: FolderPair::new("", "").id,
+            source: String::new(),
+            destination: String::new(),
             excluded: false,
         }
     }
@@ -146,6 +158,7 @@ pub struct Totals {
     pub updates: usize,
     pub deletes: usize,
     pub kb: usize,
+    pub observed: usize,
     pub same: usize,
     pub conflicts: usize,
     pub ignored: usize,
@@ -155,7 +168,7 @@ impl Totals {
         let changes = self.new + self.updates + self.deletes;
         match tab {
             Tab::Changes => changes,
-            Tab::All => changes + self.same + self.conflicts,
+            Tab::All => changes + self.same + self.conflicts + self.observed,
             Tab::Conflicts => self.conflicts,
             Tab::Ignored => self.ignored,
         }
@@ -169,24 +182,57 @@ pub struct Preview {
     pub large: bool,
     pub tab: Tab,
     pub folded: HashSet<(usize, &'static str)>,
-    pub respect_gitignore: bool,
-    pub extra: String,
+    pub filters: Filters,
+    pub scan: Option<ScanView>,
 }
 
-impl Default for Preview {
-    fn default() -> Self {
-        let mut docs = Pair::named("Docs");
-        docs.excluded = true;
+impl Preview {
+    pub fn empty(respect: bool) -> Self {
         Self {
-            pairs: vec![Pair::named("Projects"), docs],
-            mode: SyncMode::Mirror,
-            ready: true,
+            pairs: vec![Pair::default()],
+            mode: SyncMode::Update,
+            ready: false,
             large: false,
             tab: Tab::Changes,
             folded: HashSet::new(),
-            respect_gitignore: true,
-            extra: "*.tmp\nThumbs.db\ndesktop.ini".into(),
+            filters: Filters {
+                respect_gitignore: Some(respect),
+                ..Default::default()
+            },
+            scan: None,
         }
+    }
+
+    pub fn invalidate(&mut self) {
+        self.ready = false;
+        self.large = false;
+        self.folded.clear();
+        self.scan = None;
+    }
+
+    pub fn reset_exclusions(&mut self) {
+        for pair in &mut self.pairs {
+            pair.excluded = false;
+        }
+    }
+
+    #[cfg(test)]
+    pub fn fixture() -> Self {
+        let mut p = Self::empty(true);
+        p.pairs = ["Projects", "Docs"]
+            .map(|name| Pair {
+                source: format!("D:/{name}"),
+                destination: format!("E:/Backup/{name}"),
+                excluded: name == "Docs",
+                ..Default::default()
+            })
+            .into();
+        p.ready = true;
+        p.mode = SyncMode::Mirror;
+        p.filters
+            .set_extra_exclusions("*.tmp\nThumbs.db\ndesktop.ini")
+            .unwrap();
+        p
     }
 }
 
@@ -200,6 +246,7 @@ pub enum Row {
 /// when scrolled to its last page.
 #[derive(Default)]
 pub struct Rows {
+    pub scanned: usize,
     pub items: Vec<Row>,
     pub totals: Totals,
     pub large: bool,
@@ -210,7 +257,7 @@ impl Rows {
         if self.large {
             MILLION
         } else {
-            self.items.len()
+            self.items.len() + self.scanned
         }
     }
 }
@@ -224,6 +271,13 @@ impl Preview {
         let included = self.included();
         if !self.ready || included == 0 {
             return Rows::default();
+        }
+        if let Some(view) = &self.scan {
+            return Rows {
+                scanned: view.rows(self.tab).len(),
+                totals: view.totals,
+                ..Default::default()
+            };
         }
         if self.large {
             return Rows {
@@ -246,9 +300,9 @@ impl Preview {
             let start = rows.items.len();
             for (i, (_, rule, _)) in IGNORED.iter().enumerate() {
                 let enabled = if i < 4 {
-                    self.respect_gitignore
+                    self.filters.respect_gitignore.unwrap_or(true)
                 } else {
-                    self.extra.lines().any(|e| e == *rule)
+                    self.filters.exclude.iter().any(|e| e == rule)
                 };
                 if enabled {
                     rows.totals.ignored += 1;

@@ -23,6 +23,8 @@ use crate::{
 /// contribute hypothetical descendants. Total work is unknown until completion.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ScanProgress {
+    /// Most recently sampled pair. Parallel workers can visit several at once.
+    pub pair_id: Option<PairId>,
     pub entries_seen: u64,
     pub ignored_files: u64,
     pub pruned_directories: u64,
@@ -98,6 +100,9 @@ impl Job<'_> {
     fn record(&self, delta: ScanProgress) {
         let mut reporter = self.progress.lock().unwrap();
         let counts = &mut reporter.counts;
+        if delta.pair_id.is_some() {
+            counts.pair_id = delta.pair_id;
+        }
         counts.entries_seen += delta.entries_seen;
         counts.ignored_files += delta.ignored_files;
         counts.pruned_directories += delta.pruned_directories;
@@ -167,6 +172,7 @@ impl Profile {
                         directory::walk(&job, pair, filter, &mut result)?;
                     }
                     job.record(ScanProgress {
+                        pair_id: Some(pair.id),
                         pairs_finished: 1,
                         ..Default::default()
                     });

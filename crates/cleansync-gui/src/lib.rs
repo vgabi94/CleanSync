@@ -1,8 +1,10 @@
-//! Native desktop prototype. The fixture data never reaches a filesystem job.
+//! Native desktop client for the shared read-only scanner.
 mod controls;
 mod dialogs;
+mod editors;
 mod layout;
 mod sample;
+mod scan;
 mod sidebar;
 mod table;
 #[cfg(test)]
@@ -14,7 +16,7 @@ use cleansync_api::{DesktopLayout, PortableState};
 use controls::Icon;
 use eframe::egui::{self, Frame, Ui, Vec2, vec2};
 use layout::*;
-use sample::{PROFILES, Preview};
+use sample::Preview;
 
 fn app_icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon/cleansync.png"))
@@ -29,7 +31,7 @@ pub fn run(state: Result<PortableState, String>) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_icon(app_icon())
-            .with_title("CleanSync — Preview")
+            .with_title("CleanSync")
             .with_inner_size([layout.width, layout.height])
             .with_min_inner_size([520., 440.]),
         centered: true,
@@ -50,15 +52,33 @@ enum Dialog {
     Settings,
     About,
     License(usize),
-    EditPairs,
-    Filters,
+    EditPairs(editors::Pairs),
+    Filters(editors::FilterDraft),
+    Scanning(scan::Job),
+    Ignored(scan::Explanation),
     NewProfile(String),
     Message(String, String),
 }
 
+struct Session {
+    name: String,
+    draft: Option<Preview>,
+    history: Option<&'static sample::Profile>,
+}
+impl Session {
+    fn new(name: String) -> Self {
+        Self {
+            name,
+            draft: None,
+            history: None,
+        }
+    }
+}
+
 struct Desktop {
     state: Result<PortableState, String>,
-    profiles: Vec<String>,
+    profiles: Vec<Session>,
+    picker: controls::Picker,
     selected: usize,
     preview: Preview,
     normal_size: Vec2,
@@ -78,11 +98,15 @@ impl Desktop {
             .unwrap_or_default();
         let mut table = table::Table::default();
         table.split = layout.column_offset;
+        let respect = state
+            .as_ref()
+            .map_or(true, |s| s.settings.respect_gitignore);
         Self {
             state,
-            profiles: PROFILES.iter().map(|p| p.name.to_owned()).collect(),
+            profiles: vec![Session::new("Untitled".into())],
+            picker: controls::pick_folder,
             selected: 0,
-            preview: Preview::default(),
+            preview: Preview::empty(respect),
             normal_size: vec2(layout.width, layout.height),
             sidebar_width: layout.sidebar_width,
             collapsed: layout.collapsed,
@@ -105,6 +129,7 @@ impl Desktop {
             });
             return;
         }
+        self.poll_scan(ui.ctx());
         let bounds = ui.max_rect();
         let wide = self.sidebar_visible(bounds.width());
         let mut work = bounds;

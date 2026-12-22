@@ -1,17 +1,21 @@
 use super::*;
 use egui::{Align2, FontId, Role, ScrollArea};
-use sample::{Outcome, Pair};
+use sample::Outcome;
 
 impl Desktop {
     pub(super) fn select(&mut self, index: usize) {
+        self.preview.invalidate();
+        self.preview.reset_exclusions();
+        self.preview.tab = sample::Tab::Changes;
+        let next = self.profiles[index].draft.take().unwrap_or_else(|| {
+            Preview::empty(
+                self.state
+                    .as_ref()
+                    .map_or(true, |s| s.settings.respect_gitignore),
+            )
+        });
+        self.profiles[self.selected].draft = Some(std::mem::replace(&mut self.preview, next));
         self.selected = index;
-        self.preview = Preview::default();
-        if index == 0 {
-            self.preview.pairs[1].excluded = false;
-        } else {
-            self.preview.pairs = vec![Pair::named(&self.profiles[index])];
-        }
-        self.preview.ready = false;
         self.drawer = false;
         self.table.reset_scroll();
     }
@@ -81,8 +85,8 @@ impl Desktop {
                         .allocate_space(vec2(list.width(), 38.))
                         .1
                         .shrink2(vec2(0., 1.));
-                    let profile = PROFILES.get(index);
-                    let name = &self.profiles[index];
+                    let profile = self.profiles[index].history;
+                    let name = &self.profiles[index].name;
                     let age = profile.map_or("Never", |p| p.age);
                     let overdue = profile.is_some_and(|p| p.overdue);
                     let outcome = profile.map_or(Outcome::Never, |p| p.log);

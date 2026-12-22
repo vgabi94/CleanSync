@@ -85,6 +85,13 @@ the paths it describes.
 | N09 | `directory_links_and_loops_are_skipped_even_with_filtering_off` | Junctions or symlinks to an ancestor and outside folder stop traversal. A linked scan root is rejected. | Windows, Linux, macOS |
 | N09 | `locked_rule_file_prevents_destructive_planning` | An exclusive lock on a nested rule file prevents complete coverage. | Windows |
 | N09 | `unrepresentable_names_and_special_files_fail_closed` | Invalid UTF-8, a literal backslash and a socket produce errors and block completion. | Linux, macOS |
+| N10 | `edit_pairs_browse_reorder_cancel_and_remove_preserve_ids` | Picker acceptance and cancellation, staged edits, reordering and removal keep pair IDs and temporary selection intact. Excluding every pair disables both actions. | Windows, Linux, macOS |
+| N10 | `filters_validate_multiline_input_and_cancel_without_changing_results` | A malformed third line reports its number. Cancel preserves the original settings. Valid edits keep blank lines and negations. | Windows, Linux, macOS |
+| N10 | `nested_rule_switch_preserves_rules_at_the_selected_root` | Turning off nested rules survives TOML round trips and keeps the selected root's rules active. | Windows, Linux, macOS |
+| N10 | `compare_real_pairs_explain_ignored_paths_and_reset_selection` | The desktop scans real trees, skips an excluded pair, explains protection on the destination and refreshes counts after a filter change. Switching profiles resets exclusions. | Windows, Linux, macOS |
+| N10 | `scan_errors_and_pair_counts_survive_resizing_and_invalidate_on_edit` | A partial scan preserves pair counts and error details through resize. Editing a path clears the result. | Windows, Linux, macOS |
+| N10 | `filter_actions_remain_visible_after_resizing_at_each_scale` | Resizing a live modal between wide, minimum and compact windows keeps controls reachable at three scales. | Windows, Linux, macOS |
+| N10 | `paused_scan_can_resume_or_cancel_without_stale_results` | Resuming finishes a paused scan. Cancelling wakes the worker, resets exclusions and discards results. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 
@@ -109,11 +116,9 @@ Keep screenshots in the ignored design directory.
 ## N05 desktop review
 
 Run the GUI tests above and `cargo test --locked -p cleansync-api --lib`.
-Use an isolated release copy for native checks. Compare the wide and compact
-windows at 1120 × 660 and 760 × 560 against the design references. Check the
-drawer, overdue ages, warning and error icons, default exclusion example and
-the deletion tooltips. Try a long path, resize across the sidebar threshold,
-and check that the folder editor still scrolls with the buttons in reach.
+The original review tree, overdue ages, example logs, exclusions and deletion
+tooltips are test fixtures. The running desktop now starts with an empty
+profile. Use the N10 procedure below for real folder scans.
 
 Enable the million-file sample in Settings. Scroll, switch tabs and return,
 then press End to reach `document-1000000.txt`. Resize the panels, close
@@ -165,6 +170,23 @@ an exclusive file handle and directory junctions. Unix tests create symlinks,
 a socket and names outside the portable path format. The suite checks that
 only complete scans can produce the input required for destructive planning.
 No sync operations are executed.
+
+## N10 desktop scans
+
+Run `cargo test --locked -p cleansync-gui scanning` and
+`cargo test --locked -p cleansync-api --test ignore`. The
+[desktop tests](../crates/cleansync-gui/src/tests/scanning.rs) click controls
+through their accessibility bounds. They inject folder picker responses and
+use a real background scanner on temporary trees.
+
+For native checks, use an isolated portable directory. Select two temporary
+folder pairs with the native pickers, reorder them and exclude one offline
+pair. Put a rule in the included source for a destination-only file. Check
+that Compare reports the correct counts and Ignored shows the matching
+pattern, file and line. Try pausing and cancelling a larger scan. Check
+that a new scan cannot reuse cancelled results. Inspect frames 02, 05, 06
+and 07 and resize a dialog with a long list. Check the footer and scrolling
+at 100%, 150% and 200% scale.
 
 ## Isolated fixtures
 

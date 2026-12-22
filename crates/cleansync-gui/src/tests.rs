@@ -1,5 +1,7 @@
 use super::*;
 use egui::{Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Role, Theme};
+use sample::PROFILES;
+mod scanning;
 
 fn render_ui(ctx: &Context, input: RawInput, draw: impl FnMut(&mut Ui)) -> egui::FullOutput {
     let mut output = ctx.run_ui(input, draw);
@@ -42,14 +44,20 @@ fn folder_fields_fit_and_browse_buttons_are_named() {
     let ctx = Context::default();
     theme::install(&ctx);
     ctx.enable_accesskit();
-    let mut preview = Preview::default();
+    let mut preview = Preview::fixture();
     preview.pairs.truncate(1);
     for scale in [1., 1.5, 2.] {
         for theme in [Theme::Light, Theme::Dark] {
             let frame = render_ui(&ctx, input(scale, theme), |ui| {
                 assert_eq!(ui.visuals().dark_mode, theme == Theme::Dark);
                 let width = ui.available_width();
-                workspace::pair_list(ui, ui.max_rect(), &mut preview.pairs, true);
+                workspace::pair_list(
+                    ui,
+                    ui.max_rect(),
+                    &mut preview.pairs,
+                    true,
+                    controls::pick_folder,
+                );
                 assert!(ui.min_rect().width() <= width + 1.);
             });
             assert_eq!(frame.pixels_per_point, scale);
@@ -136,7 +144,7 @@ fn desktop() -> (Context, Desktop) {
     let ctx = Context::default();
     theme::install(&ctx);
     ctx.enable_accesskit();
-    let app = Desktop::new(Ok(PortableState {
+    let mut app = Desktop::new(Ok(PortableState {
         root: "sandbox".into(),
         settings: cleansync_api::Settings {
             respect_gitignore: true,
@@ -144,6 +152,15 @@ fn desktop() -> (Context, Desktop) {
             desktop: DesktopLayout::default(),
         },
     }));
+    app.profiles = PROFILES
+        .iter()
+        .map(|p| Session {
+            name: p.name.into(),
+            draft: None,
+            history: Some(p),
+        })
+        .collect();
+    app.preview = Preview::fixture();
     (ctx, app)
 }
 
@@ -164,7 +181,7 @@ fn window(
 #[test]
 fn desktop_reflows_without_changing_the_comparison() {
     let (ctx, mut app) = desktop();
-    app.profiles[0] = "A very long project name ".repeat(5);
+    app.profiles[0].name = "A very long project name ".repeat(5);
     app.preview.pairs[0].source = "D:/東京/文書/".repeat(12);
     let initial = app.preview.rows().totals;
     for scale in [1., 1.5, 2.] {
@@ -276,7 +293,7 @@ fn virtual_table_reaches_last_page_with_bounded_widgets() {
 
 #[test]
 fn tabs_and_folder_expansion_preserve_counts() {
-    let mut preview = Preview::default();
+    let mut preview = Preview::fixture();
     let totals = preview.rows().totals;
     assert_eq!(totals.kb, 45);
     for ((tab, _), count) in sample::TABS.into_iter().zip([8, 14, 2, 6]) {
@@ -352,9 +369,8 @@ fn review_controls_share_tree_and_invalidate_stale_results() {
     click(&ctx, &mut app, 1120., "Synchronize", 0);
     assert!(app.dialog.is_none() && !app.preview.ready);
     click(&ctx, &mut app, 1120., "Exclude pair 2 for this run", 0);
-    click(&ctx, &mut app, 1120., "Compare", 0);
-    assert!(app.preview.ready && app.preview.pairs[0].excluded);
-    assert_eq!(app.preview.rows().totals, totals);
+    assert_eq!(app.preview.included(), 1);
+    assert!(!app.preview.ready && app.preview.pairs[0].excluded);
 }
 
 #[test]

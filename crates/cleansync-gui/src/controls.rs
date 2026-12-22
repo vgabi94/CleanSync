@@ -23,6 +23,7 @@ pub enum Icon {
     TwoWay,
     Filter,
     File,
+    Up,
     Expanded,
     Collapsed,
     Edit,
@@ -53,6 +54,7 @@ impl Icon {
             ));
         };
         match self {
+            Self::Up => line(&[(2., 11.), (8., 5.), (14., 11.)]),
             Self::Menu => {
                 for y in [3., 8., 13.] {
                     line(&[(0., y), (16., y)])
@@ -275,8 +277,14 @@ pub fn appearance(ui: &mut Ui) -> Response {
     response.on_hover_text("Appearance")
 }
 
+pub type Picker = fn(&str) -> Option<std::path::PathBuf>;
+
+pub fn pick_folder(label: &str) -> Option<std::path::PathBuf> {
+    rfd::FileDialog::new().set_title(label).pick_folder()
+}
+
 /// The caller owns the value. Cancelling the native dialog leaves it untouched.
-pub fn folder_field(ui: &mut Ui, label: &str, path: &mut String) -> Response {
+pub fn folder_field(ui: &mut Ui, label: &str, path: &mut String, picker: Picker) -> Response {
     let gap = ui.spacing().item_spacing.x;
     let width = (ui.available_width() - gap - CONTROL_HEIGHT).max(0.);
     // Keep the real value in the editor and accessibility tree, even when
@@ -314,7 +322,7 @@ pub fn folder_field(ui: &mut Ui, label: &str, path: &mut String) -> Response {
     }
     let browse = icon_button(ui, Icon::Folder, &format!("Browse for {label}"));
     if browse.clicked()
-        && let Some(folder) = rfd::FileDialog::new().set_title(label).pick_folder()
+        && let Some(folder) = picker(label)
     {
         match folder.into_os_string().into_string() {
             Ok(value) => {

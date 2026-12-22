@@ -65,7 +65,7 @@ impl Walker<'_, '_> {
         filter: DirectoryFilter,
         mut parent: Option<ScanEntry>,
     ) {
-        if self.job.cancel.is_cancelled() {
+        if self.job.cancel.check().is_err() {
             return;
         }
         let pair = self.pair;
@@ -123,7 +123,7 @@ impl Walker<'_, '_> {
             }
         };
         for (path, left) in source.entries {
-            if self.job.cancel.is_cancelled() {
+            if self.job.cancel.check().is_err() {
                 return;
             }
             let right = target
@@ -133,7 +133,7 @@ impl Walker<'_, '_> {
             visit(path, left, right);
         }
         for (path, right) in target.entries {
-            if self.job.cancel.is_cancelled() {
+            if self.job.cancel.check().is_err() {
                 return;
             }
             visit(path, missing_left.clone(), right);
@@ -142,7 +142,7 @@ impl Walker<'_, '_> {
     }
 
     fn child<'s>(&'s self, scope: &Scope<'s>, filter: &DirectoryFilter, mut row: ScanEntry) {
-        if self.job.cancel.is_cancelled() {
+        if self.job.cancel.check().is_err() {
             return;
         }
         let mut counts = ScanProgress::default();

@@ -76,7 +76,13 @@ impl Table {
         if count == 0 {
             self.visible = 0..0;
             let msg = if !preview.ready {
-                "No current comparison"
+                "No current scan"
+            } else if preview.scan.is_some() {
+                match tab {
+                    Tab::Ignored => "No ignored paths",
+                    Tab::All => "No included paths",
+                    _ => "Scan only · Comparison is in development",
+                }
             } else {
                 match tab {
                     Tab::Conflicts => "No conflicts",
@@ -126,6 +132,10 @@ impl Table {
                 let row = band(body, y + offset as f32 * height, height);
                 let mut row_ui = child(ui, row);
                 let cells = columns.map(|c| rect(c.left(), row.top(), c.width(), height));
+                if let Some(view) = &preview.scan {
+                    scanned_row(&mut row_ui, cells, view, view.rows(tab)[index], tab, dialog);
+                    continue;
+                }
                 if rows.large {
                     let path = format!("document-{:07}.txt", index + 1);
                     let entry = Entry::new(&path, Kind::Create, Some(1), None);
@@ -199,6 +209,156 @@ impl Table {
         *anchor = Some((result.state.clamped_offset().y / height, height));
         self.visible = result.inner;
     }
+}
+
+fn scanned_row(
+    ui: &mut Ui,
+    cells: [Rect; 5],
+    view: &scan::ScanView,
+    index: scan::Index,
+    tab: Tab,
+    dialog: &mut Option<Dialog>,
+) {
+    use scan::Index;
+    let row = ui.max_rect();
+    let pairs = &view.report.profile().folders;
+    let (i, entry) = match index {
+        Index::Group(i, count) => {
+            let pair = &pairs[i];
+            let unit = match (tab, count) {
+                (Tab::Ignored, _) => "ignored",
+                (_, 1) => "file",
+                _ => "files",
+            };
+            let label = format!("Pair {} · {count} {unit}", i + 1);
+            ui.painter().rect_filled(row, 0, tint(ui));
+            let mut r = row.shrink2(vec2(PAD, 0.));
+            title(ui, r, &label, 14., accent(ui));
+            r.min.x += 158.;
+            let w = (r.width() - 40.) * 0.5;
+            for (x, path) in [(r.left(), &pair.left), (r.center().x + 20., &pair.right)] {
+                let shown = fit(ui, &path.to_string_lossy(), &theme::bold(13.), w);
+                title(ui, rect(x, r.top(), w, r.height()), &shown, 13., accent(ui));
+            }
+            Icon::Right.draw(ui, r.center(), accent(ui));
+            tip(
+                &ui.allocate_rect(row, egui::Sense::hover()),
+                &format!("{label}\n{}\n{}", pair.left.display(), pair.right.display()),
+            );
+            return;
+        }
+        Index::Root(i) => (i, None),
+        Index::Entry(i, j) => (i, Some(&view.report.pairs()[i].entries[j])),
+    };
+    let path = entry.map_or("Selected folder", |e| {
+        e.key.relative_path.as_path().to_str().unwrap()
+    });
+    if tab == Tab::Ignored {
+        let reason = entry
+            .and_then(scan::exclusion)
+            .or(view.report.pairs()[i].root_exclusion.as_ref())
+            .unwrap();
+        let info = scan::Explanation::new(&pairs[i], path.into(), reason);
+        let response = hit(
+            ui,
+            row,
+            Role::Button,
+            &format!("Explain ignored path {path}"),
+        );
+        tip(
+            &response,
+            &format!("{path}\n{}\n{}", info.rule, info.origin),
+        );
+        if response.hovered() {
+            ui.painter().rect_filled(row, 0, tint(ui));
+        }
+        Icon::Filter.draw(ui, cells[0].left_center() + vec2(8., 0.), muted(ui));
+        for (mut cell, value, fg) in [
+            (cells[0], path, ink(ui)),
+            (cells[1], info.rule.as_str(), muted(ui)),
+            (cells[2], info.origin.as_str(), accent(ui)),
+        ] {
+            if cell == cells[0] {
+                cell.min.x += 24.;
+            }
+            cell.max.x -= 20.;
+            let font = FontId::proportional(14.);
+            text(
+                ui,
+                cell,
+                Align2::LEFT_CENTER,
+                &fit(ui, value, &font, cell.width()),
+                font,
+                fg,
+            );
+        }
+        Icon::Collapsed.draw(ui, cells[2].right_center() - vec2(8., 0.), muted(ui));
+        if response.clicked() {
+            *dialog = Some(Dialog::Ignored(info));
+        }
+    } else if let Some(entry) = entry {
+        use cleansync_api::{EntryKind, ScanOutcome};
+        for (col, state) in [(0, &entry.left), (3, &entry.right)] {
+            let (icon, fg, description) = match state {
+                ScanOutcome::Present { state } if state.kind == EntryKind::Directory => {
+                    (Icon::Folder, accent(ui), path.into())
+                }
+                ScanOutcome::Present { state } => {
+                    let bytes = state.size_bytes;
+                    let size = if bytes < 1024 {
+                        format!("{bytes} B")
+                    } else {
+                        let mut n = bytes as f64;
+                        let mut unit = "B";
+                        for u in ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"] {
+                            n /= 1024.;
+                            unit = u;
+                            if n < 1024. {
+                                break;
+                            }
+                        }
+                        format!("{n:.1} {unit}")
+                    };
+                    text(
+                        ui,
+                        cells[col + 1],
+                        Align2::RIGHT_CENTER,
+                        &size,
+                        FontId::proportional(12.),
+                        muted(ui),
+                    );
+                    (Icon::File, muted(ui), format!("{path} · {bytes} bytes"))
+                }
+                ScanOutcome::Unreadable { message, .. } => (
+                    Icon::Error,
+                    ui.visuals().error_fg_color,
+                    format!("{path}\n{message}"),
+                ),
+                ScanOutcome::Unknown => (
+                    Icon::Warning,
+                    ui.visuals().warn_fg_color,
+                    format!("{path} · Unknown"),
+                ),
+                _ => continue,
+            };
+            let mut cell = cells[col];
+            let response = ui.allocate_rect(cell, egui::Sense::hover());
+            response.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, &description));
+            tip(&response, &description);
+            icon.draw(ui, cell.left_center() + vec2(8., 0.), fg);
+            cell.min.x += 23.;
+            let font = FontId::proportional(13.5);
+            text(
+                ui,
+                cell,
+                Align2::LEFT_CENTER,
+                &fit(ui, path, &font, cell.width()),
+                font,
+                ink(ui),
+            );
+        }
+    }
+    rule(ui, row.shrink2(vec2(PAD, 0.)));
 }
 
 fn columns(r: Rect, mid: f32) -> [Rect; 5] {

@@ -1,0 +1,245 @@
+//! Modal edits stay local until the user applies them.
+use super::*;
+use cleansync_api::Filters;
+use egui::{Button, TextEdit};
+use sample::Pair;
+
+pub(super) struct Pairs {
+    name: String,
+    pairs: Vec<Pair>,
+}
+
+impl Pairs {
+    pub fn new(app: &Desktop) -> Self {
+        Self {
+            name: app.profiles[app.selected].name.clone(),
+            pairs: app.preview.pairs.clone(),
+        }
+    }
+
+    pub fn body(&mut self, ui: &mut Ui, picker: controls::Picker) {
+        ui.weak("Changes to this profile last for this session.");
+        ui.add(
+            TextEdit::singleline(&mut self.name)
+                .hint_text("Profile name")
+                .desired_width(f32::INFINITY),
+        );
+        let count = self.pairs.len();
+        let mut move_to = None;
+        let mut remove = None;
+        for (i, pair) in self.pairs.iter_mut().enumerate() {
+            ui.push_id(pair.id, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong(format!("Pair {} of {count}", i + 1));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        for (enabled, icon, action) in [
+                            (count > 1, Icon::Delete, "Remove"),
+                            (i + 1 < count, Icon::Expanded, "Move down"),
+                            (i > 0, Icon::Up, "Move up"),
+                        ] {
+                            let label = format!("{action} pair {}", i + 1);
+                            if ui
+                                .add_enabled_ui(enabled, |ui| {
+                                    controls::icon_button(ui, icon, &label)
+                                })
+                                .inner
+                                .clicked()
+                            {
+                                match icon {
+                                    Icon::Delete => remove = Some(i),
+                                    Icon::Up => move_to = Some((i, i - 1)),
+                                    _ => move_to = Some((i, i + 1)),
+                                }
+                            }
+                        }
+                    });
+                });
+                let w = (ui.available_width() - 44.) / 2.;
+                ui.horizontal(|ui| {
+                    for (label, path) in [
+                        ("Source", &mut pair.source),
+                        ("Destination", &mut pair.destination),
+                    ] {
+                        if label == "Destination" {
+                            let (_, r) = ui.allocate_space(vec2(20., 28.));
+                            Icon::Right.draw(ui, r.center(), muted(ui));
+                        }
+                        ui.allocate_ui(vec2(w, 28.), |ui| {
+                            let response = controls::folder_field(
+                                ui,
+                                &format!("{label} for pair {}", i + 1),
+                                path,
+                                picker,
+                            );
+                            tip(&response, path);
+                            ui.ctx().accesskit_node_builder(response.id, |node| {
+                                node.set_label(format!("{label} for pair {}", i + 1))
+                            });
+                        });
+                    }
+                });
+            });
+            ui.separator();
+        }
+        if let Some((i, j)) = move_to {
+            self.pairs.swap(i, j);
+        }
+        if let Some(i) = remove {
+            self.pairs.remove(i);
+        }
+        if ui
+            .add(Button::new((Icon::Plus.atom(), "Add folder pair")).frame(false))
+            .clicked()
+        {
+            self.pairs.push(Pair::default());
+            ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+        }
+    }
+
+    pub fn save(&mut self, ui: &mut Ui, app: &mut Desktop) -> bool {
+        if ui
+            .add_enabled(!self.name.trim().is_empty(), primary("Save profile"))
+            .clicked()
+        {
+            let name = self.name.trim();
+            if name != app.profiles[app.selected].name || self.pairs != app.preview.pairs {
+                app.profiles[app.selected].name = name.to_owned();
+                app.preview.pairs = std::mem::take(&mut self.pairs);
+                app.preview.invalidate();
+                app.table.reset_scroll();
+            }
+            return true;
+        }
+        ui.button("Cancel").clicked()
+    }
+}
+
+pub(super) struct FilterDraft {
+    rules: Filters,
+    exclusions: String,
+    includes: String,
+    error: Option<String>,
+}
+
+impl FilterDraft {
+    pub fn new(filters: &Filters) -> Self {
+        Self {
+            rules: filters.clone(),
+            exclusions: filters.exclude.join("\n"),
+            includes: filters.include.join("\n"),
+            error: None,
+        }
+    }
+
+    fn validate(&mut self) -> Result<(), cleansync_api::SyncError> {
+        self.rules.set_extra_exclusions(&self.exclusions)?;
+        self.rules.include = self.includes.lines().map(str::to_owned).collect();
+        self.rules.validate()
+    }
+
+    pub fn body(&mut self, ui: &mut Ui) {
+        ui.weak("Excluded paths are protected on both sides.");
+        let respect = self.rules.respect_gitignore.get_or_insert(true);
+        let compact = ui.ctx().content_rect().height() < 550.;
+        egui::Grid::new(("git filters", compact))
+            .num_columns(if compact { 2 } else { 1 })
+            .show(ui, |ui| {
+                ui.checkbox(respect, "Respect .gitignore");
+                if compact {
+                    ui.checkbox(
+                        &mut self.rules.exclude_git_directory,
+                        "Exclude .git metadata",
+                    );
+                }
+                ui.end_row();
+                for (i, (value, label)) in [
+                    (&mut self.rules.read_nested_rules, "Read nested rules"),
+                    (&mut self.rules.inherit_parent_rules, "Inherit parent rules"),
+                    (&mut self.rules.use_global_gitignore, "Use global Git rules"),
+                    (
+                        &mut self.rules.use_git_info_exclude,
+                        "Use .git/info/exclude",
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    ui.add_enabled(*respect, egui::Checkbox::new(value, label));
+                    if !compact || i % 2 == 1 {
+                        ui.end_row();
+                    }
+                }
+                if !compact {
+                    ui.checkbox(
+                        &mut self.rules.exclude_git_directory,
+                        "Exclude .git metadata",
+                    );
+                    ui.end_row();
+                }
+            });
+        ui.add_space(6.);
+        ui.horizontal(|ui| {
+            ui.strong("Extra exclusions");
+            ui.weak("One pattern per line");
+        });
+        if patterns(ui, "Extra exclusions", &mut self.exclusions, 4) {
+            self.error = None;
+        }
+        ui.collapsing("Include patterns", |ui| {
+            ui.weak("Leave empty to include all eligible files.");
+            if patterns(ui, "Include patterns", &mut self.includes, 3) {
+                self.error = None;
+            }
+        });
+    }
+
+    pub fn has_error(&self) -> bool {
+        self.error.is_some()
+    }
+
+    pub fn show_error(&self, ui: &mut Ui) {
+        if let Some(message) = &self.error {
+            ui.add(
+                egui::Label::new(egui::RichText::new(message).color(ui.visuals().error_fg_color))
+                    .truncate(),
+            )
+            .on_hover_text(message);
+        }
+    }
+
+    pub fn save(&mut self, ui: &mut Ui, app: &mut Desktop) -> bool {
+        if ui.add(primary("Apply filters")).clicked() {
+            if let Err(e) = self.validate() {
+                self.error = Some(
+                    e.message
+                        .replace("filters.exclude", "Extra exclusions")
+                        .replace("filters.include", "Include patterns"),
+                );
+                return false;
+            }
+            if self.rules != app.preview.filters {
+                app.preview.filters = self.rules.clone();
+                app.preview.invalidate();
+                app.table.reset_scroll();
+            }
+            return true;
+        }
+        ui.button("Cancel").clicked()
+    }
+}
+
+fn primary(label: &str) -> Button<'_> {
+    Button::new(egui::RichText::new(label).color(egui::Color32::WHITE))
+        .fill(egui::Color32::from_rgb(34, 91, 211))
+}
+
+fn patterns(ui: &mut Ui, name: &str, text: &mut String, rows: usize) -> bool {
+    let edit = ui.add(
+        TextEdit::multiline(text)
+            .desired_width(f32::INFINITY)
+            .desired_rows(rows),
+    );
+    ui.ctx()
+        .accesskit_node_builder(edit.id, |node| node.set_label(name));
+    edit.changed()
+}

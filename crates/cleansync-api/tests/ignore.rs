@@ -186,6 +186,29 @@ fn decisions_and_origins_match_git_even_for_tracked_paths() -> io::Result<()> {
 }
 
 #[test]
+fn nested_rule_switch_preserves_rules_at_the_selected_root() {
+    let tree = Tree::new();
+    file(&tree.pair.left, ".gitignore", "*.log\n");
+    file(&tree.pair.left, "src/.gitignore", "!open.log\n*.tmp\n");
+    let nested = tree.matcher(SyncMode::Mirror, &Filters::default());
+    assert_eq!(reason(&nested, "src/open.log"), None);
+    assert!(reason(&nested, "src/file.tmp").is_some());
+    let mut profile =
+        Profile::from_toml(include_str!("../../../fixtures/two-pair-profile.toml")).unwrap();
+    profile.filters = Filters {
+        read_nested_rules: false,
+        ..Default::default()
+    };
+    let loaded = Profile::from_toml(&profile.to_toml().unwrap()).unwrap();
+    let root_only = tree.matcher(SyncMode::Mirror, &loaded.filters);
+    assert_eq!(
+        reason(&root_only, "src/open.log"),
+        rule(tree.pair.left.join(".gitignore"), 1, "*.log")
+    );
+    assert_eq!(reason(&root_only, "src/file.tmp"), None);
+}
+
+#[test]
 fn nested_selection_inherits_only_to_nearest_repository() {
     let tree = Tree::new();
     tree.init();

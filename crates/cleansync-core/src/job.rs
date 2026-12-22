@@ -1,5 +1,5 @@
 use std::sync::{
-    Arc,
+    Arc, Condvar, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -59,18 +59,49 @@ impl std::error::Error for SyncError {}
 /// One token per job. Workers check clones between safe steps. A request
 /// carries no other data and cannot be reset while workers still hold it.
 #[derive(Clone, Debug, Default)]
-pub struct CancellationToken(Arc<AtomicBool>);
+pub struct CancellationToken(Arc<Control>);
+
+#[derive(Debug, Default)]
+struct Control {
+    cancelled: AtomicBool,
+    paused: AtomicBool,
+    lock: Mutex<()>,
+    wake: Condvar,
+}
 
 impl CancellationToken {
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        let _guard = self.0.lock.lock().unwrap();
+        self.0.cancelled.store(true, Ordering::Release);
+        self.0.wake.notify_all();
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.0.cancelled.load(Ordering::Acquire)
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        let _guard = self.0.lock.lock().unwrap();
+        self.0.paused.store(paused, Ordering::Release);
+        if !paused {
+            self.0.wake.notify_all();
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.0.paused.load(Ordering::Acquire)
     }
 
     pub fn check(&self) -> Result<(), SyncError> {
+        if self.is_paused() {
+            let _guard = self
+                .0
+                .wake
+                .wait_while(self.0.lock.lock().unwrap(), |_| {
+                    self.is_paused() && !self.is_cancelled()
+                })
+                .unwrap();
+        }
         if self.is_cancelled() {
             Err(SyncError {
                 code: ErrorCode::Cancelled,

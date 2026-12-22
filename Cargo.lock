@@ -707,6 +707,7 @@ dependencies = [
  "cleansync-api",
  "eframe",
  "rfd",
+ "tempfile",
  "tracing",
 ]
 

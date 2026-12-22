@@ -80,7 +80,7 @@ impl Desktop {
             }
             left += 36.;
         }
-        let name = &self.profiles[self.selected];
+        let name = &self.profiles[self.selected].name;
         let font = theme::bold(21.);
         let width = ui
             .painter()
@@ -113,10 +113,7 @@ impl Desktop {
             false,
             included,
         ) {
-            self.preview.ready = true;
-            self.table.reset_scroll();
-            self.preview.folded.clear();
-            self.preview.tab = sample::Tab::Changes;
+            self.start_scan(ui.ctx(), Default::default());
         }
         let mode_rect = rect(x + BUTTON + 5., y, BUTTON, 38.);
         let mut mode_ui = child(ui, mode_rect);
@@ -155,7 +152,7 @@ impl Desktop {
             node.set_label(format!("Synchronization mode · {}", mode_name(mode)));
         });
         if mode != self.preview.mode {
-            self.preview.ready = false;
+            self.preview.invalidate();
         }
         if toolbar_button(
             ui,
@@ -163,7 +160,7 @@ impl Desktop {
             Icon::Sync,
             "Synchronize",
             true,
-            included && self.preview.ready,
+            included && self.preview.ready && self.preview.scan.is_none(),
         ) {
             let t = self.preview.rows().totals;
             self.dialog = Some(Dialog::Message(
@@ -201,9 +198,9 @@ impl Desktop {
             .min(max_height)
             .min(stride * self.preview.pairs.len() as f32 - 6.);
         let area = band(r, pair_top, height);
-        let changed = pair_list(ui, area, &mut self.preview.pairs, stacked);
+        let changed = pair_list(ui, area, &mut self.preview.pairs, stacked, self.picker);
         if changed {
-            self.preview.ready = false;
+            self.preview.invalidate();
         }
         if self.preview.pairs.len() > 1 {
             let handle = band(r, area.bottom(), 6.);
@@ -231,12 +228,19 @@ impl Desktop {
             )
             .clicked()
         {
-            self.dialog = Some(Dialog::Filters);
+            self.dialog = Some(Dialog::Filters(editors::FilterDraft::new(
+                &self.preview.filters,
+            )));
         }
         let count = format!(
-            "{} of {} pairs included",
+            "{} of {} {} included",
             self.preview.included(),
-            self.preview.pairs.len()
+            self.preview.pairs.len(),
+            if self.preview.pairs.len() == 1 {
+                "pair"
+            } else {
+                "pairs"
+            }
         );
         text(
             ui,
@@ -253,7 +257,7 @@ impl Desktop {
             )
             .clicked()
         {
-            self.dialog = Some(Dialog::EditPairs);
+            self.dialog = Some(Dialog::EditPairs(editors::Pairs::new(self)));
         }
         let mut rows = self.preview.rows();
         let tabs = band(r, tools.bottom() + 3., 37.);
@@ -283,7 +287,8 @@ impl Desktop {
             }
             let warning = *tab == sample::Tab::Conflicts && count > 0;
             let fg = if active { accent(ui) } else { muted(ui) };
-            let large = count >= 100_000;
+            let pending = self.preview.scan.is_some()
+                && matches!(tab, sample::Tab::Changes | sample::Tab::Conflicts);
             let badge = rect(slot.right() - 37., slot.top() + 8., 31., 20.);
             let bg = if warning {
                 color(ui, 0xffedc8, 0x56391b)
@@ -297,10 +302,10 @@ impl Desktop {
                 ui,
                 badge,
                 Align2::CENTER_CENTER,
-                &if large {
-                    "1M".into()
+                &if pending {
+                    "—".into()
                 } else {
-                    count.to_string()
+                    badge_count(count)
                 },
                 theme::bold(12.),
                 if warning {
@@ -330,11 +335,50 @@ impl Desktop {
             });
         ui.painter().rect_filled(footer, 0, ui.visuals().panel_fill);
         let t = rows.totals;
+        if let Some(scan) = &self.preview.scan {
+            let line = footer.shrink2(vec2(PAD, 0.));
+            let failed = scan.report.require_complete().is_err();
+            let label = if failed {
+                "Incomplete scan"
+            } else {
+                "Scan complete"
+            };
+            title(
+                ui,
+                line,
+                &format!(
+                    "{label}    {} {}    {} ignored",
+                    t.observed,
+                    if t.observed == 1 { "file" } else { "files" },
+                    t.ignored
+                ),
+                14.,
+                if failed {
+                    ui.visuals().error_fg_color
+                } else {
+                    ink(ui)
+                },
+            );
+            if failed
+                && ui
+                    .place(
+                        rect(line.right() - 100., line.center().y - 15., 100., 30.),
+                        Button::new("View errors"),
+                    )
+                    .clicked()
+            {
+                self.dialog = Some(Dialog::Message(
+                    "Incomplete scan".into(),
+                    scan.errors().unwrap(),
+                ));
+            }
+            return;
+        }
         let status = if !self.preview.ready {
             if self.preview.included() == 0 {
                 "Include a folder pair to compare."
             } else {
-                "Compare to refresh the preview."
+                "Choose folders and select Compare to scan."
             }
             .into()
         } else {
@@ -358,11 +402,27 @@ impl Desktop {
     }
 }
 
+fn badge_count(n: usize) -> String {
+    if n >= 1_000_000 {
+        format!("{}M", n / 1_000_000)
+    } else if n >= 1000 {
+        format!("{}k", n / 1000)
+    } else {
+        n.to_string()
+    }
+}
+
 fn pair_width(width: f32) -> f32 {
     (width - 69. - 32.) * 0.5
 }
 
-pub(super) fn pair_list(ui: &mut Ui, r: Rect, pairs: &mut [Pair], stacked: bool) -> bool {
+pub(super) fn pair_list(
+    ui: &mut Ui,
+    r: Rect,
+    pairs: &mut [Pair],
+    stacked: bool,
+    picker: controls::Picker,
+) -> bool {
     let mut body = child(ui, r);
     body.spacing_mut().item_spacing.y = 6.;
     let mut changed = false;
@@ -431,7 +491,7 @@ pub(super) fn pair_list(ui: &mut Ui, r: Rect, pairs: &mut [Pair], stacked: bool)
                     visuals.widgets.inactive.fg_stroke.color = muted(ui);
                     field_ui.spacing_mut().item_spacing.x = 0.;
                     field_ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        let response = controls::folder_field(ui, name, path);
+                        let response = controls::folder_field(ui, name, path, picker);
                         changed |= response.changed();
                         tip(&response, path);
                         ui.ctx().accesskit_node_builder(response.id, |node| {
