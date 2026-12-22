@@ -82,8 +82,19 @@ impl DesktopLayout {
 
 #[derive(Debug)]
 pub struct Settings {
+    pub respect_gitignore: bool,
     pub check_for_updates_on_startup: bool,
     pub desktop: DesktopLayout,
+}
+
+impl Settings {
+    pub fn filter_options(&self, run_override: Option<bool>) -> crate::FilterOptions {
+        crate::FilterOptions {
+            default_respect_gitignore: self.respect_gitignore,
+            respect_gitignore: run_override,
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -182,12 +193,14 @@ fn settings_transaction(root: &Path, layout: Option<DesktopLayout>) -> io::Resul
     if !matches!(version, 0 | SETTINGS_VERSION) {
         return Err(invalid(format!("unsupported schema version {version}")));
     }
-    let check_for_updates_on_startup = match doc.get("check_for_updates_on_startup") {
-        None => true,
+    let preference = |key: &str| match doc.get(key) {
+        None => Ok(true),
         Some(item) => item
             .as_bool()
-            .ok_or_else(|| invalid("expected boolean check_for_updates_on_startup"))?,
+            .ok_or_else(|| invalid(format!("expected boolean {key}"))),
     };
+    let check_for_updates_on_startup = preference("check_for_updates_on_startup")?;
+    let respect_gitignore = preference("respect_gitignore")?;
     if version == 0 || layout.is_some() {
         if read_only {
             return Err(io::Error::new(
@@ -211,6 +224,7 @@ fn settings_transaction(root: &Path, layout: Option<DesktopLayout>) -> io::Resul
         staged.persist(&path).map_err(|e| e.error)?;
     }
     Ok(Settings {
+        respect_gitignore,
         check_for_updates_on_startup,
         desktop: DesktopLayout::read(&doc),
     })

@@ -62,6 +62,16 @@ the paths it describes.
 | N07 | `matching_filenames_and_missing_destinations_are_safe_to_resolve` | An explicit profile base resolves relative paths, detects absolute aliases, preserves same-named files and leaves missing targets absent. | Windows, Linux, macOS |
 | N07 | `directory_aliases_cannot_hide_overlap_under_missing_targets` | A Windows junction or Unix symlink reveals a nested write and duplicate missing destinations without creating them. | Windows, Linux, macOS |
 | N07 | `unix_rejects_foreign_drive_roots_and_unencodable_profile_paths` | Windows drives cannot become Unix relative paths and non-UTF-8 paths fail before serialization. | Linux, macOS |
+| N08 | `decisions_and_origins_match_git_even_for_tracked_paths` | Git agrees on 28 paths covering tracked files, nesting, negation, ignored parents, case, anchoring, glob syntax, Unicode and rule origins. | Windows, Linux, macOS |
+| N08 | `nested_selection_inherits_only_to_nearest_repository` | A subfolder inherits applicable parent rules up to the repository boundary, including through a path with `..`. Disabling inheritance drops ancestor rules. | Windows, Linux, macOS |
+| N08 | `plain_folders_protect_destination_only_entries_and_two_way_uses_either_side` | Source rules protect destination-only paths in Update and Mirror. Either side protects paths in Two-way and Custom. | Windows, Linux, macOS |
+| N08 | `repository_and_global_excludes_are_opt_in_and_have_lower_precedence` | Enabling lower-priority sources preserves local overrides. | Windows, Linux, macOS |
+| N08 | `worktree_uses_the_shared_info_file` | A linked worktree resolves its shared info excludes. | Windows, Linux, macOS |
+| N08 | `settings_profile_and_run_overrides_are_independent_of_git_metadata` | Run overrides win over explicit profiles and inherited settings. Metadata protection remains independent. | Windows, Linux, macOS |
+| N08 | `metadata_roots_stay_protected_when_git_matching_is_off` | Selecting a source or destination inside .git protects the whole pair by default. | Windows, Linux, macOS |
+| N08 | `extra_patterns_preserve_spaces_report_lines_and_cannot_unprotect_git_paths` | Multiline edits preserve spacing, order and line numbers through TOML and JSON. Invalid edits are atomic and negation respects Git protection. | Windows, Linux, macOS |
+| N08 | `include_lists_keep_ancestors_open_and_exclusions_win` | Nested matches remain reachable, directory includes propagate and exclusions take priority. | Windows, Linux, macOS |
+| N08 | `traversal_prunes_ignored_directories_and_never_uses_partial_rules` | Ignored descendants stay unopened. Malformed rules fail in visible scopes and compiled child rules stay isolated. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 
@@ -120,6 +130,17 @@ Run `cargo test --locked -p cleansync-api --test profiles`. The
 paths and only exercises parsing and offline checks. Native filesystem
 checks run entirely inside temporary directories. The Windows junction
 test uses the built-in `mklink /J` with fixed names in its own directory.
+
+## N08 ignore matching
+
+Run `cargo test --locked -p cleansync-api --test ignore` with Git on PATH.
+The [ignore tests](../crates/cleansync-api/tests/ignore.rs) create temporary
+trees and compare decisions and exclusion origins with
+`git check-ignore --verbose --no-index`. The fixture adds a tracked file
+before writing rules, isolates Git configuration and sets Git's case handling
+to the matcher default for the platform. No user repository is modified.
+These checks cover the matcher. Scanner and deletion tests follow in N09
+and N15.
 
 ## Isolated fixtures
 

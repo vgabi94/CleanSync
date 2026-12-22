@@ -199,7 +199,7 @@ impl Key {
 
 /// A missing final component is valid. Only peel a component if it truly is
 /// missing, never on a permission error or a dangling link.
-fn resolved_path(path: &Path, side: Side) -> Result<PathBuf, SyncError> {
+pub(crate) fn resolved_path(path: &Path, side: Side) -> Result<PathBuf, SyncError> {
     let fail = |error: io::Error| {
         let code = match error.kind() {
             io::ErrorKind::PermissionDenied => ErrorCode::PermissionDenied,

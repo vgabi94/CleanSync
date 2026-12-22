@@ -107,7 +107,10 @@ fn profile_defaults_and_copy_limits_use_the_documented_forms() {
     .unwrap();
     assert_eq!(profile.mode, SyncMode::Update);
     assert_eq!(profile.comparison, Comparison::TimeAndSize);
-    assert!(profile.filters.respect_gitignore && profile.filters.exclude_git_directory);
+    assert!(
+        profile.filters.respects_gitignore(&Default::default())
+            && profile.filters.exclude_git_directory
+    );
     assert!(profile.safety.confirm_deletions);
     assert_eq!(profile.safety.deletion_policy, DeletionPolicy::Trash);
     assert_eq!(profile.performance.copy_concurrency, CopyConcurrency::Auto);

@@ -91,6 +91,8 @@ pub enum Exclusion {
         line: NonZeroUsize,
     },
     GitMetadata,
+    /// An active include list has no matching positive rule.
+    NotIncluded,
     Link,
 }
 

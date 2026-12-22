@@ -57,7 +57,11 @@ fn profile_defaults_and_explicit_settings_round_trip() {
     assert_eq!(default.mode, SyncMode::Update);
     assert_eq!(default.comparison, Comparison::TimeAndSize);
     let f = &default.filters;
-    assert!(f.respect_gitignore && f.inherit_parent_rules && f.exclude_git_directory);
+    assert!(
+        f.respects_gitignore(&Default::default())
+            && f.inherit_parent_rules
+            && f.exclude_git_directory
+    );
     assert!(!f.use_global_gitignore && !f.use_git_info_exclude);
     assert!(f.include.is_empty() && f.exclude.is_empty());
     assert_eq!(default.safety.deletion_policy, DeletionPolicy::Trash);

@@ -139,6 +139,7 @@ fn desktop() -> (Context, Desktop) {
     let app = Desktop::new(Ok(PortableState {
         root: "sandbox".into(),
         settings: cleansync_api::Settings {
+            respect_gitignore: true,
             check_for_updates_on_startup: true,
             desktop: DesktopLayout::default(),
         },

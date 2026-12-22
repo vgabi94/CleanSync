@@ -1,4 +1,5 @@
 mod roots;
+pub(crate) use roots::resolved_path;
 
 use std::{collections::HashSet, num::NonZeroUsize, path::PathBuf};
 
@@ -109,19 +110,7 @@ impl Profile {
             return Err(invalid("Expected a nonblank profile name without NUL"));
         }
         FolderPair::check_ids(&self.folders).map_err(invalid)?;
-        for (field, patterns) in [
-            ("include", &self.filters.include),
-            ("exclude", &self.filters.exclude),
-        ] {
-            for (index, pattern) in patterns.iter().enumerate() {
-                if pattern.contains(['\0', '\n', '\r']) {
-                    return Err(invalid(format!(
-                        "filters.{field} line {} must contain a single pattern without NUL",
-                        index + 1
-                    )));
-                }
-            }
-        }
+        self.filters.validate()?;
         self.check_configured_paths()
     }
 }
@@ -159,7 +148,9 @@ pub enum Comparison {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Filters {
-    pub respect_gitignore: bool,
+    /// Omitted profiles inherit the application preference, which defaults to on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub respect_gitignore: Option<bool>,
     pub inherit_parent_rules: bool,
     pub exclude_git_directory: bool,
     pub use_global_gitignore: bool,
@@ -171,7 +162,7 @@ pub struct Filters {
 impl Default for Filters {
     fn default() -> Self {
         Self {
-            respect_gitignore: true,
+            respect_gitignore: None,
             inherit_parent_rules: true,
             exclude_git_directory: true,
             use_global_gitignore: false,

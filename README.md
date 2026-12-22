@@ -141,6 +141,46 @@ missing destinations through their nearest existing parent without creating
 anything. These checks do not authorize a transfer. The executor must
 recheck the actual volumes, paths and approved operations before writing.
 
+## Ignore rules
+
+The shared Rust API can filter entries during traversal and explain a single
+path. For `respect_gitignore`, a temporary run override wins over the profile's
+`[filters]` value, then the top-level setting in `settings.toml`, then the
+built-in default of `true`. Omitting the profile key preserves inheritance
+when saving. Turning Git matching off skips all Git rule files.
+
+The matcher applies these checks in order.
+
+1. Protect `.git` files and directories on both sides, including a selection
+   inside `.git`, unless `exclude_git_directory` is false. This setting is
+   independent of Git rule matching. The `.gitignore` file itself is eligible
+   for sync unless a rule excludes it.
+2. Apply Git rules by path, including to tracked files. Within each file the
+   last matching line wins. The nearest applicable `.gitignore` wins over
+   parent files, then `.git/info/exclude`, then global Git excludes. The
+   last two sources are opt-in. Parent inheritance stops at the nearest
+   repository root. In plain folders or with `inherit_parent_rules = false`,
+   start reading `.gitignore` files at the selected folder.
+3. Apply the profile's `exclude` patterns in order. A later `!` can undo an
+   earlier extra exclusion. Git protection still applies.
+4. If `include` contains patterns, keep only matching files and descendants
+   of matching directories. A later `!` subtracts matches. Traverse unmatched
+   directories to find included children. An excluded directory stops traversal
+   entirely, so a rule for a child cannot reopen it.
+
+Update and Mirror use source rules for both trees, including destination-only
+paths. For example, a source rule for `node_modules/` protects that directory
+on the destination even when it is missing from the source. Two-way and
+Custom protect paths excluded by either side.
+
+Use one Git-style pattern per line in Extra exclusions. Blank lines and
+comments still count toward line numbers. Explanations identify the matching
+file or profile list, pattern and line. Invalid profile edits leave the old
+rules intact. Unreadable or invalid rule files stop matching in that scope.
+Matching uses case-insensitive patterns on Windows and macOS and case-sensitive
+patterns on Linux. It does not inspect individual volume or repository case
+settings.
+
 ## Try the desktop preview
 
 - Resize the window below 996 logical points at the default sidebar width.
@@ -194,7 +234,9 @@ cargo run --locked --release -- --version
 ```
 
 The [CI workflow](.github/workflows/ci.yml) runs these checks on Windows,
-Linux and macOS. The startup tests require a binary named `cleansync`.
+Linux and macOS. The ignore tests need `git` on PATH to compare results
+against Git. CleanSync itself runs without Git installed. The startup tests
+require a binary named `cleansync`.
 The release check omits `--bin` so Cargo must find a single runnable target
 in the workspace. CI also checks its version output.
 
