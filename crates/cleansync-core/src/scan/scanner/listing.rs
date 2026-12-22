@@ -40,7 +40,7 @@ pub(super) fn unreadable(error: &SyncError) -> ScanOutcome {
     }
 }
 
-pub(super) fn check_dir(path: &Path) -> Result<fs::Metadata, SyncError> {
+pub(crate) fn check_dir(path: &Path) -> Result<fs::Metadata, SyncError> {
     let meta = fs::symlink_metadata(path).map_err(|e| io_error(path, e))?;
     require_dir(path, &meta)?;
     Ok(meta)
@@ -171,7 +171,7 @@ fn inspect(entry: &fs::DirEntry) -> Result<FileState, SyncError> {
     })
 }
 
-fn modified(meta: &fs::Metadata) -> io::Result<Option<i64>> {
+pub(crate) fn modified(meta: &fs::Metadata) -> io::Result<Option<i64>> {
     let time = match meta.modified() {
         Ok(time) => time,
         Err(e) if e.kind() == io::ErrorKind::Unsupported => return Ok(None),

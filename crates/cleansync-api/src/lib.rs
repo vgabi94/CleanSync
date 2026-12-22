@@ -13,11 +13,12 @@ pub const SCHEMA_VERSION: u8 = 1;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use cleansync_core::{
-    Action, CancellationToken, Comparison, CompleteScan, CopyConcurrency, DeletionPolicy,
-    DirectoryFilter, EntryKey, EntryKind, ErrorCode, ErrorLocation, Exclusion, FileState,
-    FilterDecision, FilterOptions, Filters, FolderPair, PairId, PairScan, Performance, Plan,
-    PlanItem, Profile, RelativePath, Safety, ScanEntry, ScanOutcome, ScanProgress, ScanReport,
-    Side, SyncError, SyncMode,
+    Action, CancellationToken, CompareOptions, CompareProgress, Comparison, ComparisonReport,
+    CompleteScan, ConflictReason, CopyConcurrency, DeletionPolicy, Difference, DirectoryFilter,
+    EntryKey, EntryKind, ErrorCode, ErrorLocation, Exclusion, FileState, FilterDecision,
+    FilterOptions, Filters, FolderPair, PairId, PairScan, Performance, Plan, PlanItem, Profile,
+    RelativePath, Safety, ScanEntry, ScanOutcome, ScanProgress, ScanReport, Side, SyncError,
+    SyncMode,
 };
 
 /// Temporary selections belong to one invocation and never change the saved profile.

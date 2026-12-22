@@ -4,9 +4,10 @@ CleanSync is a Rust file synchronization project. The desktop app, CLI and MCP
 server share one executable.
 
 The desktop scans real folder pairs and explains ignored paths. **Compare**
-currently builds a read-only inventory. File comparison, synchronization and
-update checks are still in development. The CLI and MCP server support read-only
-scans, ignore explanations and versioned JSON results.
+currently builds a read-only inventory. The Rust API can compare that inventory
+using four methods. Desktop, CLI and MCP integration for comparison is pending.
+The CLI and MCP server support read-only scans, ignore explanations and
+versioned JSON results. Synchronization and update checks are still in development.
 
 ## Build and run
 
@@ -260,6 +261,43 @@ filter settings. Keep the original profile for saving.
   `ScanReport::require_complete()` before destructive planning. Only a
   successful check yields a `CompleteScan`. Protected paths still require
   preservation, and all writes require separate approval and revalidation.
+
+## Compare a scan in Rust
+
+Set `profile.comparison` before scanning. On a worker thread, pass the result
+of `RunRequest::scan` to `scan.compare(options, &cancel, on_progress)`.
+The [comparison tests](crates/cleansync-api/tests/comparison.rs) show the API
+with real temporary folders.
+
+| Method | When two files count as identical |
+|---|---|
+| `TimeAndSize` (default) | Same size and modification time at the selected precision |
+| `SizeOnly` | Same size, even if the contents differ |
+| `Blake3` | Same size and matching BLAKE3 hashes |
+| `ByteByByte` | Same size and matching bytes through the last block |
+
+The metadata methods do no payload reads. Both content methods skip files of
+different sizes. They use two reusable buffers of up to 256 KiB each. Byte
+comparison stops on the first differing block. Hash comparison records both
+digests in the returned file states after successful reads.
+
+- Set `CompareOptions::timestamp_precision_ns` by pair ID when the coarser
+  resolution of the two filesystems is known. Times are compared in ticks
+  aligned to the Unix epoch. The default compares exact recorded nanoseconds.
+  CleanSync does not probe volumes or guess precision. A missing timestamp on
+  equal-size files makes time-and-size comparison ambiguous.
+- `ComparisonReport::rows()` yields each scan entry and its classification.
+  `pairs()` preserves the selected pair order, IDs, root exclusions and errors.
+  Directory rows compare the directory itself. Children have separate results.
+  A changed file with `newer: None` has no proven timestamp ordering.
+- Names that collide under Unicode NFC normalization and case folding require
+  review on every platform, including case-sensitive volumes. Descendants
+  of colliding directories also require review. File/folder mismatches stay
+  on one row. Ignored paths and skipped links remain protected.
+- A changed or unreadable file during content comparison invalidates
+  `report.scan().require_complete()`. Other rows remain available for review.
+  Cancellation discards the result. Comparisons are observations of a live
+  filesystem. Future sync plans must revalidate before writing.
 
 ## Scan folders on the desktop
 

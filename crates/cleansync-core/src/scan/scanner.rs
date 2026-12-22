@@ -1,7 +1,7 @@
 //! Read-only traversal. Pair results keep their configured order regardless of
 //! worker scheduling. Only this module can construct a complete scan.
 mod directory;
-mod listing;
+pub(crate) mod listing;
 
 use std::{
     path::Path,
@@ -197,14 +197,30 @@ impl Profile {
         cancel.check()?;
         let reporter = job.progress.into_inner().unwrap();
         (reporter.send)(reporter.counts);
+        let report = ScanReport {
+            profile,
+            pairs,
+            progress: reporter.counts,
+        };
+        report.check_roots(cancel)?;
+        Ok(report)
+    }
+}
+
+impl ScanReport {
+    pub(crate) fn comparison_parts(&mut self) -> (&Profile, &mut [PairScan]) {
+        (&self.profile, &mut self.pairs)
+    }
+
+    pub(crate) fn check_roots(&self, cancel: &CancellationToken) -> Result<(), SyncError> {
         // A drive can disappear while another pair is still scanning.
-        for (pair, result) in profile.folders.iter().zip(&pairs) {
+        for (pair, result) in self.profile.folders.iter().zip(&self.pairs) {
             cancel.check()?;
             if directory::check_roots(pair)? != result.destination_exists {
                 return Err(located(
                     SyncError::new(
                         ErrorCode::PathUnavailable,
-                        format!("Destination changed during scan: {}", pair.right.display()),
+                        format!("Destination availability changed: {}", pair.right.display()),
                     ),
                     pair.id,
                     Some(Side::Right),
@@ -212,12 +228,7 @@ impl Profile {
                 ));
             }
         }
-        cancel.check()?;
-        Ok(ScanReport {
-            profile,
-            pairs,
-            progress: reporter.counts,
-        })
+        cancel.check()
     }
 }
 

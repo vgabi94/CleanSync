@@ -99,6 +99,17 @@ the paths it describes.
 | N11 | `protected_roots_and_partial_scans_are_distinct` | Preserve root exclusions, explain hypothetical directories and report invalid nested rule data as incomplete coverage. | Windows, Linux, macOS |
 | N11 | `cancellation_and_invalid_requests_leave_mcp_usable` | Check cancellation on the stdio connection, immediate timeouts, path errors, bad inputs and follow-up requests. | Windows, Linux, macOS |
 | N11 | `cancellation_joins_an_active_worker` | Signal cancellation after a blocking worker starts and verify it observes the token before the request returns. | Windows, Linux, macOS |
+| N12 | `four_methods_distinguish_contents_sizes_and_times_without_writes` | Compare equal-size edits, time-only changes, different sizes, one-sided and ignored paths. Check the BLAKE3 digest and unchanged tree snapshots. | Windows, Linux, macOS |
+| N12 | `empty_and_chunked_reads_detect_early_and_late_differences` | Compare empty files and multiple blocks with a short tail. Check early termination and exact hash read totals. | Windows, Linux, macOS |
+| N12 | `timestamp_precision_is_pair_specific_and_preserves_tick_boundaries` | Check exact and coarse precision in one run with three pairs, repeated names and a missing target. | Windows, Linux, macOS |
+| N12 | `conflicting_names_and_types_block_both_sides_and_descendants` | Check case collisions, separate descendants, similar prefixes and both directions of file/folder mismatches. | Windows, Linux, macOS |
+| N12 | `incomplete_and_stale_observations_never_authorize_planning` | Combine unreadable rules with removed and changed files. Preserve side-specific errors and sibling results. | Windows, Linux, macOS |
+| N12 | `cancellation_before_during_and_after_content_reads_discards_results` | Check cancellation before starting, between blocks and on the last progress notification. | Windows, Linux, macOS |
+| N12 | `changes_during_reads_and_lost_roots_invalidate_results` | Truncate an open target during hashing and disconnect a target before comparison. | Windows, Linux, macOS |
+| N12 | `replaced_directory_links_are_never_read` | Substitute a junction or symlink after scanning. Check for zero bytes read and a protected link on rescan. | Windows, Linux, macOS |
+| N12 | `normalization_and_full_case_folding_find_same_side_aliases` | Check synthetic canonical Unicode equivalents, case folds and descendants independently of host naming restrictions. | Windows, Linux, macOS |
+| N12 | `timestamps_preserve_subsecond_ticks_before_and_after_epoch` | Check nanosecond and millisecond resolution, negative timestamps and extreme values. | Windows, Linux, macOS |
+| N12 | `unknown_observations_and_unavailable_times_do_not_imply_equality` | Distinguish an unknown side and missing timestamps from confirmed absence and equality. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 
@@ -211,6 +222,16 @@ onto stdout. A separate worker test waits for a start signal before cancelling.
 For manual checks, run `cleansync scan PATH --json` on a large disposable
 fixture and interrupt it with Ctrl+C. Expect exit 8 and no inventory.
 Use `--timeout 0` for a deterministic check without a console.
+
+## N12 read-only comparison
+
+Run `cargo test --locked -p cleansync-core compare` and
+`cargo test --locked -p cleansync-api --test comparison`. The real-tree tests
+set modification times explicitly and compare snapshots of names, contents
+and modification times. Access times may change during reads. Progress callbacks
+trigger cancellation and truncation between blocks without timing assumptions.
+The coarse timestamp test supplies a two-second resolution in the request.
+Physical removable drives and network shares need separate coverage.
 
 ## Isolated fixtures
 

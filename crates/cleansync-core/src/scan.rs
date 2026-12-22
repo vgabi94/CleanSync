@@ -1,4 +1,5 @@
 mod scanner;
+pub(crate) use scanner::listing::{check_dir, modified};
 pub use scanner::{CompleteScan, PairScan, ScanProgress, ScanReport, explain_path, scan_folder};
 
 use std::{
