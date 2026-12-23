@@ -463,9 +463,7 @@ unsupported names, including non-UTF-8 names and literal backslashes on Unix,
 to avoid conflating different files. The scanner reports these errors and
 marks coverage incomplete.
 
-## License
+## Development note
 
-Copyright (C) 2026 Gabriel-Eugen Vaduva.
-
-CleanSync is licensed under the [GNU General Public License v3.0 or later](LICENSE)
-(`GPL-3.0-or-later`). See [Desktop assets](#desktop-assets) for bundled font licenses.
+AI coding agents implemented the codebase under human direction. The project
+author owns the product design, specification, review and verification.
