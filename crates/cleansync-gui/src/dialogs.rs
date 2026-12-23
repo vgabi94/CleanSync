@@ -205,7 +205,9 @@ impl Desktop {
         let modal = egui::Modal::new(egui::Id::unique(&title))
             .frame(Frame::window(&ctx.global_style()).inner_margin(22))
             .show(ctx, |ui| {
-                ui.set_width(width.min(ctx.content_rect().width() - 32.) - 46.);
+                let inner_w = (width.min(ctx.content_rect().width() - 32.) - 46.).max(260.);
+                ui.set_width(inner_w);
+                ui.set_max_width(inner_w);
                 ui.horizontal(|ui| {
                     ui.heading(&title);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

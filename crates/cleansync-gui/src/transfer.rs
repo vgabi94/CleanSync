@@ -138,7 +138,10 @@ impl Desktop {
         let Some(Dialog::Transferring(job)) = &mut self.dialog else {
             return;
         };
-        if !job.worker.as_ref().unwrap().is_finished() {
+        let Some(worker) = job.worker.as_ref() else {
+            return;
+        };
+        if !worker.is_finished() {
             ctx.request_repaint_after(Duration::from_millis(100));
             return;
         }
@@ -184,37 +187,62 @@ impl TransferJob {
             1.0
         };
         let pct = (frac * 100.0).round() as u32;
-        let compact = ui.available_width() < 680.0;
+        let inner_w = ui.available_width();
+        let compact = inner_w < 680.0;
 
         ui.horizontal(|ui| {
-            ui.strong(format!("Synchronizing {}", self.profile_name));
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("Synchronizing {}", self.profile_name)).strong(),
+                )
+                .truncate(),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.strong(format!("{pct}%"));
             });
         });
         ui.add(
             egui::ProgressBar::new(frac)
+                .desired_width(inner_w)
                 .desired_height(8.0)
                 .animate(!self.token.is_paused() && !self.token.is_cancelled()),
         );
         ui.horizontal(|ui| {
-            ui.weak(&self.source_label);
+            let half = ((inner_w - 28.0) * 0.5).max(80.0);
+            ui.allocate_ui_with_layout(
+                vec2(half, 18.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_max_width(half);
+                    ui.add(egui::Label::new(RichText::new(&self.source_label).weak()).truncate())
+                        .on_hover_text(&self.source_label);
+                },
+            );
             ui.weak("→");
-            ui.weak(&self.dest_label);
+            ui.allocate_ui_with_layout(
+                vec2(half, 18.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_max_width(half);
+                    ui.add(egui::Label::new(RichText::new(&self.dest_label).weak()).truncate())
+                        .on_hover_text(&self.dest_label);
+                },
+            );
         });
         ui.add_space(6.0);
 
         // Two-column layout: left = metrics + 60s graph + active files; right = Recent activity.
-        let total_w = ui.available_width();
         let right_w = if compact {
-            (total_w * 0.38).clamp(180.0, 288.0)
+            (inner_w * 0.38).clamp(180.0, 288.0)
         } else {
-            288.0_f32.min(total_w * 0.36)
+            288.0_f32.min(inner_w * 0.34)
         };
-        let left_w = (total_w - right_w - 14.0).max(200.0);
+        let left_w = (inner_w - right_w - 18.0).max(200.0);
 
         ui.horizontal_top(|ui| {
-            ui.allocate_ui(vec2(left_w, 300.0), |ui| {
+            ui.allocate_ui_with_layout(vec2(left_w, 310.0), Layout::top_down(Align::LEFT), |ui| {
+                ui.set_width(left_w);
+                ui.set_max_width(left_w);
                 ui.horizontal(|ui| {
                     ui.label(format!(
                         "{} of {}",
@@ -266,25 +294,48 @@ impl TransferJob {
                 draw_throughput_graph(ui, left_w, 96.0, &snap.samples_60s, compact);
                 ui.add_space(6.0);
 
-                // Active files directly under the graph (bounded scroll).
+                // Active files directly under the graph (bounded vertical scroll).
+                let active_bar_w = (left_w - 14.0).max(120.0);
                 ScrollArea::vertical()
                     .id_salt("active_files")
-                    .max_height(84.0)
+                    .max_height(88.0)
+                    .max_width(left_w)
                     .show(ui, |ui| {
-                        for active in &snap.active_files {
-                            let file_frac = if active.total_bytes > 0 {
-                                (active.bytes_copied as f32 / active.total_bytes as f32)
-                                    .clamp(0.0, 1.0)
-                            } else {
-                                1.0
-                            };
-                            ui.horizontal(|ui| {
-                                ui.label(active.key.relative_path.as_path().display().to_string());
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.weak(format!("{}%", (file_frac * 100.0).round() as u32));
+                        ui.set_width(active_bar_w);
+                        ui.set_max_width(active_bar_w);
+                        if snap.active_files.is_empty() {
+                            ui.weak("Preparing next file…");
+                        } else {
+                            for active in &snap.active_files {
+                                let file_frac = if active.total_bytes > 0 {
+                                    (active.bytes_copied as f32 / active.total_bytes as f32)
+                                        .clamp(0.0, 1.0)
+                                } else {
+                                    1.0
+                                };
+                                let rel = active.key.relative_path.as_path().display().to_string();
+                                ui.horizontal(|ui| {
+                                    ui.set_max_width(active_bar_w);
+                                    let pct_text =
+                                        format!("{}%", (file_frac * 100.0).round() as u32);
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.weak(pct_text);
+                                        ui.with_layout(
+                                            Layout::left_to_right(Align::Center),
+                                            |ui| {
+                                                ui.add(egui::Label::new(&rel).truncate())
+                                                    .on_hover_text(&rel);
+                                            },
+                                        );
+                                    });
                                 });
-                            });
-                            ui.add(egui::ProgressBar::new(file_frac).desired_height(4.0));
+                                ui.add(
+                                    egui::ProgressBar::new(file_frac)
+                                        .desired_width(active_bar_w)
+                                        .desired_height(4.0),
+                                );
+                                ui.add_space(2.0);
+                            }
                         }
                     });
 
@@ -304,25 +355,33 @@ impl TransferJob {
 
             ui.separator();
 
-            ui.allocate_ui(vec2(right_w, 300.0), |ui| {
+            ui.allocate_ui_with_layout(vec2(right_w, 310.0), Layout::top_down(Align::LEFT), |ui| {
+                ui.set_width(right_w);
+                ui.set_max_width(right_w);
                 ui.strong("Recent activity");
                 ui.add_space(4.0);
+                let list_w = (right_w - 12.0).max(120.0);
                 ScrollArea::vertical()
                     .id_salt("recent_activity")
-                    .max_height(260.0)
+                    .max_height(270.0)
+                    .max_width(right_w)
                     .show(ui, |ui| {
+                        ui.set_width(list_w);
+                        ui.set_max_width(list_w);
                         if snap.recent_activity.is_empty() {
                             ui.weak("Waiting for completed operations…");
                         } else {
                             for item in &snap.recent_activity {
                                 ui.horizontal(|ui| {
+                                    ui.set_max_width(list_w);
                                     ui.weak(format_duration(item.elapsed_ms / 1000));
                                     if item.error.is_some() {
                                         ui.colored_label(ui.visuals().error_fg_color, &item.action);
                                     } else {
                                         ui.strong(&item.action);
                                     }
-                                    ui.label(&item.path).on_hover_text(&item.path);
+                                    ui.add(egui::Label::new(&item.path).truncate())
+                                        .on_hover_text(&item.path);
                                 });
                             }
                         }

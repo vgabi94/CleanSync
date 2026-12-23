@@ -530,11 +530,19 @@ pub fn execute_validated_plan(
     let expected_sizes: BTreeMap<_, u64> = plan
         .items
         .iter()
-        .filter_map(|i| match &i.expected.left {
-            ScanOutcome::Present { state } => Some((i.expected.key.clone(), state.size_bytes)),
-            _ => None,
+        .filter_map(|i| {
+            let src = match i.action {
+                cleansync_core::Action::Create { target: Side::Left }
+                | cleansync_core::Action::Update { target: Side::Left } => &i.expected.right,
+                _ => &i.expected.left,
+            };
+            match src {
+                ScanOutcome::Present { state } => Some((i.expected.key.clone(), state.size_bytes)),
+                _ => None,
+            }
         })
         .collect();
+    let streamed_done = Mutex::new(std::collections::HashSet::<EntryKey>::new());
 
     let copy_opts = CopyOptions {
         expected_volumes: Default::default(),
@@ -553,11 +561,20 @@ pub fn execute_validated_plan(
         },
         cancel,
         |key, delta| {
+            let now = clock.now_ms();
             let mut t = tracker.lock().unwrap();
-            t.set_paused(cancel.is_paused(), clock.now_ms());
+            t.set_paused(cancel.is_paused(), now);
             let total = expected_sizes.get(key).copied().unwrap_or(delta);
-            t.record_bytes(key, total, delta, clock.now_ms());
-            let mut snap = t.snapshot(clock.now_ms());
+            t.record_bytes(key, total, delta, now);
+            let id = format!("{}:{}", key.pair_id, key.relative_path.as_path().display());
+            let reached_end = t
+                .active
+                .get(&id)
+                .is_some_and(|a| a.total_bytes > 0 && a.bytes_copied >= a.total_bytes);
+            if reached_end && streamed_done.lock().unwrap().insert(key.clone()) {
+                t.finish_item(key, "copy", false, None, now);
+            }
+            let mut snap = t.snapshot(now);
             snap.effective_copy_limit = initial_limit;
             drop(t);
             if let Some(reg) = registry {
@@ -573,11 +590,14 @@ pub fn execute_validated_plan(
     match copy_res {
         Ok(copy_report) => {
             let mut t = tracker.lock().unwrap();
+            let done_set = streamed_done.lock().unwrap();
             for key in &copy_report.created_dirs {
                 t.finish_item(key, "create_dir", false, None, clock.now_ms());
             }
             for key in &copy_report.copied_files {
-                t.finish_item(key, "copy", false, None, clock.now_ms());
+                if !done_set.contains(key) {
+                    t.finish_item(key, "copy", false, None, clock.now_ms());
+                }
             }
             for (key, err) in &copy_report.failed {
                 t.finish_item(

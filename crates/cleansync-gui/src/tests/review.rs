@@ -1009,5 +1009,108 @@ fn n30_design_resize_themes_dpi_unicode_and_accessibility_acceptance() {
         );
         assert!(nodes.iter().any(|(_, n)| n.label() == Some("Not now")));
     }
+
+    // 3. Regression check for Frame 09 Transfer monitor with multiple very long active file paths
+    // and recent activity: panes must stack vertically and remain strictly within viewport width!
+    let pair_id = cleansync_api::FolderPair::new("a", "b").id;
+    let long_a = "AlexandriaScrolls/themes/congo/exampleSite/content/docs/homepage-layout/index.md";
+    let long_b =
+        "AlexandriaScrolls/themes/congo/exampleSite/content/docs/homepage-layout/index.zh-Hans.md";
+    let snap = cleansync_api::TransferSnapshot {
+        job_id: "job_layout_test".into(),
+        phase: cleansync_api::Phase::Transferring,
+        paused: false,
+        items_completed: 12,
+        items_total: 100,
+        bytes_completed: 4_000_000,
+        bytes_total: 20_000_000,
+        remaining_items: 88,
+        skipped_items: 0,
+        error_count: 0,
+        elapsed_active_ms: 5000,
+        current_bytes_per_sec: 800_000,
+        eta_seconds: Some(20),
+        effective_copy_limit: 4,
+        samples_60s: vec![800_000; 60],
+        active_files: vec![
+            cleansync_api::ActiveTransfer {
+                key: cleansync_api::EntryKey {
+                    pair_id,
+                    relative_path: cleansync_api::RelativePath::try_from(long_a.to_owned())
+                        .unwrap(),
+                },
+                target: cleansync_api::Side::Right,
+                bytes_copied: 500,
+                total_bytes: 1000,
+            },
+            cleansync_api::ActiveTransfer {
+                key: cleansync_api::EntryKey {
+                    pair_id,
+                    relative_path: cleansync_api::RelativePath::try_from(long_b.to_owned())
+                        .unwrap(),
+                },
+                target: cleansync_api::Side::Right,
+                bytes_copied: 750,
+                total_bytes: 1000,
+            },
+        ],
+        recent_activity: vec![cleansync_api::ActivityItem {
+            elapsed_ms: 4000,
+            path: long_a.to_owned(),
+            action: "copy".into(),
+            error: None,
+        }],
+    };
+    app.dialog = Some(Dialog::Transferring(transfer::TransferJob {
+        profile_name: "VeryLongProfileName".into(),
+        plan_id: "plan_test".into(),
+        source_label: "D:\\Projects\\VeryLongSourceFolderPath\\Subfolder".into(),
+        dest_label: "E:\\Backups\\VeryLongDestinationFolderPath\\Subfolder".into(),
+        token: cleansync_api::CancellationToken::default(),
+        worker: None,
+        snapshot: std::sync::Arc::new(std::sync::Mutex::new(snap)),
+        started: std::time::Instant::now(),
+    }));
+    for (w, h) in [(1120., 660.), (760., 560.)] {
+        let _ = window(&ctx, &mut app, w, h, 1.0, vec![]);
+        let out = window(&ctx, &mut app, w, h, 1.0, vec![]);
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        let pause = nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Pause"))
+            .expect("Pause button visible in Transfer monitor");
+        let cancel = nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Cancel"))
+            .expect("Cancel button visible in Transfer monitor");
+        for btn in [pause, cancel] {
+            let b = btn.1.bounds().unwrap();
+            assert!(
+                b.x0 >= 0.0 && b.x1 <= w as f64 + 2.0 && b.y1 <= h as f64 + 2.0,
+                "Transfer button {:?} outside {w}x{h}: {b:?}",
+                btn.1.label()
+            );
+        }
+        // Verify the two active file labels stack vertically (second is strictly below first)
+        // and stay strictly within the left pane width!
+        let a_node = nodes
+            .iter()
+            .find(|(_, n)| n.value().is_some_and(|v| v.contains("index.md")))
+            .expect("first active file rendered");
+        let b_node = nodes
+            .iter()
+            .find(|(_, n)| n.value().is_some_and(|v| v.contains("index.zh-Hans.md")))
+            .expect("second active file rendered");
+        let ba = a_node.1.bounds().unwrap();
+        let bb = b_node.1.bounds().unwrap();
+        assert!(
+            bb.y0 > ba.y0,
+            "active files must stack vertically, got a={ba:?} b={bb:?}"
+        );
+        assert!(
+            ba.x1 <= w as f64 && bb.x1 <= w as f64,
+            "active files must stay inside viewport {w}: a={ba:?} b={bb:?}"
+        );
+    }
     app.dialog = None;
 }
