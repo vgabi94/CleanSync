@@ -431,6 +431,36 @@ active-job and cross-process write-lock deferral, atomic staging beside the
 executable, automatic rollback on failed restart, orphan `.update-bak` cleanup,
 Frame 18 progress UI, and preservation of portable settings and profiles.
 
+## N28a Whole-application end-to-end validation
+
+Run `cargo test --locked -p cleansync-cli --test e2e_scenarios`. The
+[end-to-end suite](../crates/cleansync-cli/tests/e2e_scenarios.rs) exercises
+all five Section 10 reference scenarios against the compiled executable, live
+MCP stdio server, and portable storage:
+
+1. **Everyday backup (`scenario_1_everyday_backup_across_gui_cli_and_mcp`)** — two-pair profile with temporary pair exclusion, Update sync, exclusion reset on CLI run, and MCP `verify_sync` + `get_sync_history`.
+2. **Interface parity (`scenario_2_interface_parity_with_independent_assertions`)** — identical fixtures across API/GUI, CLI and MCP with independent filesystem manifest assertions covering protected `.gitignore` subtrees, creates, updates, conflicts and preserved destination-only files.
+3. **Unsafe Mirror (`scenario_3_unsafe_mirror_blocks_unauthorized_deletions`)** — offline source (exit 4), unapproved Mirror (exit 7), post-preview mutation (exit 10), and live MCP policy revocation (`permission_denied`).
+4. **Interrupted transfer (`scenario_4_interrupted_transfer_recovery_and_reconciliation`)** — crashed running-job recovery, partial reconciliation without duplication, and zero-write rerun.
+5. **Upgrade and recovery (`scenario_5_upgrade_and_rollback_preserve_state`)** — real binary swap with `--version` restart check, no-op post-upgrade sync, and failed-restart automatic rollback preserving profiles and history.
+
+### Subsystem Coverage Index (Section 10)
+
+| Subsystem | Automated Test Suites | Platforms Verified | Notes |
+|---|---|---|---|
+| Startup & portability | `cleansync-cli/tests/startup.rs`, `cleansync-api/src/portable.rs` | Windows x64 | Linux/macOS CI pending |
+| Profiles, config & state | `cleansync-api/tests/profiles.rs`, `cleansync-cli/tests/profiles_workflow.rs` | Windows x64 | Portable atomic TOML/JSON stores |
+| Scanning & `.gitignore` | `cleansync-api/tests/{ignore,scanner}.rs`, `cleansync-cli/tests/inspection.rs` | Windows x64 | Verified against Git `check-ignore` |
+| Filesystem differences | `cleansync-core/src/compare/tests.rs`, `cleansync-api/tests/{scanner,comparison}.rs` | Windows x64 | Unix symlink/non-UTF-8 pending CI |
+| Comparison, planning & approval | `cleansync-api/tests/{comparison,planning,plan_store}.rs`, `cleansync-cli/tests/{comparison,planning}.rs` | Windows x64 | Full schema validation |
+| Execution & recovery | `cleansync-api/tests/{copy,remove,jobs}.rs`, `cleansync-cli/tests/{execution,e2e_scenarios}.rs` | Windows x64 | Fault-injected + sandboxed Trash |
+| Two-way & Custom | `cleansync-api/tests/{two_way_baselines,conflicts_and_custom}.rs` | Windows x64 | Includes rename ambiguity & offline shares |
+| Jobs & adaptive concurrency | `cleansync-api/tests/{budgets,adaptive,adaptive_stress}.rs` | Windows x64 | Full deterministic trace matrix + soak |
+| Desktop GUI | `cleansync-gui/src/tests.rs`, `tests/{scanning,review}.rs` | Windows x64 | Headless AccessKit + visual checks |
+| CLI & unattended scheduling | `cleansync-cli/tests/{startup,inspection,comparison,planning,execution,profiles_workflow,unattended,e2e_scenarios}.rs` | Windows x64 | Closed stdin from unrelated CWD |
+| MCP stdio & policy | `cleansync-api/tests/mcp_policy.rs`, `cleansync-cli/tests/{startup,inspection,comparison,planning,execution,profiles_workflow,unattended,e2e_scenarios}.rs` | Windows x64 | All 15 Section 8 tools live-tested |
+| Updates & rollback | `cleansync-api/tests/{updates,update_install}.rs`, `cleansync-gui/src/tests/review.rs`, `cleansync-cli/tests/e2e_scenarios.rs` | Windows x64 | Local HTTP & signed fixtures |
+
 ## Isolated fixtures
 
 The [startup tests](../crates/cleansync-cli/tests/startup.rs) use a shared

@@ -133,6 +133,15 @@ impl Overrides {
 impl ScanInput {
     pub fn execute(
         self,
+        options: FilterOptions,
+        cancel: &CancellationToken,
+    ) -> Result<ScanResult, SyncError> {
+        self.execute_in(None, options, cancel)
+    }
+
+    pub fn execute_in(
+        self,
+        data_dir: Option<&Path>,
         mut options: FilterOptions,
         cancel: &CancellationToken,
     ) -> Result<ScanResult, SyncError> {
@@ -162,7 +171,10 @@ impl ScanInput {
                 )
             }
             (None, Some(file)) => {
-                let file = absolute(&file)?;
+                let file = match data_dir {
+                    Some(dir) => crate::ProfileStore::resolve_arg(dir, &file)?.0,
+                    None => absolute(&file)?,
+                };
                 let base = file
                     .parent()
                     .ok_or_else(|| invalid("Expected a profile file"))?;

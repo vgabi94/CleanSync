@@ -2,7 +2,7 @@ use std::{
     collections::BTreeSet,
     fs,
     hash::{DefaultHasher, Hash, Hasher},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use schemars::JsonSchema;
@@ -213,6 +213,7 @@ struct CompareSpec {
 }
 
 fn run_comparison(
+    data_dir: Option<&Path>,
     spec: CompareSpec,
     mut options: FilterOptions,
     cancel: &CancellationToken,
@@ -254,7 +255,10 @@ fn run_comparison(
             })
         }
         (None, None, Some(file)) => {
-            let file = absolute(&file)?;
+            let file = match data_dir {
+                Some(dir) => crate::ProfileStore::resolve_arg(dir, &file)?.0,
+                None => absolute(&file)?,
+            };
             let base = file
                 .parent()
                 .ok_or_else(|| invalid("Expected a profile file"))?;
@@ -429,9 +433,19 @@ impl CompareInput {
         options: FilterOptions,
         cancel: &CancellationToken,
     ) -> Result<CompareResult, SyncError> {
+        self.execute_in(None, options, cancel)
+    }
+
+    pub fn execute_in(
+        self,
+        data_dir: Option<&Path>,
+        options: FilterOptions,
+        cancel: &CancellationToken,
+    ) -> Result<CompareResult, SyncError> {
         cancel.check()?;
         let page = Page::new(self.limit, self.cursor)?;
         let target = run_comparison(
+            data_dir,
             CompareSpec {
                 left: self.left,
                 right: self.right,
@@ -481,10 +495,20 @@ impl VerifyInput {
         options: FilterOptions,
         cancel: &CancellationToken,
     ) -> Result<VerifyResult, SyncError> {
+        self.execute_in(None, options, cancel)
+    }
+
+    pub fn execute_in(
+        self,
+        data_dir: Option<&Path>,
+        options: FilterOptions,
+        cancel: &CancellationToken,
+    ) -> Result<VerifyResult, SyncError> {
         cancel.check()?;
         let page = Page::new(self.limit, self.cursor)?;
         let method = self.method;
         let target = run_comparison(
+            data_dir,
             CompareSpec {
                 left: self.left,
                 right: self.right,

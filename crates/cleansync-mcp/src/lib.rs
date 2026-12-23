@@ -132,6 +132,7 @@ impl CleanSync {
             }
             SCAN => {
                 let input: ScanInput = parse(args)?;
+                let data_dir = self.data_dir.clone();
                 // One bounded worker pool per server. Discovery and point
                 // explanations remain responsive while a scan or comparison runs.
                 let _permit = self.scans.try_acquire().map_err(|_| {
@@ -141,12 +142,15 @@ impl CleanSync {
                     )
                 })?;
                 inspection::run(input.overrides.timeout, stop, move |cancel| {
-                    input.execute(options, cancel).map(|result| json!(result))
+                    input
+                        .execute_in(Some(&data_dir), options, cancel)
+                        .map(|result| json!(result))
                 })
                 .await
             }
             COMPARE => {
                 let input: CompareInput = parse(args)?;
+                let data_dir = self.data_dir.clone();
                 let _permit = self.scans.try_acquire().map_err(|_| {
                     SyncError::new(
                         ErrorCode::Conflict,
@@ -154,12 +158,15 @@ impl CleanSync {
                     )
                 })?;
                 inspection::run(input.overrides.timeout, stop, move |cancel| {
-                    input.execute(options, cancel).map(|result| json!(result))
+                    input
+                        .execute_in(Some(&data_dir), options, cancel)
+                        .map(|result| json!(result))
                 })
                 .await
             }
             VERIFY => {
                 let input: VerifyInput = parse(args)?;
+                let data_dir = self.data_dir.clone();
                 let _permit = self.scans.try_acquire().map_err(|_| {
                     SyncError::new(
                         ErrorCode::Conflict,
@@ -167,7 +174,9 @@ impl CleanSync {
                     )
                 })?;
                 inspection::run(input.overrides.timeout, stop, move |cancel| {
-                    input.execute(options, cancel).map(|result| json!(result))
+                    input
+                        .execute_in(Some(&data_dir), options, cancel)
+                        .map(|result| json!(result))
                 })
                 .await
             }

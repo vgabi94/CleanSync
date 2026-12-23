@@ -622,7 +622,7 @@ pub fn run(command: Command, data_dir: PathBuf, options: FilterOptions) -> Resul
                 stop,
                 move |cancel| {
                     input
-                        .execute(options, cancel)
+                        .execute_in(Some(&data_dir), options, cancel)
                         .map(|result| Body::Scan { result })
                 },
             ))
@@ -644,7 +644,7 @@ pub fn run(command: Command, data_dir: PathBuf, options: FilterOptions) -> Resul
                 stop,
                 move |cancel| {
                     input
-                        .execute(options, cancel)
+                        .execute_in(Some(&data_dir), options, cancel)
                         .map(|result| Body::Compare { result })
                 },
             ))
@@ -665,7 +665,7 @@ pub fn run(command: Command, data_dir: PathBuf, options: FilterOptions) -> Resul
                 stop,
                 move |cancel| {
                     input
-                        .execute(options, cancel)
+                        .execute_in(Some(&data_dir), options, cancel)
                         .map(|result| Body::Verify { result })
                 },
             ))
