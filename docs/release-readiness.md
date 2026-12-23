@@ -1,4 +1,4 @@
-# CleanSync Release Readiness Report (N31)
+# CleanSync Release Readiness Report (N31 & N37)
 
 ## Release Artifact Verification (Windows x64)
 
@@ -6,11 +6,12 @@
 |---|---|---|
 | Single application binary per target | **Pass** | `cargo metadata --no-deps`: single bin target `["cleansync"]` |
 | Artifact version | **Pass** | `CleanSync 0.1.0-dev` (`target/release/cleansync.exe`) |
-| Stripped LTO release size | **20.24 MB** | `21,220,864` bytes |
+| Stripped LTO release size | **20.94 MB** | `21,958,656` bytes |
 | Standalone CLI smoke (isolated dir, no `assets/` or repo) | **Pass** | `--version`, `--help`, `doctor --json` (creates `.usrdata` beside exe), `sync` (`.gitignore` protected), `verify` (`verified: true`) |
-| Standalone MCP stdio smoke (isolated dir) | **Pass** | `initialize`, `tools/list` (15 tools), `get_capabilities` (`access: "read_only"`), clean EOF shutdown with zero stdout noise |
-| Embedded icon & font license notices | **Pass** | `icon_has_transparent_edges_and_all_windows_sizes`, `embedded_faces_cover_international_paths_and_notices` |
+| Standalone MCP stdio smoke (isolated dir) | **Pass** | `initialize`, `tools/list` (15 tools), `get_capabilities` (`access: "read_only"`), clean EOF shutdown with zero stderr/stdout noise |
+| Embedded icon, GPLv3 license & font notices | **Pass** | `icon_has_transparent_edges_and_all_windows_sizes`, `embedded_faces_cover_international_paths_and_notices`, `n36_about_dialog_and_embedded_licenses_work_from_empty_directory` |
 | Release manifest signing & rollback | **Pass** | `cleansync-api/tests/{updates,update_install}.rs`, `scenario_5_upgrade_and_rollback_preserve_state` |
+| README gallery & relative Markdown links | **Pass** | All 5 `docs/screenshots/*.png` recaptured from V2 release build and visually inspected for zero private data; 0 broken relative links across 8 docs |
 
 ## Section 1 & Section 10 Gate Results (Windows x64)
 
@@ -18,17 +19,17 @@
 |---|---|---|
 | Formatting | `cargo fmt --all --check` | Pass |
 | Linting | `cargo clippy --locked --workspace --all-targets -- -D warnings` | Pass (0 warnings) |
-| Full test suite | `cargo test --locked --workspace` | Pass (**169 tests passed**, 0 failed, 0 ignored) |
+| Full test suite | `cargo test --locked --workspace` | Pass (**181 tests passed**, 0 failed, 0 ignored) |
 | Release build | `cargo build --locked --workspace --release` | Pass |
 | Version check | `cargo run --locked --release -- --version` | Pass (`CleanSync 0.1.0-dev`) |
 | Performance benchmarks | `pwsh -File benchmarks/run_benchmarks.ps1 -Repeats 5` | Pass (see [`benchmarks/RESULTS.md`](../benchmarks/RESULTS.md)) |
-| Design & accessibility | `cleansync-gui` 29-test suite | Pass (see [`docs/design-verification.md`](design-verification.md)) |
+| Design & accessibility | `cleansync-gui` 34-test suite (N30 + N32–N37) | Pass (see [`docs/design-verification.md`](design-verification.md)) |
 | E2E scenarios 1–5 | `cargo test --locked -p cleansync-cli --test e2e_scenarios` | Pass (all 5 scenarios) |
 
 ## Section 12 Release Checklist & Remaining Risks
 
 ### Verified Engineering Checks
-- Whole-app test suite (169 tests), adaptive deterministic traces, and local Windows NVMe benchmarks reviewed and documented.
+- Whole-app test suite (181 tests covering N01–N37), adaptive deterministic traces, and local Windows NVMe benchmarks reviewed and documented.
 - Same binary launches GUI (no args), CLI (subcommands), and MCP (`mcp serve`) cleanly.
 - `Update` is the default sync mode; Trash failures halt the affected pair and never silently fall back to permanent deletion.
 - `.gitignore` rules apply to tracked paths by default (Git-index awareness deferred post-v1).

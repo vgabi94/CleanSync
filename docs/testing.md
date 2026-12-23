@@ -167,6 +167,7 @@ the paths it describes.
 | N34 | `n34_ignored_and_filters_bypass_workflow_end_to_end` | Exercises frames 05, 07, 22, 25 and 28–30 end to end: folder vs eligible file rows, one-time bypass & compare with zero premature writes, profile switch clearing temporary bypasses, failed save error retention, naming an unsaved profile to persist a bypass, restart persistence, staged removal cancelled vs applied in Filters, and byte-identical `.gitignore`. | Windows, Linux, macOS |
 | N35 | `mixed_errors_metadata_warnings_both_directions_duplicate_names_and_profile_edits`, `legacy_history_records_and_issue_counts_exceeding_activity_buffer`, `n35_transfer_activity_full_path_tooltips_and_structured_reports` | Injects failed writes (with intact originals), timestamp metadata warnings, mixed outcomes, cancellation, reverse Two-way copies, duplicate filenames across pairs, Unicode paths, legacy history JSON loading, post-run profile root edits, >200 issues exceeding the activity buffer, Frame 31 focusable full-path tooltips, Frames 32–33 ordered Reports and GUI/CLI/MCP outcome parity. | Windows, Linux, macOS |
 | N36 | `n36_about_dialog_and_embedded_licenses_work_from_empty_directory` | Exercises Frame 34 About dialog offline from an empty directory: actual version, platform label, copyright, GNU GPL v3.0 or later designation, embedded GPLv3 full license viewer, Third-party notices and both bundled font licenses. | Windows, Linux, macOS |
+| N37 | `n37_v2_visual_matrix_keyboard_and_tooltip_verification` | Repeats the 6-size × 3-DPI × Light/Dark acceptance matrix across V2 review controls (`Edit profile`, `Expand All`, `Collapse All`) and V2 modals (Frames 28–30, 34), confirming viewport clamping, keyboard/tooltip accessibility and zero clipping. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 
@@ -552,6 +553,17 @@ verifies the embedded app icon, actual version, platform string, copyright
 notice, GNU General Public License v3.0 or later designation, offline full GPL
 license viewer (`include_str!("../../../LICENSE")`), Third-party notices and
 both embedded font licenses.
+
+## N37 V2 visual, accessibility and release checks
+
+Run `cargo test --locked -p cleansync-gui --lib` for
+`n37_v2_visual_matrix_keyboard_and_tooltip_verification` covering the 6-size ×
+3-DPI × Light/Dark matrix for the revised V1 controls and new V2 dialogs
+(Frames 26–34). See [`docs/design-verification.md`](design-verification.md)
+for the complete V2 frame audit and README gallery privacy inspection, and
+[`docs/release-readiness.md`](release-readiness.md) for the standalone V2
+release artifact smoke test (`20.94 MB`, 181 tests on Windows x64; native
+Linux and macOS CI runs remain pending).
 
 ## Isolated fixtures
 

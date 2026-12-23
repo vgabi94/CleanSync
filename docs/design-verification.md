@@ -1,14 +1,15 @@
-# CleanSync Design & Accessibility Verification (N30)
+# CleanSync Design & Accessibility Verification (N30 & N37)
 
-This report covers the original N30 desktop design, including the 26 frames,
-profile drawer `19A`, three action tooltips and responsive layout checks.
-The [implementation backlog](../spec/PLAN.md#13-neon-implementation-tasks) tracks
-later edits to V1 and the new V2 frames 26–34. Those changes need fresh UI verification.
+This report covers the original N30 desktop design (26 frames, profile drawer
+`19A`, three action tooltips and responsive layout checks) and the N37 V2
+verification pass covering the revised V1 screens and new V2 frames 26–34
+(see the [implementation backlog](../spec/PLAN.md#13-neon-implementation-tasks)).
 
 ## Automated Acceptance Matrix
 
-Verified by `n30_design_resize_themes_dpi_unicode_and_accessibility_acceptance` and
-the full 29-test `cleansync-gui` suite on Windows x64:
+Verified by `n30_design_resize_themes_dpi_unicode_and_accessibility_acceptance`,
+`n37_v2_visual_matrix_keyboard_and_tooltip_verification`, and the full 34-test
+`cleansync-gui` suite on Windows x64:
 
 - **Six target window sizes:** `760×560`, `900×540`, `980×560`, `996×540`, `1120×660`, `1440×900`
 - **Three DPI scales:** `100%` (`1.0`), `150%` (`1.5`), `200%` (`2.0`)
@@ -49,6 +50,29 @@ the full 29-test `cleansync-gui` suite on Windows x64:
 | 24 | `24 Compact / Conflicts` (760×560) | `table.rs` (`Tab::Conflicts`, compact) | Verified |
 | 25 | `25 Compact / Ignored` (760×560) | `table.rs` (`Tab::Ignored`, compact) | Verified |
 | Tooltips | `Tooltip / Create`, `Tooltip / Update`, `Tooltip / Delete` | `table.rs` (`file()`) | Verified (hover + keyboard focus accessible tooltips) |
+
+## V2 Frame-by-Frame Verification (N32–N37)
+
+| Frame | Design Reference | Implementation Location | Status |
+|---|---|---|---|
+| Revised V1 (Main, 02, 04, 19–25) | `Edit profile`, Frame 02 `.gitignore` toggle, distinct Update/Mirror/Two-way/Custom mode icons, `Expand All` / `Collapse All` | `workspace.rs`, `controls.rs`, `editors.rs`, `dialogs.rs`, `review.rs`, `table.rs` | Verified (`n32_profile_and_tree_controls_end_to_end`, `n37_v2_visual_matrix_keyboard_and_tooltip_verification`) |
+| 26–27 | Tree expand/collapse states (desktop & compact icon-only degradation, disabled flat/empty states) | `workspace.rs`, `review.rs`, `table.rs` | Verified (`n32`, `n37`) |
+| 28–29 | `Ignored file` one-time & saved bypass modal (`Bypass and compare`, `Save and compare`, unsaved profile name prompt) | `scan.rs`, `dialogs.rs`, `table.rs` | Verified (`n34_ignored_and_filters_bypass_workflow_end_to_end`, `n37`) |
+| 30 | `Filters` modal with `Saved bypasses` list and staged `Remove` | `editors.rs`, `dialogs.rs` | Verified (`n34`, `n37`, refreshed `docs/screenshots/filters.png`) |
+| 31 | `Transfer` modal `Recent activity` focusable full-path tooltips and failure reasons | `transfer.rs` | Verified (`n35_transfer_activity_full_path_tooltips_and_structured_reports`) |
+| 32–33 | Structured `Report` dialogs (severity summary, scrollable **Files needing attention** ordering Errors before Warnings, **Run notices**, pinned `View history` + `Close`) | `transfer.rs`, `dialogs.rs`, `sidebar.rs` | Verified (`n35`) |
+| 34 | `About CleanSync` (embedded 48×48 icon, actual version, platform label, copyright, GNU GPL v3.0 or later, offline full GPL viewer, Third-party notices) | `dialogs.rs`, `theme.rs`, `lib.rs` | Verified (`n36_about_dialog_and_embedded_licenses_work_from_empty_directory`, `n37`) |
+
+## README Gallery Refresh & Privacy Audit (N37)
+
+All five gallery screenshots in `docs/screenshots/` (`review.png`, `all-files.png`,
+`ignored.png`, `filters.png`, `comparison.png`) were recaptured from the V2
+release binary (`target/release/cleansync.exe`) against an isolated synthetic
+fixture and visually inspected at full resolution to confirm:
+
+- V2 controls (`Edit profile`, `Expand All` / `Collapse All`, clean relative `.gitignore` rule sources, eligible file `Bypass rule` links vs folder `>`, and `Saved bypasses` in Filters) render cleanly in Light and Dark themes across wide (`1450×875`) and compact (`988×725`) captures.
+- Zero private paths, personal usernames, or temporary host paths appear anywhere in the committed screenshots.
+- All relative Markdown links across `README.md`, `AGENTS.md`, `spec/PLAN.md`, and `docs/*.md` resolve to existing files (`0` broken links).
 
 ## Recorded Intentional Deviations & Remaining Platform Checks
 

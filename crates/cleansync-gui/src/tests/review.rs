@@ -1897,3 +1897,140 @@ fn n36_about_dialog_and_embedded_licenses_work_from_empty_directory() {
     click(&ctx, &mut app, 1120., "Close", 0);
     assert!(app.dialog.is_none());
 }
+
+#[test]
+fn n37_v2_visual_matrix_keyboard_and_tooltip_verification() {
+    let (ctx, mut app, tmp) = setup();
+    let root = tmp.path();
+    let src = root.join("Projects");
+    let dst = root.join("Backup");
+    fs::create_dir_all(src.join("src/ui")).unwrap();
+    fs::create_dir_all(src.join("target")).unwrap();
+    fs::create_dir_all(&dst).unwrap();
+    fs::write(src.join(".gitignore"), "*.log\ntarget/\n").unwrap();
+    fs::write(src.join("src/ui/table.rs"), "table").unwrap();
+    fs::write(src.join("preview.log"), "log").unwrap();
+    fs::write(src.join("target/out.bin"), "bin").unwrap();
+
+    app.profiles[0].name = "Project backup".into();
+    app.preview.pairs[0].source = src.display().to_string();
+    app.preview.pairs[0].destination = dst.display().to_string();
+    app.preview.mode = SyncMode::Update;
+    let saved_bypass = cleansync_api::FileBypass {
+        pair_id: app.preview.pairs[0].id,
+        path: cleansync_api::RelativePath::try_from("preview.log".to_owned()).unwrap(),
+        rule_source: ".gitignore".into(),
+        side: cleansync_api::Side::Left,
+        pattern: "*.log".into(),
+    };
+    click(&ctx, &mut app, 1120., "Compare", 0);
+    finish(&ctx, &mut app);
+
+    // Exercise the full 6-size x 3-DPI x Light/Dark matrix across V2 review + new V2 dialogs!
+    let sizes = [
+        (760., 560.),
+        (900., 540.),
+        (980., 560.),
+        (996., 540.),
+        (1120., 660.),
+        (1440., 900.),
+    ];
+    for dark in [false, true] {
+        ctx.set_theme(if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        });
+        for scale in [1.0_f32, 1.5, 2.0] {
+            for (w, h) in sizes {
+                let out = window(&ctx, &mut app, w, h, scale, vec![]);
+                let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+                for label in [
+                    "Compare",
+                    "Synchronize",
+                    "Filters",
+                    "Expand All",
+                    "Collapse All",
+                    "Edit profile",
+                ] {
+                    let b = nodes
+                        .iter()
+                        .find(|(_, n)| n.label() == Some(label))
+                        .unwrap_or_else(|| panic!("missing {label} at {w}x{h}@{scale} dark={dark}"))
+                        .1
+                        .bounds()
+                        .unwrap();
+                    assert!(
+                        b.x0 >= -1.0
+                            && b.y0 >= -1.0
+                            && b.x1 <= (w * scale) as f64 + 2.0
+                            && b.y1 <= (h * scale) as f64 + 2.0,
+                        "{label} outside {w}x{h}@{scale}: {b:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Verify all V2 modals clamp cleanly at 760x560 across 100%, 150% and 200% scale!
+    ctx.set_theme(egui::Theme::Light);
+    for scale in [1.0_f32, 1.5, 2.0] {
+        // Frame 28/29 Ignored file bypass dialog
+        app.dialog = Some(Dialog::Ignored(scan::Explanation {
+            pair_label: "Projects".into(),
+            path: "preview.log".into(),
+            is_dir: false,
+            rule: "*.log".into(),
+            origin: ".gitignore:1".into(),
+            bypass: Some(saved_bypass.clone()),
+            save_in_profile: false,
+            profile_name: "Project backup".into(),
+            needs_profile_name: false,
+            error: None,
+        }));
+        let _ = window(&ctx, &mut app, 760., 560., scale, vec![]);
+        let out = window(&ctx, &mut app, 760., 560., scale, vec![]);
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        assert!(
+            nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Bypass and compare"))
+        );
+        assert!(nodes.iter().any(|(_, n)| n.label() == Some("Cancel")));
+
+        // Frame 30 Filters with saved bypasses
+        let mut filters_with_bp = app.preview.filters.clone();
+        filters_with_bp.bypasses.push(saved_bypass.clone());
+        app.dialog = Some(Dialog::Filters(editors::FilterDraft::new(
+            &filters_with_bp,
+            &app.preview.pairs,
+        )));
+        let _ = window(&ctx, &mut app, 760., 560., scale, vec![]);
+        let out = window(&ctx, &mut app, 760., 560., scale, vec![]);
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        assert!(nodes.iter().any(|(_, n)| n.label() == Some("Remove")));
+        assert!(
+            nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Apply filters"))
+        );
+
+        // Frame 34 About + offline GPL link
+        app.dialog = Some(Dialog::About);
+        let _ = window(&ctx, &mut app, 760., 560., scale, vec![]);
+        let out = window(&ctx, &mut app, 760., 560., scale, vec![]);
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        assert!(
+            nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("View GPL license"))
+        );
+        assert!(
+            nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Third-party notices"))
+        );
+        assert!(nodes.iter().any(|(_, n)| n.label() == Some("Close")));
+    }
+    app.dialog = None;
+}

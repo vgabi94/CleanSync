@@ -402,7 +402,15 @@ impl Explanation {
                 let origin = match source.to_str() {
                     Some("filters.exclude") => format!("Extra exclusions · line {line}"),
                     Some("filters.include") => format!("Include patterns · line {line}"),
-                    _ => format!("{}:{line}", source.display()),
+                    _ => {
+                        let rel_left = canonical_rule_source(&pair.left, source);
+                        let rel = if rel_left != source.to_string_lossy().replace('\\', "/") {
+                            rel_left
+                        } else {
+                            canonical_rule_source(&pair.right, source)
+                        };
+                        format!("{rel}:{line}")
+                    }
                 };
                 (pattern.clone(), origin)
             }
