@@ -36,6 +36,8 @@ impl Table {
         ui: &mut Ui,
         preview: &mut Preview,
         compact: bool,
+        profile_name: &str,
+        profile_saved: bool,
         dialog: &mut Option<Dialog>,
     ) {
         let bounds = ui.max_rect();
@@ -301,6 +303,8 @@ impl Table {
                     view,
                     item,
                     tab,
+                    profile_name,
+                    profile_saved,
                     dialog,
                     &mut tree_toggled,
                 ) else {
@@ -345,12 +349,15 @@ impl Table {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scanned_row(
     ui: &mut Ui,
     cells: [Rect; 5],
     view: &mut ScanView,
     index: Index,
     tab: Tab,
+    profile_name: &str,
+    profile_saved: bool,
     dialog: &mut Option<Dialog>,
     tree_toggled: &mut bool,
 ) -> Option<egui::Response> {
@@ -404,7 +411,34 @@ fn scanned_row(
             .and_then(scan::exclusion)
             .or(report.pairs()[i].root_exclusion.as_ref())
             .unwrap();
-        let info = scan::Explanation::new(&pairs[i], path.into(), reason);
+        let is_dir = match index {
+            Index::Entry(pi, ej) => {
+                view.data.ignored_dirs.contains(&(pi, ej))
+                    || entry
+                        .is_none_or(|e| review::directory(&e.left) || review::directory(&e.right))
+            }
+            _ => true,
+        };
+        let bypass = entry.and_then(|e| {
+            scan::eligible_file_bypass(&pairs[i], e, is_dir, report.profile().mode, reason)
+        });
+        let needs_name = !profile_saved;
+        let initial_name = if profile_saved || profile_name != "Untitled" {
+            profile_name.to_owned()
+        } else {
+            String::new()
+        };
+        let info = scan::Explanation::new(
+            &pairs[i],
+            view.data.numbers[i],
+            path.into(),
+            is_dir,
+            reason,
+            bypass,
+            initial_name,
+            needs_name,
+        );
+        let eligible = info.bypass.is_some();
         let response = hit(
             ui,
             row,
@@ -418,16 +452,37 @@ fn scanned_row(
         if response.hovered() {
             ui.painter().rect_filled(row, 0, tint(ui));
         }
-        Icon::Filter.draw(ui, cells[0].left_center() + vec2(8., 0.), muted(ui));
-        for (mut cell, value, fg) in [
-            (cells[0], path, ink(ui)),
+        if is_dir {
+            Icon::Folder.draw(ui, cells[0].left_center() + vec2(8., 0.), accent(ui));
+        } else {
+            Icon::File.draw(
+                ui,
+                cells[0].left_center() + vec2(8., 0.),
+                color(ui, 0x849bbc, 0x8ba7c7),
+            );
+        }
+        let shown_path = if is_dir && entry.is_some() {
+            format!("{path}/")
+        } else {
+            path.to_owned()
+        };
+        let bypass_reserve = if eligible { 102. } else { 20. };
+        for (idx_col, (mut cell, value, fg)) in [
+            (cells[0], shown_path.as_str(), ink(ui)),
             (cells[1], info.rule.as_str(), muted(ui)),
             (cells[2], info.origin.as_str(), accent(ui)),
-        ] {
-            if cell == cells[0] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if idx_col == 0 {
                 cell.min.x += 24.;
+                cell.max.x -= 12.;
+            } else if idx_col == 2 {
+                cell.max.x -= bypass_reserve;
+            } else {
+                cell.max.x -= 12.;
             }
-            cell.max.x -= 20.;
             let font = FontId::proportional(14.);
             text(
                 ui,
@@ -436,6 +491,17 @@ fn scanned_row(
                 &fit(ui, value, &font, cell.width()),
                 font,
                 fg,
+            );
+        }
+        if eligible {
+            let bypass_rect = rect(cells[2].right() - 96., row.top(), 78., row.height());
+            text(
+                ui,
+                bypass_rect,
+                Align2::RIGHT_CENTER,
+                "Bypass rule",
+                theme::bold(13.),
+                accent(ui),
             );
         }
         Icon::Collapsed.draw(ui, cells[2].right_center() - vec2(8., 0.), muted(ui));

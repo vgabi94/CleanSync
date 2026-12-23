@@ -342,6 +342,7 @@ impl Desktop {
         {
             self.dialog = Some(Dialog::Filters(editors::FilterDraft::new(
                 &self.preview.filters,
+                &self.preview.pairs,
             )));
         }
         x += filters_w + 6.;
@@ -495,6 +496,8 @@ impl Desktop {
         let footer = band(bounds, bounds.bottom() - 54., 54.);
         let start = tabs.bottom() + if narrow { 32. } else { 0. };
         let table = band(bounds, start, footer.top() - start);
+        let profile_name = self.profiles[self.selected].name.clone();
+        let profile_saved = self.profiles[self.selected].id.is_some();
         // The header and body share one horizontal offset on small screens.
         ScrollArea::horizontal()
             .id_salt("comparison columns")
@@ -506,6 +509,8 @@ impl Desktop {
                     &mut child(ui, area),
                     &mut self.preview,
                     compact,
+                    &profile_name,
+                    profile_saved,
                     &mut self.dialog,
                 );
             });

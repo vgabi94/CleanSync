@@ -145,6 +145,8 @@ pub struct Preview {
     pub tab: Tab,
 
     pub filters: Filters,
+    /// Temporary one-run file bypasses; never persisted into saved profiles.
+    pub temp_bypasses: Vec<cleansync_api::FileBypass>,
     pub scan: Option<ScanView>,
 }
 
@@ -165,6 +167,7 @@ impl Preview {
                 respect_gitignore: Some(respect),
                 ..Default::default()
             },
+            temp_bypasses: Vec::new(),
             scan: None,
         }
     }
@@ -182,6 +185,10 @@ impl Preview {
         for pair in &mut self.pairs {
             pair.excluded = false;
         }
+    }
+
+    pub fn clear_temp_bypasses(&mut self) {
+        self.temp_bypasses.clear();
     }
 
     pub fn from_profile(profile: &cleansync_api::Profile, default_respect: bool) -> Self {
@@ -209,6 +216,7 @@ impl Preview {
             comparison: profile.comparison,
             tab: Tab::Changes,
             filters,
+            temp_bypasses: Vec::new(),
             scan: None,
         }
     }

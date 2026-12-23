@@ -133,9 +133,9 @@ fn all_review_tabs_preserve_preview_and_expose_real_details_in_both_layouts() {
                 Tab::Ignored => {
                     click(&ctx, &mut app, width, "Explain ignored path build.tmp", 0);
                     assert!(
-                        matches!(&app.dialog,Some(Dialog::Ignored(info)) if info.rule=="*.tmp" && info.origin.contains("line 1"))
+                        matches!(&app.dialog,Some(Dialog::Ignored(info)) if info.rule=="*.tmp" && info.origin.contains("line 1") && info.bypass.is_some())
                     );
-                    click(&ctx, &mut app, width, "Close", 0);
+                    click(&ctx, &mut app, width, "Cancel", 0);
                 }
             }
         }
@@ -1457,4 +1457,186 @@ fn n32_profile_and_tree_controls_end_to_end() {
         }
     }
     assert!(t0.elapsed() < std::time::Duration::from_millis(50));
+}
+
+#[test]
+fn n34_ignored_and_filters_bypass_workflow_end_to_end() {
+    let (ctx, mut app, tmp) = setup();
+    let root = tmp.path();
+    let src = root.join("Projects");
+    let dst = root.join("Backup");
+    fs::create_dir_all(src.join("target")).unwrap();
+    fs::create_dir_all(&dst).unwrap();
+    let gitignore_bytes = b"*.log\ntarget/\n";
+    fs::write(src.join(".gitignore"), gitignore_bytes).unwrap();
+    fs::write(src.join("preview.log"), b"preview-body").unwrap();
+    fs::write(src.join("server.log"), b"server-body").unwrap();
+    fs::write(src.join("target/artifact.bin"), b"ignored-dir-child").unwrap();
+
+    app.preview.pairs[0].source = src.display().to_string();
+    app.preview.pairs[0].destination = dst.display().to_string();
+    app.preview.mode = SyncMode::Update;
+
+    // 1. Compare -> target/ (pruned dir), preview.log, server.log are in Ignored!
+    click(&ctx, &mut app, 1120., "Compare", 0);
+    finish(&ctx, &mut app);
+    assert_eq!(app.preview.totals().ignored, 3);
+    assert_eq!(app.preview.totals().new, 1); // .gitignore only
+
+    // 2. Open Ignored tab (desktop + compact): pruned folder opens Frame 07 (Close only, no bypass!).
+    click(&ctx, &mut app, 760., "Ignored 3", 0);
+    click(&ctx, &mut app, 760., "Explain ignored path target", 0);
+    assert!(
+        matches!(&app.dialog, Some(Dialog::Ignored(info)) if info.bypass.is_none() && info.is_dir)
+    );
+    click(&ctx, &mut app, 760., "Close", 0);
+
+    // 3. Open preview.log -> Frame 28 ("Save bypass in this profile's filters" starts UNCHECKED).
+    //    Cancel leaves comparison and profile untouched.
+    click(&ctx, &mut app, 1120., "Explain ignored path preview.log", 0);
+    assert!(
+        matches!(&app.dialog, Some(Dialog::Ignored(info)) if info.bypass.is_some() && !info.save_in_profile)
+    );
+    click(&ctx, &mut app, 1120., "Cancel", 0);
+    assert!(app.preview.temp_bypasses.is_empty());
+    assert!(app.preview.filters.bypasses.is_empty());
+
+    // 4. One-time bypass: click "Bypass and compare" -> compares again, NO writes on disk until approval!
+    click(&ctx, &mut app, 1120., "Explain ignored path preview.log", 0);
+    click(&ctx, &mut app, 1120., "Bypass and compare", 0);
+    finish(&ctx, &mut app);
+    assert_eq!(app.preview.temp_bypasses.len(), 1);
+    assert!(app.preview.filters.bypasses.is_empty());
+    assert_eq!(app.preview.totals().new, 2); // .gitignore + preview.log
+    assert_eq!(app.preview.totals().ignored, 2); // target/ + server.log
+    assert!(
+        !dst.join("preview.log").exists(),
+        "no writes until approval"
+    );
+
+    // Temporary bypass survives tab switches, then clears on profile switch or a new independent Compare!
+    click(&ctx, &mut app, 1120., "All files 2", 0);
+    assert_eq!(app.preview.temp_bypasses.len(), 1);
+    app.profiles.push(Session::new("Other".into()));
+    app.select(1);
+    app.select(0);
+    assert!(
+        app.preview.temp_bypasses.is_empty(),
+        "profile switch must clear temporary bypasses"
+    );
+
+    // New independent Compare runs without the temporary bypass -> preview.log is ignored again!
+    click(&ctx, &mut app, 1120., "Compare", 0);
+    finish(&ctx, &mut app);
+    assert_eq!(app.preview.totals().ignored, 3);
+    assert_eq!(app.preview.totals().new, 1);
+
+    // 5. Failed save keeps Frame 29 open with inline error!
+    // Create an existing saved profile named "Existing" so saving a conflicting name or failing save can be tested.
+    let existing_profile = app.preview.to_profile("Existing".into());
+    cleansync_api::ProfileStore::open(root)
+        .unwrap()
+        .save(None, &existing_profile)
+        .unwrap();
+    // Mark current unsaved profile with an ID that will collide on duplicate name "Existing":
+    app.profiles[0].id = Some("prof_different_id".into());
+    app.profiles[0].name = "Existing".into();
+    click(&ctx, &mut app, 1120., "Ignored 3", 0);
+    click(&ctx, &mut app, 1120., "Explain ignored path preview.log", 0);
+    click(
+        &ctx,
+        &mut app,
+        1120.,
+        "Save bypass in this profile's filters",
+        0,
+    );
+    click(&ctx, &mut app, 1120., "Save and compare", 0);
+    assert!(
+        matches!(&app.dialog, Some(Dialog::Ignored(info)) if info.error.is_some()),
+        "failed save must keep dialog open with error"
+    );
+    assert!(app.preview.filters.bypasses.is_empty());
+    click(&ctx, &mut app, 1120., "Cancel", 0);
+
+    // 6. Save bypass cleanly on an unsaved profile (prompted for profile name!) -> persists atomically & survives restart!
+    app.profiles[0].id = None;
+    app.profiles[0].name = "Untitled".into();
+    click(&ctx, &mut app, 1120., "Explain ignored path preview.log", 0);
+    click(
+        &ctx,
+        &mut app,
+        1120.,
+        "Save bypass in this profile's filters",
+        0,
+    );
+    if let Some(Dialog::Ignored(info)) = &mut app.dialog {
+        assert!(info.needs_profile_name);
+        info.profile_name = "My Saved Logs".into();
+    }
+    click(&ctx, &mut app, 1120., "Save and compare", 0);
+    finish(&ctx, &mut app);
+    assert_eq!(app.profiles[0].name, "My Saved Logs");
+    assert!(app.profiles[0].id.is_some());
+    assert_eq!(app.preview.filters.bypasses.len(), 1);
+    assert_eq!(app.preview.totals().new, 2);
+    assert!(
+        !dst.join("preview.log").exists(),
+        "still no writes until approval"
+    );
+
+    // 7. Approve & Synchronize -> preview.log copied, server.log untouched, .gitignore byte-identical!
+    click(&ctx, &mut app, 1120., "Synchronize", 0);
+    let nodes = window(&ctx, &mut app, 1120., 560., 1., vec![])
+        .platform_output
+        .accesskit_update
+        .unwrap()
+        .nodes;
+    let modal_idx = nodes
+        .iter()
+        .filter(|(_, n)| n.label() == Some("Synchronize"))
+        .position(|(_, n)| n.bounds().is_some_and(|r| r.y0 > 80.0))
+        .unwrap_or(1);
+    click(&ctx, &mut app, 1120., "Synchronize", modal_idx);
+    scanning::finish_transfer(&ctx, &mut app);
+    assert!(matches!(app.dialog, Some(Dialog::Report(_))));
+    click(&ctx, &mut app, 1120., "Done", 0);
+    assert_eq!(fs::read(dst.join("preview.log")).unwrap(), b"preview-body");
+    assert!(!dst.join("server.log").exists());
+    assert!(!dst.join("target").exists());
+    assert_eq!(fs::read(src.join(".gitignore")).unwrap(), gitignore_bytes);
+
+    // 8. Restart Desktop from the same portable data dir -> saved bypass survives restart & shows in Frame 30 Filters!
+    let (reopened, _) = PortableState::open(root.to_path_buf()).unwrap();
+    let mut app2 = Desktop::new(Ok(reopened));
+    let saved_idx = app2
+        .profiles
+        .iter()
+        .position(|p| p.name == "My Saved Logs")
+        .expect("saved profile persisted");
+    if saved_idx != app2.selected {
+        app2.select(saved_idx);
+    }
+    assert_eq!(app2.preview.filters.bypasses.len(), 1);
+
+    // Frame 30 Filters: stage Remove -> Cancel discards removal!
+    click(&ctx, &mut app2, 1120., "Filters", 0);
+    click(&ctx, &mut app2, 1120., "Remove", 0);
+    click(&ctx, &mut app2, 1120., "Cancel", 0);
+    assert_eq!(
+        app2.preview.filters.bypasses.len(),
+        1,
+        "Cancel must discard staged bypass removal"
+    );
+
+    // Frame 30 Filters: Remove + Apply filters persists removal & shows empty state (Frame 05)!
+    click(&ctx, &mut app2, 1120., "Filters", 0);
+    click(&ctx, &mut app2, 1120., "Remove", 0);
+    click(&ctx, &mut app2, 1120., "Apply filters", 0);
+    assert!(app2.preview.filters.bypasses.is_empty());
+    let reloaded = cleansync_api::ProfileStore::open(root)
+        .unwrap()
+        .get("My Saved Logs")
+        .unwrap();
+    assert!(reloaded.profile.filters.bypasses.is_empty());
+    assert_eq!(fs::read(src.join(".gitignore")).unwrap(), gitignore_bytes);
 }

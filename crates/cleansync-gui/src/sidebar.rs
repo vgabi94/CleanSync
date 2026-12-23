@@ -6,6 +6,7 @@ impl Desktop {
     pub(super) fn select(&mut self, index: usize) {
         self.preview.invalidate();
         self.preview.reset_exclusions();
+        self.preview.clear_temp_bypasses();
         self.preview.tab = sample::Tab::Changes;
         let next = self.profiles[index].draft.take().unwrap_or_else(|| {
             Preview::empty(

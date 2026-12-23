@@ -202,7 +202,13 @@ impl Desktop {
             Dialog::History(_) => "History".into(),
             Dialog::UpdateAvailable(_) => "Update available".into(),
             Dialog::InstallingUpdate(job) => format!("Installing CleanSync {}", job.version),
-            Dialog::Ignored(_) => "Ignored path".into(),
+            Dialog::Ignored(info) => {
+                if info.bypass.is_some() {
+                    "Ignored file".into()
+                } else {
+                    "Ignored path".into()
+                }
+            }
             Dialog::NewProfile(_) => "New profile".into(),
             Dialog::Message(name, _) => name.clone(),
         };
@@ -473,8 +479,56 @@ impl Desktop {
                                 }
                             }
                             close |= ui.button("Cancel").clicked();
-                        } else if let Dialog::Ignored(_) = &view {
-                            close |= ui.button("Close").clicked();
+                        } else if let Dialog::Ignored(info) = &mut view {
+                            if let Some(bypass) = info.bypass.clone() {
+                                let primary_label = if info.save_in_profile {
+                                    "Save and compare"
+                                } else {
+                                    "Bypass and compare"
+                                };
+                                let can_submit = !info.save_in_profile
+                                    || !info.needs_profile_name
+                                    || !info.profile_name.trim().is_empty();
+                                if ui
+                                    .add_enabled(
+                                        can_submit,
+                                        Button::new(
+                                            RichText::new(primary_label).color(Color32::WHITE),
+                                        )
+                                        .fill(Color32::from_rgb(34, 91, 211)),
+                                    )
+                                    .clicked()
+                                {
+                                    if info.save_in_profile {
+                                        let target_name = if info.needs_profile_name {
+                                            info.profile_name.trim().to_owned()
+                                        } else {
+                                            self.profiles[self.selected].name.clone()
+                                        };
+                                        match self.save_profile_with_bypass(target_name, bypass) {
+                                            Ok(()) => {
+                                                close = true;
+                                                self.start_scan_with_bypasses(
+                                                    ctx,
+                                                    Default::default(),
+                                                );
+                                            }
+                                            Err(err) => {
+                                                info.error = Some(err);
+                                            }
+                                        }
+                                    } else {
+                                        if !self.preview.temp_bypasses.contains(&bypass) {
+                                            self.preview.temp_bypasses.push(bypass);
+                                        }
+                                        close = true;
+                                        self.start_scan_with_bypasses(ctx, Default::default());
+                                    }
+                                }
+                                close |= ui.button("Cancel").clicked();
+                            } else {
+                                close |= ui.button("Close").clicked();
+                            }
                         } else if let Dialog::NewProfile(name) = &view {
                             if ui
                                 .add_enabled(!name.trim().is_empty(), Button::new("Create"))

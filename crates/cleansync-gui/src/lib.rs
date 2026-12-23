@@ -454,6 +454,34 @@ impl Desktop {
         }
     }
 
+    fn save_profile_with_bypass(
+        &mut self,
+        name: String,
+        bypass: cleansync_api::FileBypass,
+    ) -> Result<(), String> {
+        let state = self
+            .state
+            .as_ref()
+            .map_err(|e| format!("Portable storage unavailable: {e}"))?;
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("Enter a profile name before saving this bypass.".into());
+        }
+        let mut candidate = self.preview.to_profile(trimmed.to_owned());
+        if !candidate.filters.bypasses.contains(&bypass) {
+            candidate.filters.bypasses.push(bypass.clone());
+        }
+        let store = ProfileStore::open(&state.root).map_err(|e| e.message)?;
+        let saved = store
+            .save(self.profiles[self.selected].id.as_deref(), &candidate)
+            .map_err(|e| e.message)?;
+        let _ = store.record_recent(&saved.id);
+        self.profiles[self.selected].id = Some(saved.id);
+        self.profiles[self.selected].name = saved.profile.name;
+        self.preview.filters.bypasses = saved.profile.filters.bypasses;
+        Ok(())
+    }
+
     fn open_history(&mut self) {
         let Ok(state) = &self.state else { return };
         let runs = HistoryStore::open(&state.root)

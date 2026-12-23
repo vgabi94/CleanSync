@@ -153,6 +153,7 @@ impl Desktop {
             ))
         });
         self.preview.reset_exclusions();
+        self.preview.clear_temp_bypasses();
         self.preview.invalidate();
         match result {
             Ok(record) => {

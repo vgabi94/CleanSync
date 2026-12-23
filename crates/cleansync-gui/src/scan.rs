@@ -1,8 +1,9 @@
 //! Background scan lifetime and indexes for the virtualized desktop table.
 use super::*;
 use cleansync_api::{
-    CancellationToken, CompareProgress, ErrorCode, Exclusion, FolderPair, Profile, RunRequest,
-    ScanEntry, ScanOutcome, ScanProgress, SyncError,
+    CancellationToken, CompareProgress, ErrorCode, Exclusion, FileBypass, FolderPair, Profile,
+    RunRequest, ScanEntry, ScanOutcome, ScanProgress, Side, SyncError, SyncMode,
+    canonical_rule_source,
 };
 use review::ScanView;
 use sample::Tab;
@@ -67,10 +68,30 @@ impl Drop for Job {
 
 impl Desktop {
     pub(super) fn start_scan(&mut self, ctx: &egui::Context, token: CancellationToken) {
+        self.start_scan_internal(ctx, token, false);
+    }
+
+    pub(super) fn start_scan_with_bypasses(
+        &mut self,
+        ctx: &egui::Context,
+        token: CancellationToken,
+    ) {
+        self.start_scan_internal(ctx, token, true);
+    }
+
+    fn start_scan_internal(
+        &mut self,
+        ctx: &egui::Context,
+        token: CancellationToken,
+        keep_temp_bypasses: bool,
+    ) {
         if self.preview.included() == 0 || self.dialog.is_some() {
             return;
         }
         let Ok(state) = &self.state else { return };
+        if !keep_temp_bypasses {
+            self.preview.clear_temp_bypasses();
+        }
         for (i, pair) in self.preview.pairs.iter().enumerate() {
             if !pair.excluded
                 && (pair.source.trim().is_empty() || pair.destination.trim().is_empty())
@@ -96,7 +117,8 @@ impl Desktop {
             .filter_map(|(i, p)| (!p.excluded).then_some(i + 1))
             .collect();
         let base = state.root.clone();
-        let options = state.settings.filter_options(None);
+        let mut options = state.settings.filter_options(None);
+        options.bypasses = self.preview.temp_bypasses.clone();
         self.preview.invalidate();
         self.table.reset_scroll();
         let mut job = Job {
@@ -160,11 +182,13 @@ impl Desktop {
         self.dialog = None;
         if cancelled {
             self.preview.reset_exclusions();
+            self.preview.clear_temp_bypasses();
             return;
         }
         match result {
             Err(error) => {
                 self.preview.reset_exclusions();
+                self.preview.clear_temp_bypasses();
                 let mut message = error.message;
                 if let Some(at) = error.location
                     && let Some(index) = self.preview.pairs.iter().position(|p| p.id == at.pair_id)
@@ -281,15 +305,94 @@ pub(super) fn exclusion(row: &ScanEntry) -> Option<&Exclusion> {
 }
 
 pub(super) struct Explanation {
+    pub pair_label: String,
     pub path: String,
+    pub is_dir: bool,
     pub rule: String,
     pub origin: String,
-    pub source: String,
-    pub destination: String,
+    pub bypass: Option<FileBypass>,
+    pub save_in_profile: bool,
+    pub profile_name: String,
+    pub needs_profile_name: bool,
+    pub error: Option<String>,
+}
+
+pub(super) fn pair_display_name(pair: &FolderPair, pair_number: usize) -> String {
+    pair.left
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("Pair {pair_number}"))
+}
+
+pub(super) fn eligible_file_bypass(
+    pair: &FolderPair,
+    entry: &ScanEntry,
+    is_dir: bool,
+    mode: SyncMode,
+    reason: &Exclusion,
+) -> Option<FileBypass> {
+    if is_dir {
+        return None;
+    }
+    let Exclusion::Rule {
+        pattern, source, ..
+    } = reason
+    else {
+        return None;
+    };
+    if source == std::path::Path::new("filters.include") {
+        return None;
+    }
+    if review::directory(&entry.left) || review::directory(&entry.right) {
+        return None;
+    }
+    let side = if matches!(mode, SyncMode::TwoWay | SyncMode::Custom)
+        && source.starts_with(&pair.right)
+        && !source.starts_with(&pair.left)
+    {
+        Side::Right
+    } else {
+        Side::Left
+    };
+    // A bypass requires the file to exist on the rule's side (never authorize
+    // Mirror deletion of a protected destination counterpart when source is missing).
+    let present_on_rule_side = match side {
+        Side::Left => matches!(entry.left, ScanOutcome::Excluded { .. }),
+        Side::Right => matches!(entry.right, ScanOutcome::Excluded { .. }),
+    };
+    if !present_on_rule_side {
+        return None;
+    }
+    let side_root = match side {
+        Side::Left => &pair.left,
+        Side::Right => &pair.right,
+    };
+    let rule_source = canonical_rule_source(side_root, source);
+    let candidate = FileBypass {
+        pair_id: pair.id,
+        path: entry.key.relative_path.clone(),
+        rule_source,
+        side,
+        pattern: pattern.clone(),
+    };
+    candidate.validate().ok()?;
+    Some(candidate)
 }
 
 impl Explanation {
-    pub fn new(pair: &FolderPair, path: String, reason: &Exclusion) -> Self {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        pair: &FolderPair,
+        pair_number: usize,
+        path: String,
+        is_dir: bool,
+        reason: &Exclusion,
+        bypass: Option<FileBypass>,
+        profile_name: String,
+        needs_profile_name: bool,
+    ) -> Self {
         let (rule, origin) = match reason {
             Exclusion::Rule {
                 pattern,
@@ -308,27 +411,91 @@ impl Explanation {
             Exclusion::NotIncluded => ("No matching include".into(), "Include patterns".into()),
         };
         Self {
+            pair_label: pair_display_name(pair, pair_number),
             path,
+            is_dir,
             rule,
             origin,
-            source: pair.left.display().to_string(),
-            destination: pair.right.display().to_string(),
+            bypass,
+            save_in_profile: false,
+            profile_name,
+            needs_profile_name,
+            error: None,
         }
     }
 
-    pub fn show(&self, ui: &mut Ui) {
-        ui.strong(&self.path);
-        for (name, value) in [
-            ("Matching pattern", &self.rule),
-            ("Rule source", &self.origin),
-            ("Source", &self.source),
-            ("Destination", &self.destination),
-        ] {
-            ui.separator();
-            ui.weak(name);
-            ui.label(value);
+    pub fn show(&mut self, ui: &mut Ui) {
+        let shown_path = if self.is_dir && !self.path.ends_with('/') {
+            format!("{}/", self.path)
+        } else {
+            self.path.clone()
+        };
+        ui.strong(&shown_path);
+        ui.add_space(4.);
+        if self.bypass.is_some() {
+            for (name, value) in [
+                ("Folder pair", self.pair_label.as_str()),
+                ("Matching pattern", self.rule.as_str()),
+                ("Rule file", self.origin.as_str()),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.weak(name);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(value).truncate())
+                            .on_hover_text(value);
+                    });
+                });
+                ui.separator();
+            }
+            let file_name = self.path.rsplit('/').next().unwrap_or(&self.path);
+            ui.add_space(4.);
+            ui.strong(format!("Bypass this rule for {file_name} only."));
+            ui.weak("Other matching files stay ignored. Review changes before syncing.");
+            ui.add_space(6.);
+            if ui
+                .checkbox(
+                    &mut self.save_in_profile,
+                    "Save bypass in this profile's filters",
+                )
+                .changed()
+            {
+                self.error = None;
+            }
+            if self.save_in_profile && self.needs_profile_name {
+                ui.add_space(4.);
+                ui.weak("Name this profile to save the bypass:");
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut self.profile_name)
+                        .hint_text("Profile name")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.ctx()
+                    .accesskit_node_builder(edit.id, |n| n.set_label("Profile name for bypass"));
+                if edit.changed() {
+                    self.error = None;
+                }
+            }
+            if let Some(err) = &self.error {
+                ui.add_space(4.);
+                ui.colored_label(ui.visuals().error_fg_color, err);
+            }
+        } else {
+            for (name, value) in [
+                ("Matching pattern", self.rule.as_str()),
+                ("Rule file", self.origin.as_str()),
+                ("Destination", "Protected"),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.weak(name);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(value).truncate())
+                            .on_hover_text(value);
+                    });
+                });
+                ui.separator();
+            }
+            ui.add_space(4.);
+            ui.weak("Only individual files can bypass a rule.");
         }
-        ui.separator();
-        ui.colored_label(accent(ui), "Protected on both sides");
     }
 }

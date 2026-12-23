@@ -178,6 +178,7 @@ pub struct Node {
 pub struct Review {
     pub report: ComparisonReport,
     pub nodes: Vec<Vec<Node>>,
+    pub ignored_dirs: HashSet<(usize, usize)>,
     pub totals: Totals,
     pub per_pair: Vec<Totals>,
     pub numbers: Vec<usize>,
@@ -198,7 +199,9 @@ impl Review {
         let mut totals = Totals::default();
         let mut per_pair = Vec::new();
         let mut nodes = Vec::new();
-        for (pair, differences) in report.pairs() {
+        let mut ignored_dirs = HashSet::new();
+        for (pair_idx, (pair, differences)) in report.pairs().enumerate() {
+            let folder_pair = &profile.folders[pair_idx];
             let mut list: Vec<Node> = Vec::with_capacity(pair.entries.len());
             let mut dirs = HashMap::new();
             let pair_base = baselines.get(&pair.pair_id);
@@ -217,6 +220,27 @@ impl Review {
                 }
                 let base_entry = pair_base.and_then(|b| b.entries.get(&row.key.relative_path));
                 let (kind, target) = classify_node(row, diff, mode, policy, rules, base_entry);
+                if kind == Kind::Ignored {
+                    let excluded_dir = [&row.left, &row.right]
+                        .into_iter()
+                        .zip([&folder_pair.left, &folder_pair.right])
+                        .any(|(outcome, root)| match outcome {
+                            ScanOutcome::Excluded { exclusion } => {
+                                let by_meta = std::fs::symlink_metadata(root.join(path))
+                                    .is_ok_and(|m| m.is_dir());
+                                let by_pattern = matches!(
+                                    exclusion,
+                                    cleansync_api::Exclusion::Rule { pattern, .. }
+                                        if pattern.ends_with('/')
+                                );
+                                by_meta || by_pattern
+                            }
+                            _ => false,
+                        });
+                    if excluded_dir {
+                        ignored_dirs.insert((pair_idx, j));
+                    }
+                }
                 list.push(Node {
                     parent,
                     kind,
@@ -289,6 +313,7 @@ impl Review {
         Ok(Self {
             report,
             nodes,
+            ignored_dirs,
             totals,
             per_pair,
             numbers,

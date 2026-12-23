@@ -119,8 +119,20 @@ impl Pairs {
                 || self.pairs != app.preview.pairs
                 || respect_diff
             {
+                let prev_pairs = app.preview.pairs.clone();
                 app.profiles[app.selected].name = name.to_owned();
                 app.preview.pairs = std::mem::take(&mut self.pairs);
+                // Invalidate saved bypasses if a pair was removed or had either root replaced,
+                // while carrying them through pair reordering.
+                app.preview.filters.bypasses.retain(|b| {
+                    let Some(curr) = app.preview.pairs.iter().find(|p| p.id == b.pair_id) else {
+                        return false;
+                    };
+                    let Some(prev) = prev_pairs.iter().find(|p| p.id == b.pair_id) else {
+                        return true;
+                    };
+                    curr.source == prev.source && curr.destination == prev.destination
+                });
                 if self.respect_changed {
                     app.preview.filters.respect_gitignore = Some(self.respect_gitignore);
                 }
@@ -169,15 +181,30 @@ pub(super) struct FilterDraft {
     rules: Filters,
     exclusions: String,
     includes: String,
+    pair_labels: std::collections::HashMap<cleansync_api::PairId, String>,
     error: Option<String>,
 }
 
 impl FilterDraft {
-    pub fn new(filters: &Filters) -> Self {
+    pub fn new(filters: &Filters, pairs: &[Pair]) -> Self {
+        let pair_labels = pairs
+            .iter()
+            .enumerate()
+            .map(|(idx, p)| {
+                let name = std::path::Path::new(&p.source)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("Pair {}", idx + 1));
+                (p.id, name)
+            })
+            .collect();
         Self {
             rules: filters.clone(),
             exclusions: filters.exclude.join("\n"),
             includes: filters.include.join("\n"),
+            pair_labels,
             error: None,
         }
     }
@@ -191,7 +218,7 @@ impl FilterDraft {
     pub fn body(&mut self, ui: &mut Ui) {
         ui.weak("Excluded paths are protected on both sides.");
         let respect = self.rules.respect_gitignore.get_or_insert(true);
-        let compact = ui.ctx().content_rect().height() < 550.;
+        let compact = ui.ctx().content_rect().height() < 620.;
         egui::Grid::new(("git filters", compact))
             .num_columns(if compact { 2 } else { 1 })
             .show(ui, |ui| {
@@ -242,6 +269,69 @@ impl FilterDraft {
                 self.error = None;
             }
         });
+        ui.add_space(8.);
+        ui.horizontal(|ui| {
+            ui.strong("Saved bypasses");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let count = self.rules.bypasses.len();
+                let summary = match count {
+                    0 => "None".into(),
+                    1 => "1 file".into(),
+                    n => format!("{n} files"),
+                };
+                ui.weak(summary);
+            });
+        });
+        if self.rules.bypasses.is_empty() {
+            ui.weak("No saved file bypasses.");
+        } else {
+            let mut remove_idx = None;
+            for (idx, bypass) in self.rules.bypasses.iter().enumerate() {
+                let pair_name = self
+                    .pair_labels
+                    .get(&bypass.pair_id)
+                    .map(String::as_str)
+                    .unwrap_or("Pair");
+                let rel = bypass.path.as_path().display().to_string();
+                let label = format!("{pair_name} / {rel}");
+                egui::Frame::new()
+                    .fill(color(ui, 0xf3f7fc, 0x162436))
+                    .corner_radius(5)
+                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.strong(&label);
+                            ui.weak(&bypass.pattern).on_hover_text(&bypass.rule_source);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let btn = ui.add(
+                                        Button::new(
+                                            egui::RichText::new("Remove")
+                                                .font(theme::bold(13.))
+                                                .color(accent(ui)),
+                                        )
+                                        .frame(false),
+                                    );
+                                    tip(
+                                        &btn,
+                                        &format!(
+                                            "Remove bypass for {rel} ({} from {})",
+                                            bypass.pattern, bypass.rule_source
+                                        ),
+                                    );
+                                    if btn.clicked() {
+                                        remove_idx = Some(idx);
+                                    }
+                                },
+                            );
+                        });
+                    });
+            }
+            if let Some(idx) = remove_idx {
+                self.rules.bypasses.remove(idx);
+            }
+        }
     }
 
     pub fn has_error(&self) -> bool {
@@ -272,6 +362,9 @@ impl FilterDraft {
                 app.preview.filters = self.rules.clone();
                 app.preview.invalidate();
                 app.table.reset_scroll();
+                if app.profiles[app.selected].id.is_some() {
+                    app.persist_selected_profile();
+                }
             }
             return true;
         }
