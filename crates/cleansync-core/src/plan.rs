@@ -10,8 +10,8 @@ use uuid::Uuid;
 
 use crate::{
     ComparisonReport, CustomAction, CustomRules, DeletionPolicy, Difference, EntryKind, ErrorCode,
-    ErrorLocation, PairBaseline, PairId, Profile, RelativePath, ScanEntry, ScanOutcome, Side,
-    SyncError, SyncMode, classify_two_way,
+    ErrorLocation, FileBypass, PairBaseline, PairId, Profile, RelativePath, ScanEntry, ScanOutcome,
+    Side, SyncError, SyncMode, classify_two_way,
 };
 
 pub const DEFAULT_PLAN_LIFETIME_S: i64 = 15 * 60;
@@ -114,6 +114,8 @@ pub struct Plan {
     pub warnings: Vec<SyncError>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub detected_renames: Vec<DetectedRename>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applied_bypasses: Vec<FileBypass>,
 }
 
 impl Plan {
@@ -351,6 +353,7 @@ impl Plan {
             requires_approval,
             warnings,
             detected_renames,
+            applied_bypasses: self.applied_bypasses.clone(),
         })
     }
 
@@ -454,6 +457,22 @@ impl Plan {
         for p in &self.profile.filters.exclude {
             feed_str(&mut h, p);
         }
+        h.update(&(self.profile.filters.bypasses.len() as u64).to_le_bytes());
+        for b in &self.profile.filters.bypasses {
+            feed_str(&mut h, &b.pair_id.to_string());
+            feed_str(&mut h, b.path.as_path().to_str().unwrap_or_default());
+            feed_str(&mut h, &b.rule_source);
+            h.update(&[b.side as u8]);
+            feed_str(&mut h, &b.pattern);
+        }
+        h.update(&(self.applied_bypasses.len() as u64).to_le_bytes());
+        for b in &self.applied_bypasses {
+            feed_str(&mut h, &b.pair_id.to_string());
+            feed_str(&mut h, b.path.as_path().to_str().unwrap_or_default());
+            feed_str(&mut h, &b.rule_source);
+            h.update(&[b.side as u8]);
+            feed_str(&mut h, &b.pattern);
+        }
         h.update(&(self.profile.folders.len() as u64).to_le_bytes());
         for pair in &self.profile.folders {
             feed_str(&mut h, &pair.id.to_string());
@@ -511,12 +530,14 @@ impl ComparisonReport {
         let mut items = Vec::new();
         let mut warnings = Vec::new();
         let mut detected_renames = Vec::new();
+        let mut applied_bypasses = Vec::new();
         let mut transfer_bytes = 0u64;
         let mut total_deletes = 0usize;
         let mut total_conflicts = 0usize;
         let mut empty_source_warning = false;
 
         for (pair, diffs) in self.pairs() {
+            applied_bypasses.extend(pair.applied_bypasses.iter().cloned());
             if pair.root_exclusion.is_some() {
                 warnings.push(SyncError {
                     code: ErrorCode::SafetyCheckFailed,
@@ -727,6 +748,8 @@ impl ComparisonReport {
                 || empty_source_warning
                 || large_delete_warning);
 
+        applied_bypasses.sort();
+        applied_bypasses.dedup();
         Ok(Plan {
             plan_id: format!("plan_{}", Uuid::new_v4().simple()),
             expires_at_unix_s: options.now_unix_s.saturating_add(options.lifetime_s.max(1)),
@@ -736,6 +759,7 @@ impl ComparisonReport {
             requires_approval,
             warnings,
             detected_renames,
+            applied_bypasses,
         })
     }
 }

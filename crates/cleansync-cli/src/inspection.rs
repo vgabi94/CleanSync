@@ -6,17 +6,18 @@ use std::{
 use clap::{Args, Subcommand, ValueEnum};
 use cleansync_api::{
     Action, Comparison, ConflictReason, CopyConcurrency, DeletionPolicy, Difference, EntryKind,
-    ErrorCode, Exclusion, FilterOptions, PairId, PortableState, ProfileStore, SCHEMA_VERSION, Side,
-    SyncError, SyncMode,
+    ErrorCode, Exclusion, FileBypass, FilterOptions, PairId, PortableState, ProfileStore,
+    RelativePath, SCHEMA_VERSION, Side, SyncError, SyncMode,
     inspection::{
-        self, ActionFilter, ActionOverride, ApplyPlanInput, CancelJobInput, CompareFilter,
-        CompareInput, CompareItem, CompareResult, ComparisonCounts, ConfigResult, CreatePlanInput,
-        ExecutionResult, ExplainInput, GetPlanInput, GetProfileInput, GetSyncHistoryInput,
-        JobStatusInput, JobStatusResult, JobsListInput, JobsListResult, ListChangesInput,
-        ListProfilesInput, Observation, Overrides, PlanChangesResult, PlanSummary,
-        ProfileDeletedResult, ProfileDetailResult, ProfileListResult, ResolutionChoice,
-        SaveProfileInput, ScanInput, ScanResult, SyncHistoryResult, SyncInput, VerifyInput,
-        VerifyMethod, VerifyResult, approve_plan_cli, create_profile_cli, resolve_plan_cli,
+        self, ActionFilter, ActionOverride, ApplyPlanInput, BypassInput, CancelJobInput,
+        CompareFilter, CompareInput, CompareItem, CompareResult, ComparisonCounts, ConfigResult,
+        CreatePlanInput, ExecutionResult, ExplainInput, GetPlanInput, GetProfileInput,
+        GetSyncHistoryInput, JobStatusInput, JobStatusResult, JobsListInput, JobsListResult,
+        ListChangesInput, ListProfilesInput, Observation, Overrides, PlanChangesResult,
+        PlanSummary, ProfileDeletedResult, ProfileDetailResult, ProfileListResult,
+        ResolutionChoice, SaveProfileInput, ScanInput, ScanResult, SyncHistoryResult, SyncInput,
+        VerifyInput, VerifyMethod, VerifyResult, approve_plan_cli, create_profile_cli,
+        resolve_plan_cli,
     },
     validate_copy_concurrency,
 };
@@ -37,19 +38,99 @@ struct Options {
     /// Add an exclude pattern. Repeat for more patterns.
     #[arg(long)]
     exclude: Vec<String>,
+    /// Bypass one matched ignore rule for a single file (JSON object or PATH::RULE_SOURCE::PATTERN).
+    #[arg(long, value_name = "SPEC")]
+    bypass: Vec<String>,
     /// Cancel after this many seconds. Zero cancels immediately.
     #[arg(long, value_name = "SECONDS")]
     timeout: Option<u32>,
 }
 
-impl From<Options> for Overrides {
-    fn from(value: Options) -> Self {
-        Self {
+fn parse_bypass_spec(raw: &str) -> Result<BypassInput, SyncError> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') {
+        return serde_json::from_str::<BypassInput>(trimmed).map_err(|e| {
+            SyncError::new(
+                ErrorCode::InvalidArguments,
+                format!("Invalid --bypass JSON specification: {e}"),
+            )
+        });
+    }
+    let parts: Vec<&str> = trimmed.split("::").collect();
+    match parts.as_slice() {
+        [path, rule_source, pattern] => Ok(BypassInput {
+            pair_id: None,
+            path: RelativePath::try_from((*path).to_owned())
+                .map_err(|e| SyncError::new(ErrorCode::InvalidArguments, e))?,
+            rule_source: (*rule_source).to_owned(),
+            side: Side::Left,
+            pattern: (*pattern).to_owned(),
+        }),
+        [pair, path, rule_source, pattern] => {
+            let pair_id = pair.parse::<PairId>().map_err(|e| {
+                SyncError::new(
+                    ErrorCode::InvalidArguments,
+                    format!("Invalid pair UUID in --bypass: {e}"),
+                )
+            })?;
+            Ok(BypassInput {
+                pair_id: Some(pair_id),
+                path: RelativePath::try_from((*path).to_owned())
+                    .map_err(|e| SyncError::new(ErrorCode::InvalidArguments, e))?,
+                rule_source: (*rule_source).to_owned(),
+                side: Side::Left,
+                pattern: (*pattern).to_owned(),
+            })
+        }
+        [pair, side, path, rule_source, pattern] => {
+            let pair_id = pair.parse::<PairId>().map_err(|e| {
+                SyncError::new(
+                    ErrorCode::InvalidArguments,
+                    format!("Invalid pair UUID in --bypass: {e}"),
+                )
+            })?;
+            let side = match *side {
+                "left" => Side::Left,
+                "right" => Side::Right,
+                other => {
+                    return Err(SyncError::new(
+                        ErrorCode::InvalidArguments,
+                        format!("Invalid side \"{other}\" in --bypass (expected left or right)"),
+                    ));
+                }
+            };
+            Ok(BypassInput {
+                pair_id: Some(pair_id),
+                path: RelativePath::try_from((*path).to_owned())
+                    .map_err(|e| SyncError::new(ErrorCode::InvalidArguments, e))?,
+                rule_source: (*rule_source).to_owned(),
+                side,
+                pattern: (*pattern).to_owned(),
+            })
+        }
+        _ => Err(SyncError::new(
+            ErrorCode::InvalidArguments,
+            "Invalid --bypass syntax. Expected JSON or PATH::RULE_SOURCE::PATTERN (optionally prefixed with PAIR_ID:: or PAIR_ID::SIDE::).",
+        )),
+    }
+}
+
+impl TryFrom<Options> for Overrides {
+    type Error = SyncError;
+
+    fn try_from(value: Options) -> Result<Self, Self::Error> {
+        let bypass = value
+            .bypass
+            .iter()
+            .map(|spec| parse_bypass_spec(spec))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
             respect_gitignore: (value.gitignore || value.no_gitignore).then_some(value.gitignore),
             include: value.include,
             exclude: value.exclude,
+            bypass,
             timeout: value.timeout,
-        }
+        })
     }
 }
 
@@ -547,6 +628,54 @@ enum ProfileSubcommand {
         profile: String,
         destination: PathBuf,
     },
+    /// Manage saved single-file ignore-rule bypasses on a profile.
+    Bypass {
+        #[command(subcommand)]
+        action: BypassSubcommand,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CliSide {
+    Left,
+    Right,
+}
+
+impl From<CliSide> for Side {
+    fn from(value: CliSide) -> Self {
+        match value {
+            CliSide::Left => Self::Left,
+            CliSide::Right => Self::Right,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum BypassSubcommand {
+    /// Save a file-scoped ignore-rule bypass in a profile's filters.
+    Add {
+        profile: String,
+        #[arg(long)]
+        pair_id: Option<PairId>,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        rule_source: String,
+        #[arg(long)]
+        pattern: String,
+        #[arg(long, value_enum, default_value = "left")]
+        side: CliSide,
+    },
+    /// Remove a saved file-scoped ignore-rule bypass from a profile's filters.
+    Remove {
+        profile: String,
+        #[arg(long)]
+        pair_id: Option<PairId>,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        pattern: Option<String>,
+    },
 }
 
 #[derive(Args)]
@@ -615,7 +744,7 @@ pub fn run(command: Command, data_dir: PathBuf, options: FilterOptions) -> Resul
                 exclude_pairs: scan.exclude_pair.into_iter().collect(),
                 limit: scan.limit,
                 cursor: scan.cursor,
-                overrides: scan.options.into(),
+                overrides: scan.options.try_into()?,
             };
             runtime.block_on(inspection::run(
                 input.overrides.timeout,
@@ -637,7 +766,7 @@ pub fn run(command: Command, data_dir: PathBuf, options: FilterOptions) -> Resul
                 filter: compare.filter.map(Into::into),
                 limit: compare.limit,
                 cursor: compare.cursor,
-                overrides: compare.options.into(),
+                overrides: compare.options.try_into()?,
             };
             runtime.block_on(inspection::run(
                 input.overrides.timeout,
@@ -658,7 +787,7 @@ pub fn run(command: Command, data_dir: PathBuf, options: FilterOptions) -> Resul
                 method: verify.method.into(),
                 limit: verify.limit,
                 cursor: verify.cursor,
-                overrides: verify.options.into(),
+                overrides: verify.options.try_into()?,
             };
             runtime.block_on(inspection::run(
                 input.overrides.timeout,
@@ -675,7 +804,7 @@ pub fn run(command: Command, data_dir: PathBuf, options: FilterOptions) -> Resul
                 path: explain.path,
                 root: explain.root,
                 directory: explain.directory,
-                overrides: explain.options.into(),
+                overrides: explain.options.try_into()?,
             };
             runtime.block_on(inspection::run(
                 input.overrides.timeout,
@@ -700,7 +829,7 @@ pub fn run(command: Command, data_dir: PathBuf, options: FilterOptions) -> Resul
                     confirm_deletions: None,
                     custom_rules: None,
                     resolutions: Vec::new(),
-                    overrides: plan.options.into(),
+                    overrides: plan.options.try_into()?,
                 };
                 runtime.block_on(inspection::run(
                     input.overrides.timeout,
@@ -789,7 +918,7 @@ pub fn run(command: Command, data_dir: PathBuf, options: FilterOptions) -> Resul
                 copy_concurrency,
                 verify_after_copy: sync.verify.then_some(true),
                 allow_permanent: sync.allow_permanent,
-                overrides: sync.options.into(),
+                overrides: sync.options.try_into()?,
             };
             runtime.block_on(inspection::run(
                 input.overrides.timeout,
@@ -906,6 +1035,71 @@ pub fn run(command: Command, data_dir: PathBuf, options: FilterOptions) -> Resul
                     .execute(&data_dir)
                     .map(|result| Body::ProfileDetail { result })
             }
+            ProfileSubcommand::Bypass { action } => match action {
+                BypassSubcommand::Add {
+                    profile,
+                    pair_id,
+                    path,
+                    rule_source,
+                    pattern,
+                    side,
+                } => {
+                    let store = ProfileStore::open(&data_dir)?;
+                    let mut saved = store.get(&profile)?;
+                    let pair_id = match pair_id {
+                        Some(id) => id,
+                        None if saved.profile.folders.len() == 1 => saved.profile.folders[0].id,
+                        None => {
+                            return Err(SyncError::new(
+                                ErrorCode::InvalidArguments,
+                                "--pair-id is required for a multi-pair profile",
+                            ));
+                        }
+                    };
+                    let rel = RelativePath::try_from(path)
+                        .map_err(|e| SyncError::new(ErrorCode::InvalidArguments, e))?;
+                    let bypass = FileBypass {
+                        pair_id,
+                        path: rel,
+                        rule_source,
+                        side: side.into(),
+                        pattern,
+                    };
+                    bypass.validate()?;
+                    if !saved.profile.filters.bypasses.contains(&bypass) {
+                        saved.profile.filters.bypasses.push(bypass);
+                    }
+                    SaveProfileInput {
+                        profile_id: Some(saved.id),
+                        profile: saved.profile,
+                    }
+                    .execute_cli(&data_dir)
+                    .map(|result| Body::ProfileDetail { result })
+                }
+                BypassSubcommand::Remove {
+                    profile,
+                    pair_id,
+                    path,
+                    pattern,
+                } => {
+                    let store = ProfileStore::open(&data_dir)?;
+                    let mut saved = store.get(&profile)?;
+                    let rel = RelativePath::try_from(path)
+                        .map_err(|e| SyncError::new(ErrorCode::InvalidArguments, e))?;
+                    saved.profile.filters.bypasses.retain(|b| {
+                        let pair_match = pair_id.is_none_or(|id| b.pair_id == id);
+                        let path_match = b.path == rel;
+                        let pat_match = pattern.as_ref().is_none_or(|p| &b.pattern == p);
+                        !(pair_match && path_match && pat_match)
+                    });
+                    SaveProfileInput {
+                        profile_id: Some(saved.id),
+                        profile: saved.profile,
+                    }
+                    .execute_cli(&data_dir)
+                    .map(|result| Body::ProfileDetail { result })
+                }
+            },
         },
         Command::History(cmd) => match cmd.subcommand {
             HistorySubcommand::List { profile, limit } => GetSyncHistoryInput { profile, limit }

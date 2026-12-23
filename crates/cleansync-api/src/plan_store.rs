@@ -407,6 +407,31 @@ impl PlanStore {
                 });
             }
 
+            let mut planned_bypasses: Vec<_> = plan
+                .applied_bypasses
+                .iter()
+                .filter(|b| b.pair_id == pair.pair_id)
+                .cloned()
+                .collect();
+            planned_bypasses.sort();
+            planned_bypasses.dedup();
+            let mut live_bypasses = pair.applied_bypasses.clone();
+            live_bypasses.sort();
+            live_bypasses.dedup();
+            if live_bypasses != planned_bypasses {
+                return Err(SyncError {
+                    code: ErrorCode::StalePlan,
+                    message: format!(
+                        "Ignore rules or file bypasses changed since plan {plan_id} was created"
+                    ),
+                    location: Some(ErrorLocation {
+                        pair_id: pair.pair_id,
+                        side: None,
+                        relative_path: None,
+                    }),
+                });
+            }
+
             for live in &pair.entries {
                 let Some(expected) = expected_for_pair.get(&live.key.relative_path) else {
                     return Err(SyncError {

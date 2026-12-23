@@ -33,19 +33,20 @@ pub use copy::{
     CopyBackend, CopyOptions, CopyReport, OsCopyBackend, STAGING_PREFIX, StagedFile,
     VolumeIdentity, cleanup_staging_files, execute_copies, preflight_destinations,
 };
-pub use filter::{DirectoryFilter, FilterDecision, FilterOptions};
+pub use filter::{DirectoryFilter, FilterDecision, FilterOptions, canonical_rule_source};
 pub use job::{CancellationToken, ErrorCode, ErrorLocation, SyncError};
 pub use plan::{
     Action, DEFAULT_PLAN_LIFETIME_S, DetectedRename, LARGE_DELETE_WARNING_THRESHOLD,
     OperationCounts, Plan, PlanItem, PlanOptions,
 };
 pub use profile::{
-    Comparison, CopyConcurrency, CustomAction, CustomRules, DeletionPolicy, Filters, FolderPair,
-    PairId, Performance, Profile, Safety, SyncMode, resolve_lock_path, resolved_paths_overlap,
-    roots_overlap,
+    Comparison, CopyConcurrency, CustomAction, CustomRules, DeletionPolicy, FileBypass, Filters,
+    FolderPair, PairId, Performance, Profile, Safety, SyncMode, resolve_lock_path,
+    resolved_paths_overlap, roots_overlap,
 };
 pub use remove::{OsTrashAdapter, RemoveOptions, RemoveReport, TrashAdapter, execute_deletions};
 pub use scan::{
-    CompleteScan, EntryKey, EntryKind, Exclusion, FileState, PairScan, RelativePath, ScanEntry,
-    ScanOutcome, ScanProgress, ScanReport, Side, explain_path, scan_folder,
+    CompleteScan, EntryKey, EntryKind, Exclusion, ExplainDetails, FileState, PairScan,
+    RelativePath, ScanEntry, ScanOutcome, ScanProgress, ScanReport, Side, explain_path,
+    explain_path_detailed, scan_folder,
 };

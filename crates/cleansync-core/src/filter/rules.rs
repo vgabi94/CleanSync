@@ -16,8 +16,10 @@ use crate::{ErrorCode, Exclusion, SyncError};
 #[derive(Debug)]
 pub(super) struct Rules {
     source: PathBuf,
+    profile: bool,
     matcher: Gitignore,
     origins: HashMap<String, (NonZeroUsize, String)>,
+    lines: Vec<(NonZeroUsize, String)>,
 }
 
 impl Rules {
@@ -29,6 +31,7 @@ impl Rules {
         let mut builder = GitignoreBuilder::new(".");
         builder.allow_unclosed_class(!profile);
         let mut origins = HashMap::new();
+        let mut raw_lines = Vec::new();
         let code = if profile {
             ErrorCode::InvalidArguments
         } else {
@@ -61,15 +64,22 @@ impl Rules {
                 pattern.trim_end_matches(' ').to_owned(),
                 (number, line.to_owned()),
             );
+            raw_lines.push((number, line.to_owned()));
         }
         let matcher = builder
             .build()
             .map_err(|e| SyncError::new(code, format!("{}: {e}", source.display())))?;
         Ok(Self {
             source: source.to_owned(),
+            profile,
             matcher,
             origins,
+            lines: raw_lines,
         })
+    }
+
+    pub fn source(&self) -> &Path {
+        &self.source
     }
 
     pub fn empty(&self) -> bool {
@@ -84,6 +94,53 @@ impl Rules {
             return Match::None;
         };
         let (line, pattern) = &self.origins[glob.original().trim_end_matches(' ')];
+        let reason = Exclusion::Rule {
+            pattern: pattern.clone(),
+            source: self.source.clone(),
+            line: *line,
+        };
+        if found.is_ignore() {
+            Match::Ignore(reason)
+        } else {
+            Match::Whitelist(reason)
+        }
+    }
+
+    /// Re-evaluate this rule list while omitting only exact bypassed patterns,
+    /// preserving original 1-based line numbers and Git evaluation order.
+    pub fn matched_skipping(
+        &self,
+        path: &Path,
+        is_dir: bool,
+        skip_patterns: &[&str],
+    ) -> Match<Exclusion> {
+        if skip_patterns.is_empty() {
+            return self.matched(path, is_dir);
+        }
+        let mut builder = GitignoreBuilder::new(".");
+        builder.allow_unclosed_class(!self.profile);
+        let _ = builder.case_insensitive(cfg!(any(windows, target_os = "macos")));
+        let mut origins = HashMap::new();
+        for (number, line) in &self.lines {
+            if skip_patterns.contains(&line.as_str()) {
+                continue;
+            }
+            let pattern = escape_braces(line);
+            if builder.add_line(None, &pattern).is_ok() {
+                origins.insert(
+                    pattern.trim_end_matches(' ').to_owned(),
+                    (*number, line.clone()),
+                );
+            }
+        }
+        let Ok(matcher) = builder.build() else {
+            return self.matched(path, is_dir);
+        };
+        let found = matcher.matched(path, is_dir);
+        let Some(glob) = found.inner() else {
+            return Match::None;
+        };
+        let (line, pattern) = &origins[glob.original().trim_end_matches(' ')];
         let reason = Exclusion::Rule {
             pattern: pattern.clone(),
             source: self.source.clone(),

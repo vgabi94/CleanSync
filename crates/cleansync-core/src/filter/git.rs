@@ -6,8 +6,8 @@ use std::{
 
 use ignore::{Match, gitignore::gitconfig_excludes_path};
 
-use super::{FilterOptions, Rules};
-use crate::{ErrorCode, Exclusion, Filters, Side, SyncError, profile::resolved_path};
+use super::{FilterOptions, Rules, canonical_rule_source};
+use crate::{ErrorCode, Exclusion, FileBypass, Filters, Side, SyncError, profile::resolved_path};
 
 #[derive(Debug)]
 struct Layer {
@@ -24,6 +24,7 @@ pub(super) enum Selection {
 #[derive(Clone, Debug)]
 pub(super) struct GitTree {
     pub side: Side,
+    selection_root: PathBuf,
     dir: PathBuf,
     layers: Vec<Arc<Layer>>,
     // The counterpart can be absent, a file or a link. Keep applying its
@@ -68,6 +69,7 @@ impl GitTree {
         let base = repo.unwrap_or(root);
         let mut tree = Self {
             side,
+            selection_root: root.to_owned(),
             dir: base.to_owned(),
             layers: Vec::new(),
             can_descend: true,
@@ -160,6 +162,68 @@ impl GitTree {
             return None;
         }
         self.exclusion(&self.dir.join(name), is_dir)
+    }
+
+    pub fn check_with_bypasses(
+        &self,
+        name: &str,
+        is_dir: bool,
+        bypasses: &[&FileBypass],
+        applied: &mut Vec<FileBypass>,
+    ) -> Option<Exclusion> {
+        if self.layers.is_empty() {
+            return None;
+        }
+        let path = self.dir.join(name);
+        if is_dir || bypasses.is_empty() {
+            return self.exclusion(&path, is_dir);
+        }
+        for layer in self.layers.iter().rev() {
+            let relative = path
+                .strip_prefix(&layer.base)
+                .expect("rule scope is an ancestor");
+            match layer.rules.matched(relative, false) {
+                Match::Ignore(reason) => {
+                    if let Exclusion::Rule { ref pattern, .. } = reason {
+                        let source_id =
+                            canonical_rule_source(&self.selection_root, layer.rules.source());
+                        let matching: Vec<&FileBypass> = bypasses
+                            .iter()
+                            .copied()
+                            .filter(|b| {
+                                b.side == self.side
+                                    && b.rule_source == source_id
+                                    && b.pattern == *pattern
+                            })
+                            .collect();
+                        if !matching.is_empty() {
+                            for b in &matching {
+                                if !applied.contains(b) {
+                                    applied.push((*b).clone());
+                                }
+                            }
+                            let skip_patterns: Vec<&str> = bypasses
+                                .iter()
+                                .filter(|b| b.side == self.side && b.rule_source == source_id)
+                                .map(|b| b.pattern.as_str())
+                                .collect();
+                            match layer
+                                .rules
+                                .matched_skipping(relative, false, &skip_patterns)
+                            {
+                                Match::Ignore(rem) => return Some(rem),
+                                Match::Whitelist(_) => return None,
+                                Match::None => continue,
+                            }
+                        }
+                    }
+                    return Some(reason);
+                }
+                Match::Whitelist(_) => return None,
+                Match::None => {}
+            }
+        }
+        None
     }
 
     pub fn child(&self, name: &str, read_nested_rules: bool) -> Result<Self, SyncError> {

@@ -3,6 +3,45 @@
   "description": "Compare two folders or a TOML profile without modifying either side. Returns summary counts by default. Set limit and optional filter for sorted differences. Continue with next_cursor and limit. Each page rescans and rechecks.",
   "inputSchema": {
     "$defs": {
+      "BypassInput": {
+        "additionalProperties": false,
+        "properties": {
+          "pair_id": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pair UUID (required for multi-pair profiles; optional for single-pair requests)."
+          },
+          "path": {
+            "$ref": "#/$defs/RelativePath",
+            "description": "Normalized slash-separated relative path to one regular file."
+          },
+          "pattern": {
+            "description": "Exact matching pattern text from the rule (e.g. \"*.log\").",
+            "type": "string"
+          },
+          "rule_source": {
+            "description": "Rule origin identifier (e.g. \".gitignore\", \"sub/.gitignore\", or \"filters.exclude\").",
+            "type": "string"
+          },
+          "side": {
+            "$ref": "#/$defs/Side",
+            "default": "left",
+            "description": "Which side's rule matched (defaults to left)."
+          }
+        },
+        "required": [
+          "path",
+          "rule_source",
+          "pattern"
+        ],
+        "type": "object"
+      },
       "CompareFilter": {
         "oneOf": [
           {
@@ -36,11 +75,30 @@
         "description": "Generated once when a pair is added. Reordering or editing its roots keeps this ID.",
         "format": "uuid",
         "type": "string"
+      },
+      "RelativePath": {
+        "description": "Canonical slash-separated wire path, always relative to a folder pair.\nThis lexical check cannot detect symlinks or replace filesystem revalidation.",
+        "type": "string"
+      },
+      "Side": {
+        "enum": [
+          "left",
+          "right"
+        ],
+        "type": "string"
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
     "properties": {
+      "bypass": {
+        "default": [],
+        "description": "Temporary one-run file-scoped ignore-rule bypasses (never persisted).",
+        "items": {
+          "$ref": "#/$defs/BypassInput"
+        },
+        "type": "array"
+      },
       "cursor": {
         "description": "Resume with next_cursor and the same inputs, including a limit.",
         "type": [

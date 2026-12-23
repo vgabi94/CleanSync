@@ -1323,6 +1323,12 @@
     "Explanation": {
       "type": "object",
       "properties": {
+        "applied_bypasses": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileBypass"
+          }
+        },
         "exclusion": {
           "anyOf": [
             {
@@ -1381,9 +1387,45 @@
         "error"
       ]
     },
+    "FileBypass": {
+      "description": "Exact single-file exception skipping one matched ignore rule within one pair.",
+      "type": "object",
+      "properties": {
+        "pair_id": {
+          "$ref": "#/$defs/PairId"
+        },
+        "path": {
+          "$ref": "#/$defs/RelativePath"
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "rule_source": {
+          "type": "string"
+        },
+        "side": {
+          "$ref": "#/$defs/Side",
+          "default": "left"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "pair_id",
+        "path",
+        "rule_source",
+        "side",
+        "pattern"
+      ]
+    },
     "Filters": {
       "type": "object",
       "properties": {
+        "bypasses": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileBypass"
+          }
+        },
         "exclude": {
           "type": "array",
           "default": [],
@@ -2004,6 +2046,12 @@
       "properties": {
         "action_digest": {
           "type": "string"
+        },
+        "applied_bypasses": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileBypass"
+          }
         },
         "approved": {
           "type": "boolean"

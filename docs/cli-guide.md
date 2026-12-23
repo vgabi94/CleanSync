@@ -20,6 +20,7 @@ Stdout carries machine output only; diagnostics and plain-text errors go to stde
 cleansync scan ./source --summary --json
 cleansync scan ./source --limit 50 --cursor <CURSOR> --json
 cleansync explain --root ./source node_modules/package.json --json
+cleansync explain --root ./source preview.log --bypass 'preview.log::.gitignore::*.log' --json
 cleansync compare ./source ./backup --method blake3 --filter differences --limit 50 --json
 cleansync verify ./source ./backup --method blake3 --json
 ```
@@ -40,6 +41,8 @@ cleansync profile create "Projects" /data/src /data/dst --mode update --copy-con
 cleansync profile list --json
 cleansync profile show "Projects" --json
 cleansync profile update "Projects" --rename "Projects Backup" --copy-concurrency 4
+cleansync profile bypass add "Projects Backup" --path preview.log --rule-source .gitignore --pattern "*.log"
+cleansync profile bypass remove "Projects Backup" --path preview.log
 cleansync profile duplicate "Projects Backup" "Projects Copy"
 cleansync profile export "Projects Backup" ./projects-backup.toml
 cleansync profile import ./projects-backup.toml

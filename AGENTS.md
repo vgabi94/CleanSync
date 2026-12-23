@@ -36,7 +36,7 @@ For read-only installation locations, pass `--data-dir` with an absolute writabl
 - **No self-escalation:** MCP tools cannot edit `settings.toml`, expand their own permissions, or approve their own restricted plans. Only a human using the desktop UI or CLI (`cleansync plan approve`) can grant approvals or update `[mcp]` permissions.
 - **Live policy rechecks:** Policy is reloaded from `settings.toml` on every write request, including plans created before a policy change.
 - **Audit trail:** Every MCP tool invocation (allowed or denied) is appended to `<data-dir>/logs/mcp-audit.jsonl`.
-- **Protected paths:** `.gitignore` rules are respected by default. Ignored paths are protected on both sides and are never deleted in Mirror mode.
+- **Protected paths & file bypasses:** `.gitignore` rules are respected by default. Ignored paths are protected on both sides and are never deleted in Mirror mode. Single-file bypasses (temporary `bypass` overrides or saved `filters.bypasses`) require `mcp.allow_disable_gitignore = true` (and `mcp.allow_profile_changes = true` to persist) and are rechecked live at plan creation and execution; a saved profile never elevates agent permissions.
 
 ## Standard Agent Workflow
 

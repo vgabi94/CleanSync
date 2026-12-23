@@ -34,9 +34,29 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CancellationToken, ErrorCode, Exclusion, FilterOptions, Filters, PairId, Profile, RelativePath,
-    RunRequest, SCHEMA_VERSION, SyncError,
+    CancellationToken, ErrorCode, Exclusion, FileBypass, FilterOptions, Filters, FolderPair,
+    PairId, Profile, RelativePath, RunRequest, SCHEMA_VERSION, Side, SyncError,
 };
+
+fn default_bypass_side() -> Side {
+    Side::Left
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BypassInput {
+    /// Pair UUID (required for multi-pair profiles; optional for single-pair requests).
+    pub pair_id: Option<PairId>,
+    /// Normalized slash-separated relative path to one regular file.
+    pub path: RelativePath,
+    /// Rule origin identifier (e.g. ".gitignore", "sub/.gitignore", or "filters.exclude").
+    pub rule_source: String,
+    /// Which side's rule matched (defaults to left).
+    #[serde(default = "default_bypass_side")]
+    pub side: Side,
+    /// Exact matching pattern text from the rule (e.g. "*.log").
+    pub pattern: String,
+}
 
 #[derive(Default, Deserialize, JsonSchema)]
 pub struct Overrides {
@@ -48,6 +68,9 @@ pub struct Overrides {
     /// Additional ordered exclude patterns, one per element.
     #[serde(default)]
     pub exclude: Vec<String>,
+    /// Temporary one-run file-scoped ignore-rule bypasses (never persisted).
+    #[serde(default)]
+    pub bypass: Vec<BypassInput>,
     /// Cooperative timeout in seconds. Zero cancels immediately.
     pub timeout: Option<u32>,
 }
@@ -94,6 +117,8 @@ pub struct Explanation {
     pub respect_gitignore: bool,
     pub ignored: bool,
     pub exclusion: Option<Exclusion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applied_bypasses: Vec<FileBypass>,
 }
 
 fn invalid(message: impl Into<String>) -> SyncError {
@@ -123,11 +148,65 @@ fn absolute(path: &Path) -> Result<PathBuf, SyncError> {
 }
 
 impl Overrides {
-    fn apply(self, options: &mut FilterOptions, filters: &mut Filters) {
+    pub(crate) fn apply_for_pairs(
+        self,
+        pairs: &[FolderPair],
+        options: &mut FilterOptions,
+        filters: &mut Filters,
+    ) -> Result<(), SyncError> {
         options.respect_gitignore = self.respect_gitignore.or(options.respect_gitignore);
         filters.include.extend(self.include);
         filters.exclude.extend(self.exclude);
+        for item in self.bypass {
+            let pair_id = match item.pair_id {
+                Some(id) => {
+                    if !pairs.is_empty() && !pairs.iter().any(|p| p.id == id) {
+                        return Err(invalid(format!(
+                            "File bypass references unknown folder pair {id}"
+                        )));
+                    }
+                    id
+                }
+                None if pairs.len() == 1 => pairs[0].id,
+                None if pairs.is_empty() => FolderPair::new("", "").id,
+                None => {
+                    return Err(invalid(
+                        "pair_id is required when specifying a file bypass on a multi-pair profile",
+                    ));
+                }
+            };
+            let bypass = FileBypass {
+                pair_id,
+                path: item.path,
+                rule_source: item.rule_source,
+                side: item.side,
+                pattern: item.pattern,
+            };
+            bypass.validate()?;
+            options.bypasses.push(bypass);
+        }
+        Ok(())
     }
+}
+
+/// Check whether a saved/external TOML profile file contains saved file bypasses.
+pub fn profile_has_bypasses(data_dir: Option<&Path>, profile_arg: Option<&Path>) -> bool {
+    let Some(file) = profile_arg else {
+        return false;
+    };
+    let resolved = match data_dir {
+        Some(dir) => crate::ProfileStore::resolve_arg(dir, file)
+            .map(|(p, _)| p)
+            .ok(),
+        None => absolute(file).ok(),
+    };
+    let Some(path) = resolved else {
+        return false;
+    };
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| Profile::from_toml(&text).ok())
+        .is_some_and(|p| !p.filters.bypasses.is_empty())
 }
 
 impl ScanInput {
@@ -151,7 +230,9 @@ impl ScanInput {
             (Some(path), None) if self.exclude_pairs.is_empty() => {
                 let root = absolute(&path)?;
                 let mut filters = Filters::default();
-                self.overrides.apply(&mut options, &mut filters);
+                let single = FolderPair::new(&root, &root);
+                self.overrides
+                    .apply_for_pairs(&[single], &mut options, &mut filters)?;
                 let (pair, progress) =
                     cleansync_core::scan_folder(&root, &filters, &options, cancel)
                         .map_err(single_error)?;
@@ -183,7 +264,11 @@ impl ScanInput {
                 }
                 let mut profile =
                     Profile::from_toml(&fs::read_to_string(&file).map_err(unavailable)?)?;
-                self.overrides.apply(&mut options, &mut profile.filters);
+                self.overrides.apply_for_pairs(
+                    &profile.folders,
+                    &mut options,
+                    &mut profile.filters,
+                )?;
                 let request = RunRequest {
                     profile,
                     excluded_pairs: self.exclude_pairs,
@@ -243,18 +328,29 @@ impl ExplainInput {
         let normalized: PathBuf = relative.iter().filter(|part| *part != ".").collect();
         let path = RelativePath::from_native(&normalized).map_err(invalid)?;
         let mut filters = Filters::default();
-        self.overrides.apply(&mut options, &mut filters);
-        let exclusion =
-            cleansync_core::explain_path(&root, &path, self.directory, &filters, &options, cancel)
-                .map_err(single_error)?;
+        let single = FolderPair::new(&root, &root);
+        let pair_id = single.id;
+        self.overrides
+            .apply_for_pairs(&[single], &mut options, &mut filters)?;
+        let details = cleansync_core::explain_path_detailed(
+            &root,
+            &path,
+            self.directory,
+            Some(pair_id),
+            &filters,
+            &options,
+            cancel,
+        )
+        .map_err(single_error)?;
         cancel.check()?;
         bounded(Explanation {
             schema_version: SCHEMA_VERSION,
             root,
             path,
             respect_gitignore: filters.respects_gitignore(&options),
-            ignored: exclusion.is_some(),
-            exclusion,
+            ignored: details.exclusion.is_some(),
+            exclusion: details.exclusion,
+            applied_bypasses: details.applied_bypasses,
         })
     }
 }

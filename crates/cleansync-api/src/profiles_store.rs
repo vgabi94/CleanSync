@@ -97,11 +97,47 @@ impl ProfileStore {
 
     /// Save a new or existing profile atomically. Passing an existing `id`
     /// preserves its stable profile ID across renames so history stays attached.
+    /// Existing file bypasses whose pair root was replaced are automatically invalidated.
     pub fn save(&self, id: Option<&str>, profile: &Profile) -> Result<SavedProfile, SyncError> {
         profile.validate()?;
-        let toml = profile.to_toml()?;
         let _lock = self.lock()?;
         let mut index = self.read_or_discover_locked()?;
+
+        let mut profile = profile.clone();
+        // Identify any existing stored profile being updated so replaced pair
+        // roots automatically invalidate previously saved bypasses for that pair.
+        let prev_entry = if let Some(existing_id) = id {
+            index.entries.iter().find(|e| e.id == existing_id)
+        } else {
+            index
+                .entries
+                .iter()
+                .find(|e| e.name.eq_ignore_ascii_case(&profile.name))
+        };
+        if let Some(prev) = prev_entry
+            && let Ok(text) = fs::read_to_string(self.dir.join(&prev.filename))
+            && let Ok(prev_profile) = Profile::from_toml(&text)
+        {
+            let changed_pairs: std::collections::HashSet<_> = prev_profile
+                .folders
+                .iter()
+                .filter(|old| {
+                    profile
+                        .folders
+                        .iter()
+                        .find(|curr| curr.id == old.id)
+                        .is_some_and(|curr| curr.left != old.left || curr.right != old.right)
+                })
+                .map(|old| old.id)
+                .collect();
+            if !changed_pairs.is_empty() {
+                profile.filters.bypasses.retain(|b| {
+                    !changed_pairs.contains(&b.pair_id)
+                        || !prev_profile.filters.bypasses.contains(b)
+                });
+            }
+        }
+        let toml = profile.to_toml()?;
 
         // Check duplicate name collision with a different profile ID.
         if let Some(other) = index
@@ -127,7 +163,7 @@ impl ProfileStore {
             return Ok(SavedProfile {
                 id: existing_id,
                 path,
-                profile: profile.clone(),
+                profile,
             });
         }
 
@@ -142,7 +178,7 @@ impl ProfileStore {
             return Ok(SavedProfile {
                 id: out_id,
                 path,
-                profile: profile.clone(),
+                profile,
             });
         }
 
@@ -159,7 +195,7 @@ impl ProfileStore {
         Ok(SavedProfile {
             id: new_id,
             path,
-            profile: profile.clone(),
+            profile,
         })
     }
 
@@ -188,11 +224,21 @@ impl ProfileStore {
         let src = self.get(name_or_id)?;
         let mut copy = src.profile;
         copy.name = new_name.trim().to_owned();
+        let mut id_map = std::collections::HashMap::new();
         copy.folders = copy
             .folders
             .into_iter()
-            .map(|p| FolderPair::new(p.left, p.right))
+            .map(|p| {
+                let fresh = FolderPair::new(p.left, p.right);
+                id_map.insert(p.id, fresh.id);
+                fresh
+            })
             .collect();
+        for bypass in &mut copy.filters.bypasses {
+            if let Some(&new_id) = id_map.get(&bypass.pair_id) {
+                bypass.pair_id = new_id;
+            }
+        }
         self.save(None, &copy)
     }
 

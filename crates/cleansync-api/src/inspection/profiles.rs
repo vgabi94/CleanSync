@@ -164,10 +164,14 @@ impl SaveProfileInput {
     }
 
     pub fn execute_mcp(self, data_dir: &Path) -> Result<ProfileDetailResult, SyncError> {
-        // Reload live MCP policy from settings.toml: profile edits are denied by default!
+        // Reload live MCP policy from settings.toml: profile edits are denied by default,
+        // and persisting file bypasses also requires explicit filter-override permission.
         let policy = PortableState::load_mcp_policy(data_dir)
             .map_err(|e| SyncError::new(ErrorCode::PermissionDenied, e.to_string()))?;
         policy.check_profile_change()?;
+        if !self.profile.filters.bypasses.is_empty() {
+            policy.check_filter_override(true, false)?;
+        }
         self.execute_cli(data_dir)
     }
 }

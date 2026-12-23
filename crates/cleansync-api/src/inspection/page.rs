@@ -238,6 +238,7 @@ fn byte_budget_splits_pages_without_dropping_long_paths() {
         root_exclusion: None,
         entries,
         errors: vec![],
+        applied_bypasses: vec![],
     };
     let get = |cursor| {
         Page::new(Some(200), cursor)

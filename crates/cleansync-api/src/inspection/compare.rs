@@ -233,7 +233,9 @@ fn run_comparison(
                 performance: Performance::default(),
                 custom_rules: None,
             };
-            spec.overrides.apply(&mut options, &mut profile.filters);
+            spec.overrides
+                .apply_for_pairs(&profile.folders, &mut options, &mut profile.filters)
+                .map_err(single_error)?;
             profile.validate().map_err(single_error)?;
             let respect = profile.filters.respects_gitignore(&options);
             let request = RunRequest {
@@ -269,7 +271,8 @@ fn run_comparison(
             if let Some(method) = spec.method {
                 profile.comparison = method;
             }
-            spec.overrides.apply(&mut options, &mut profile.filters);
+            spec.overrides
+                .apply_for_pairs(&profile.folders, &mut options, &mut profile.filters)?;
             let respect = profile.filters.respects_gitignore(&options);
             let request = RunRequest {
                 profile,

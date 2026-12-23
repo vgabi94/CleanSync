@@ -241,6 +241,13 @@ impl ApplyPlanInput {
         }
         let now_s = now_unix_s();
         if self.dry_run {
+            let policy = crate::PortableState::load_mcp_policy(data_dir)
+                .map_err(|e| SyncError::new(ErrorCode::PermissionDenied, e.to_string()))?;
+            let stored = PlanStore::open(data_dir)?.load(&self.plan_id)?;
+            let uses_bypasses = !stored.plan.profile.filters.bypasses.is_empty()
+                || !filter_options.bypasses.is_empty()
+                || !stored.plan.applied_bypasses.is_empty();
+            policy.check_filter_override(uses_bypasses, false)?;
             let record = execute_plan(
                 data_dir,
                 &self.plan_id,

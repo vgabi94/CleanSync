@@ -71,9 +71,44 @@
         ],
         "type": "string"
       },
+      "FileBypass": {
+        "additionalProperties": false,
+        "description": "Exact single-file exception skipping one matched ignore rule within one pair.",
+        "properties": {
+          "pair_id": {
+            "$ref": "#/$defs/PairId"
+          },
+          "path": {
+            "$ref": "#/$defs/RelativePath"
+          },
+          "pattern": {
+            "type": "string"
+          },
+          "rule_source": {
+            "type": "string"
+          },
+          "side": {
+            "$ref": "#/$defs/Side",
+            "default": "left"
+          }
+        },
+        "required": [
+          "pair_id",
+          "path",
+          "rule_source",
+          "pattern"
+        ],
+        "type": "object"
+      },
       "Filters": {
         "additionalProperties": false,
         "properties": {
+          "bypasses": {
+            "items": {
+              "$ref": "#/$defs/FileBypass"
+            },
+            "type": "array"
+          },
           "exclude": {
             "default": [],
             "items": {
@@ -221,6 +256,10 @@
         ],
         "type": "object"
       },
+      "RelativePath": {
+        "description": "Canonical slash-separated wire path, always relative to a folder pair.\nThis lexical check cannot detect symlinks or replace filesystem revalidation.",
+        "type": "string"
+      },
       "Safety": {
         "additionalProperties": false,
         "properties": {
@@ -238,6 +277,13 @@
           }
         },
         "type": "object"
+      },
+      "Side": {
+        "enum": [
+          "left",
+          "right"
+        ],
+        "type": "string"
       },
       "SyncMode": {
         "enum": [
@@ -346,9 +392,45 @@
         ],
         "type": "string"
       },
+      "FileBypass": {
+        "additionalProperties": false,
+        "description": "Exact single-file exception skipping one matched ignore rule within one pair.",
+        "properties": {
+          "pair_id": {
+            "$ref": "#/$defs/PairId"
+          },
+          "path": {
+            "$ref": "#/$defs/RelativePath"
+          },
+          "pattern": {
+            "type": "string"
+          },
+          "rule_source": {
+            "type": "string"
+          },
+          "side": {
+            "$ref": "#/$defs/Side",
+            "default": "left"
+          }
+        },
+        "required": [
+          "pair_id",
+          "path",
+          "rule_source",
+          "side",
+          "pattern"
+        ],
+        "type": "object"
+      },
       "Filters": {
         "additionalProperties": false,
         "properties": {
+          "bypasses": {
+            "items": {
+              "$ref": "#/$defs/FileBypass"
+            },
+            "type": "array"
+          },
           "exclude": {
             "default": [],
             "items": {
@@ -558,6 +640,10 @@
         ],
         "type": "object"
       },
+      "RelativePath": {
+        "description": "Canonical slash-separated wire path, always relative to a folder pair.\nThis lexical check cannot detect symlinks or replace filesystem revalidation.",
+        "type": "string"
+      },
       "RunOutcome": {
         "enum": [
           "success",
@@ -589,6 +675,13 @@
           "verify_after_copy"
         ],
         "type": "object"
+      },
+      "Side": {
+        "enum": [
+          "left",
+          "right"
+        ],
+        "type": "string"
       },
       "SyncMode": {
         "enum": [

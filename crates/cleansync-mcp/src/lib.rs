@@ -133,6 +133,11 @@ impl CleanSync {
             SCAN => {
                 let input: ScanInput = parse(args)?;
                 let data_dir = self.data_dir.clone();
+                let uses_bypass = !input.overrides.bypass.is_empty()
+                    || inspection::profile_has_bypasses(Some(&data_dir), input.profile.as_deref());
+                if uses_bypass {
+                    self.current_policy().check_filter_override(true, false)?;
+                }
                 // One bounded worker pool per server. Discovery and point
                 // explanations remain responsive while a scan or comparison runs.
                 let _permit = self.scans.try_acquire().map_err(|_| {
@@ -151,6 +156,11 @@ impl CleanSync {
             COMPARE => {
                 let input: CompareInput = parse(args)?;
                 let data_dir = self.data_dir.clone();
+                let uses_bypass = !input.overrides.bypass.is_empty()
+                    || inspection::profile_has_bypasses(Some(&data_dir), input.profile.as_deref());
+                if uses_bypass {
+                    self.current_policy().check_filter_override(true, false)?;
+                }
                 let _permit = self.scans.try_acquire().map_err(|_| {
                     SyncError::new(
                         ErrorCode::Conflict,
@@ -167,6 +177,11 @@ impl CleanSync {
             VERIFY => {
                 let input: VerifyInput = parse(args)?;
                 let data_dir = self.data_dir.clone();
+                let uses_bypass = !input.overrides.bypass.is_empty()
+                    || inspection::profile_has_bypasses(Some(&data_dir), input.profile.as_deref());
+                if uses_bypass {
+                    self.current_policy().check_filter_override(true, false)?;
+                }
                 let _permit = self.scans.try_acquire().map_err(|_| {
                     SyncError::new(
                         ErrorCode::Conflict,
@@ -183,6 +198,11 @@ impl CleanSync {
             CREATE_PLAN => {
                 let input: CreatePlanInput = parse(args)?;
                 let data_dir = self.data_dir.clone();
+                let uses_bypass = !input.overrides.bypass.is_empty()
+                    || inspection::profile_has_bypasses(Some(&data_dir), input.profile.as_deref());
+                if uses_bypass {
+                    self.current_policy().check_filter_override(true, false)?;
+                }
                 let _permit = self.scans.try_acquire().map_err(|_| {
                     SyncError::new(
                         ErrorCode::Conflict,
@@ -279,6 +299,9 @@ impl CleanSync {
             }
             EXPLAIN => {
                 let input: ExplainInput = parse(args)?;
+                if !input.overrides.bypass.is_empty() {
+                    self.current_policy().check_filter_override(true, false)?;
+                }
                 inspection::run(input.overrides.timeout, stop, move |cancel| {
                     input.execute(options, cancel).map(|result| json!(result))
                 })

@@ -1,6 +1,9 @@
 mod scanner;
 pub(crate) use scanner::listing::{check_dir, modified};
-pub use scanner::{CompleteScan, PairScan, ScanProgress, ScanReport, explain_path, scan_folder};
+pub use scanner::{
+    CompleteScan, ExplainDetails, PairScan, ScanProgress, ScanReport, explain_path,
+    explain_path_detailed, scan_folder,
+};
 
 use std::{
     num::NonZeroUsize,
@@ -64,7 +67,19 @@ pub struct EntryKey {
     pub relative_path: RelativePath,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
     Left,

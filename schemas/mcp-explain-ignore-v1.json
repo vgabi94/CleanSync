@@ -2,9 +2,74 @@
   "name": "explain_ignore",
   "description": "Explain an included or ignored path without scanning siblings. Pass the original scan folder as root for the same filter scope. Returns the winning exclusion and rule location when available.",
   "inputSchema": {
+    "$defs": {
+      "BypassInput": {
+        "additionalProperties": false,
+        "properties": {
+          "pair_id": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pair UUID (required for multi-pair profiles; optional for single-pair requests)."
+          },
+          "path": {
+            "$ref": "#/$defs/RelativePath",
+            "description": "Normalized slash-separated relative path to one regular file."
+          },
+          "pattern": {
+            "description": "Exact matching pattern text from the rule (e.g. \"*.log\").",
+            "type": "string"
+          },
+          "rule_source": {
+            "description": "Rule origin identifier (e.g. \".gitignore\", \"sub/.gitignore\", or \"filters.exclude\").",
+            "type": "string"
+          },
+          "side": {
+            "$ref": "#/$defs/Side",
+            "default": "left",
+            "description": "Which side's rule matched (defaults to left)."
+          }
+        },
+        "required": [
+          "path",
+          "rule_source",
+          "pattern"
+        ],
+        "type": "object"
+      },
+      "PairId": {
+        "description": "Generated once when a pair is added. Reordering or editing its roots keeps this ID.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "RelativePath": {
+        "description": "Canonical slash-separated wire path, always relative to a folder pair.\nThis lexical check cannot detect symlinks or replace filesystem revalidation.",
+        "type": "string"
+      },
+      "Side": {
+        "enum": [
+          "left",
+          "right"
+        ],
+        "type": "string"
+      }
+    },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
     "properties": {
+      "bypass": {
+        "default": [],
+        "description": "Temporary one-run file-scoped ignore-rule bypasses (never persisted).",
+        "items": {
+          "$ref": "#/$defs/BypassInput"
+        },
+        "type": "array"
+      },
       "directory": {
         "default": false,
         "description": "Treat a missing final component as a directory.",
@@ -128,13 +193,61 @@
           }
         ]
       },
+      "FileBypass": {
+        "additionalProperties": false,
+        "description": "Exact single-file exception skipping one matched ignore rule within one pair.",
+        "properties": {
+          "pair_id": {
+            "$ref": "#/$defs/PairId"
+          },
+          "path": {
+            "$ref": "#/$defs/RelativePath"
+          },
+          "pattern": {
+            "type": "string"
+          },
+          "rule_source": {
+            "type": "string"
+          },
+          "side": {
+            "$ref": "#/$defs/Side",
+            "default": "left"
+          }
+        },
+        "required": [
+          "pair_id",
+          "path",
+          "rule_source",
+          "side",
+          "pattern"
+        ],
+        "type": "object"
+      },
+      "PairId": {
+        "description": "Generated once when a pair is added. Reordering or editing its roots keeps this ID.",
+        "format": "uuid",
+        "type": "string"
+      },
       "RelativePath": {
         "description": "Canonical slash-separated wire path, always relative to a folder pair.\nThis lexical check cannot detect symlinks or replace filesystem revalidation.",
+        "type": "string"
+      },
+      "Side": {
+        "enum": [
+          "left",
+          "right"
+        ],
         "type": "string"
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
+      "applied_bypasses": {
+        "items": {
+          "$ref": "#/$defs/FileBypass"
+        },
+        "type": "array"
+      },
       "exclusion": {
         "anyOf": [
           {

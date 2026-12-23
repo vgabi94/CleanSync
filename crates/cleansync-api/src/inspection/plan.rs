@@ -16,9 +16,9 @@ use super::{
 };
 use crate::{
     Action, ApprovalActor, CancellationToken, CompareOptions, Comparison, CustomRules,
-    DeletionPolicy, DetectedRename, EntryKey, FilterOptions, Filters, FolderPair, OperationCounts,
-    PairId, Performance, PlanOptions, PlanStore, Profile, RelativePath, RunRequest, SCHEMA_VERSION,
-    Safety, Side, SyncError, SyncMode, plan_store::now_unix_s,
+    DeletionPolicy, DetectedRename, EntryKey, FileBypass, FilterOptions, Filters, FolderPair,
+    OperationCounts, PairId, Performance, PlanOptions, PlanStore, Profile, RelativePath,
+    RunRequest, SCHEMA_VERSION, Safety, Side, SyncError, SyncMode, plan_store::now_unix_s,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -137,6 +137,8 @@ pub struct PlanSummary {
     pub warnings: Vec<SyncError>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub detected_renames: Vec<DetectedRename>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applied_bypasses: Vec<FileBypass>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -181,6 +183,7 @@ fn summarize_stored(
         approved,
         warnings: plan.warnings.clone(),
         detected_renames: plan.detected_renames.clone(),
+        applied_bypasses: plan.applied_bypasses.clone(),
     })
 }
 
@@ -270,7 +273,9 @@ impl CreatePlanInput {
                     performance: Performance::default(),
                     custom_rules: self.custom_rules,
                 };
-                self.overrides.apply(&mut options, &mut profile.filters);
+                self.overrides
+                    .apply_for_pairs(&profile.folders, &mut options, &mut profile.filters)
+                    .map_err(single_error)?;
                 profile.validate().map_err(single_error)?;
                 (profile, base, true)
             }
@@ -301,7 +306,11 @@ impl CreatePlanInput {
                     rules.validate()?;
                     profile.custom_rules = Some(rules);
                 }
-                self.overrides.apply(&mut options, &mut profile.filters);
+                self.overrides.apply_for_pairs(
+                    &profile.folders,
+                    &mut options,
+                    &mut profile.filters,
+                )?;
                 (profile, base, false)
             }
             (Some(_), Some(_), None) => return Err(invalid("Pair exclusions require a profile")),

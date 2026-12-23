@@ -7,7 +7,7 @@ use std::{collections::HashSet, num::NonZeroUsize, path::PathBuf};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use uuid::Uuid;
 
-use crate::{ErrorCode, SyncError};
+use crate::{ErrorCode, RelativePath, Side, SyncError};
 
 /// Generated once when a pair is added. Reordering or editing its roots keeps this ID.
 #[derive(
@@ -128,10 +128,40 @@ impl Profile {
         }
         FolderPair::check_ids(&self.folders).map_err(invalid)?;
         self.filters.validate()?;
+        self.validate_bypasses()?;
         if let Some(rules) = &self.custom_rules {
             rules.validate()?;
         }
         self.check_configured_paths()
+    }
+
+    fn validate_bypasses(&self) -> Result<(), SyncError> {
+        let pair_ids: HashSet<PairId> = self.folders.iter().map(|p| p.id).collect();
+        for bypass in &self.filters.bypasses {
+            bypass.validate()?;
+            if !pair_ids.contains(&bypass.pair_id) {
+                return Err(invalid(format!(
+                    "File bypass for {} references unknown folder pair {}",
+                    bypass.path.as_path().display(),
+                    bypass.pair_id
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Keep bypasses across pair reordering, but invalidate any bypass whose
+    /// folder pair was removed or had either root replaced.
+    pub fn prune_bypasses_for_root_changes(&mut self, previous: &[FolderPair]) {
+        self.filters.bypasses.retain(|bypass| {
+            let Some(curr) = self.folders.iter().find(|p| p.id == bypass.pair_id) else {
+                return false;
+            };
+            let Some(prev) = previous.iter().find(|p| p.id == bypass.pair_id) else {
+                return true;
+            };
+            curr.left == prev.left && curr.right == prev.right
+        });
     }
 }
 
@@ -247,6 +277,52 @@ pub enum Comparison {
     ByteByByte,
 }
 
+/// Exact single-file exception skipping one matched ignore rule within one pair.
+#[derive(
+    Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct FileBypass {
+    pub pair_id: PairId,
+    pub path: RelativePath,
+    pub rule_source: String,
+    #[serde(default = "default_bypass_side")]
+    pub side: Side,
+    pub pattern: String,
+}
+
+fn default_bypass_side() -> Side {
+    Side::Left
+}
+
+impl FileBypass {
+    pub fn validate(&self) -> Result<(), SyncError> {
+        if self.pair_id.0.is_nil() {
+            return Err(invalid("File bypass requires a non-nil pair_id"));
+        }
+        if self.rule_source.trim().is_empty() || self.rule_source.contains('\0') {
+            return Err(invalid("File bypass requires a nonblank rule_source"));
+        }
+        if self.pattern.is_empty()
+            || self.pattern.trim().is_empty()
+            || self.pattern.contains(['\0', '\n', '\r'])
+        {
+            return Err(invalid(
+                "File bypass requires a single-line nonblank pattern",
+            ));
+        }
+        if self
+            .path
+            .as_path()
+            .iter()
+            .any(|part| part.eq_ignore_ascii_case(".git"))
+        {
+            return Err(invalid("Git metadata (.git) protection cannot be bypassed"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Filters {
@@ -260,6 +336,8 @@ pub struct Filters {
     pub use_git_info_exclude: bool,
     pub include: Vec<String>,
     pub exclude: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bypasses: Vec<FileBypass>,
 }
 
 impl Default for Filters {
@@ -273,6 +351,7 @@ impl Default for Filters {
             use_git_info_exclude: false,
             include: Vec::new(),
             exclude: Vec::new(),
+            bypasses: Vec::new(),
         }
     }
 }

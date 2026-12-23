@@ -11,8 +11,8 @@ use super::{
     located,
 };
 use crate::{
-    DirectoryFilter, EntryKey, EntryKind, Exclusion, FilterDecision, FolderPair, ScanEntry,
-    ScanOutcome, Side, SyncError, profile::resolved_path,
+    DirectoryFilter, EntryKey, EntryKind, Exclusion, FileBypass, FilterDecision, FolderPair,
+    ScanEntry, ScanOutcome, Side, SyncError, profile::resolved_path,
 };
 
 pub(super) fn check_roots(pair: &FolderPair) -> Result<bool, SyncError> {
@@ -48,6 +48,8 @@ pub(super) fn walk(
         .entries
         .sort_unstable_by(|a, b| a.key.relative_path.cmp(&b.key.relative_path));
     result.errors.sort_by(|a, b| a.message.cmp(&b.message));
+    result.applied_bypasses.sort();
+    result.applied_bypasses.dedup();
     Ok(())
 }
 
@@ -91,6 +93,7 @@ impl Walker<'_, '_> {
         rows.extend(parent);
         let filter = Arc::new(filter);
         let mut counts = ScanProgress::default();
+        let mut applied_bypasses = Vec::new();
 
         let mut visit = |relative_path, left, right| {
             let row = ScanEntry {
@@ -118,7 +121,14 @@ impl Walker<'_, '_> {
                 scope.spawn(move |scope| self.child(scope, &filter, row));
             } else {
                 let mut row = row;
-                apply(&filter, &mut row, EntryKind::File, &mut counts, &mut errors);
+                apply(
+                    &filter,
+                    &mut row,
+                    EntryKind::File,
+                    &mut counts,
+                    &mut errors,
+                    &mut applied_bypasses,
+                );
                 rows.push(row);
             }
         };
@@ -138,7 +148,7 @@ impl Walker<'_, '_> {
             }
             visit(path, missing_left.clone(), right);
         }
-        self.finish(rows, errors, counts);
+        self.finish(rows, errors, counts, applied_bypasses);
     }
 
     fn child<'s>(&'s self, scope: &Scope<'s>, filter: &DirectoryFilter, mut row: ScanEntry) {
@@ -147,6 +157,7 @@ impl Walker<'_, '_> {
         }
         let mut counts = ScanProgress::default();
         let mut errors = Vec::new();
+        let mut applied_bypasses = Vec::new();
         // Keep a type conflict as a single row. Never treat its descendants
         // as independently missing on the file side.
         let conflict = [kind(&row.left), kind(&row.right)].contains(&Some(EntryKind::File));
@@ -156,15 +167,22 @@ impl Walker<'_, '_> {
             EntryKind::Directory,
             &mut counts,
             &mut errors,
+            &mut applied_bypasses,
         ) && !conflict
         {
             self.directory(scope, child, Some(row));
             return;
         }
-        self.finish(vec![row], errors, counts);
+        self.finish(vec![row], errors, counts, applied_bypasses);
     }
 
-    fn finish(&self, mut rows: Vec<ScanEntry>, mut errors: Vec<SyncError>, counts: ScanProgress) {
+    fn finish(
+        &self,
+        mut rows: Vec<ScanEntry>,
+        mut errors: Vec<SyncError>,
+        counts: ScanProgress,
+        mut applied_bypasses: Vec<FileBypass>,
+    ) {
         if counts != ScanProgress::default() {
             self.job.record(counts);
         }
@@ -175,6 +193,7 @@ impl Walker<'_, '_> {
             result.entries.append(&mut rows);
         }
         result.errors.append(&mut errors);
+        result.applied_bypasses.append(&mut applied_bypasses);
     }
 }
 
@@ -191,6 +210,7 @@ fn apply(
     kind: EntryKind,
     counts: &mut ScanProgress,
     errors: &mut Vec<SyncError>,
+    applied_bypasses: &mut Vec<FileBypass>,
 ) -> Option<DirectoryFilter> {
     if [&row.left, &row.right].iter().any(|outcome| {
         matches!(
@@ -201,10 +221,14 @@ fn apply(
         return None;
     }
     let path = &row.key.relative_path;
-    match filter.entry(path, kind) {
-        Ok(FilterDecision::Include) => {}
-        Ok(FilterDecision::Descend(child)) => return Some(child),
-        Ok(FilterDecision::Exclude(exclusion)) => {
+    let left_present = matches!(row.left, ScanOutcome::Present { .. });
+    let right_present = matches!(row.right, ScanOutcome::Present { .. });
+    match filter.entry_for_sides(path, kind, left_present, right_present) {
+        Ok((FilterDecision::Include, applied)) => {
+            applied_bypasses.extend(applied);
+        }
+        Ok((FilterDecision::Descend(child), _)) => return Some(child),
+        Ok((FilterDecision::Exclude(exclusion), _)) => {
             for outcome in [&mut row.left, &mut row.right] {
                 if let ScanOutcome::Present { state } = outcome {
                     if state.kind == EntryKind::Directory {

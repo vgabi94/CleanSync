@@ -28,7 +28,7 @@ schema_version = 1
 access = "update"                 # read_only (default) | additive | update | full_sync
 allow_delete = false              # required alongside full_sync for deletions
 allow_profile_changes = false     # required for save_profile
-allow_disable_gitignore = false   # required to run plans with respect_gitignore = false
+allow_disable_gitignore = false   # required to disable .gitignore or use file ignore-rule bypasses
 max_files_per_operation = 10000
 max_transfer_mb = 5000
 require_approval_for_deletes = true
@@ -62,8 +62,16 @@ All tool input and output schemas are published under [`../schemas/`](../schemas
 11. `cancel_job` — Requests cooperative cancellation for an active job.
 12. `list_profiles` — Lists saved portable profiles with `Last sync` and `Log` summaries.
 13. `get_profile` — Reads a saved profile by name or stable `profile_id`.
-14. `save_profile` — Creates or updates a portable profile (requires `allow_profile_changes = true`).
+14. `save_profile` — Creates or updates a portable profile (requires `allow_profile_changes = true`, plus `allow_disable_gitignore = true` if saving file ignore-rule bypasses).
 15. `get_sync_history` — Lists recent sync runs, optionally filtered by profile.
+
+## File Ignore-Rule Bypasses
+
+Single-file bypasses (`filters.bypasses` in saved profiles or temporary `bypass` entries in request overrides) skip only one exact matched Git or `filters.exclude` rule for one regular file within one pair:
+
+- **Permission required:** An agent must have `mcp.allow_disable_gitignore = true` in `settings.toml` to introduce or execute any file bypass (including bypasses stored in a human-saved profile—a saved profile never elevates agent permissions). Persisting a bypass with `save_profile` additionally requires `mcp.allow_profile_changes = true`.
+- **Fail-closed rechecks:** Policy is rechecked live at plan creation (`create_sync_plan`) and execution (`apply_sync_plan`, including `dry_run: true`).
+- **Safety boundaries:** Bypasses never reopen pruned directories, `.git` metadata, symlinks/junctions, missing sources in Mirror mode, independent rules, or active `include` restrictions. Human approval remains required for restricted operations.
 
 ## Cancellation & Disconnect Behavior
 

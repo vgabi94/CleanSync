@@ -189,13 +189,13 @@ impl McpPolicy {
                 "MCP policy does not permit deletions (requires full_sync access and allow_delete = true)",
             ));
         }
-        if !self.allow_disable_gitignore && !plan.profile.filters.respects_gitignore(filter_options)
-        {
-            return Err(SyncError::new(
-                ErrorCode::PermissionDenied,
-                "MCP policy does not allow disabling .gitignore filtering for synchronization",
-            ));
-        }
+        let uses_bypasses = !plan.profile.filters.bypasses.is_empty()
+            || !filter_options.bypasses.is_empty()
+            || !plan.applied_bypasses.is_empty();
+        self.check_filter_override(
+            uses_bypasses,
+            !plan.profile.filters.respects_gitignore(filter_options),
+        )?;
         if total_changes as u64 > self.max_files_per_operation {
             return Err(SyncError::new(
                 ErrorCode::PermissionDenied,
@@ -239,6 +239,26 @@ impl McpPolicy {
                 }
                 Some(_) => {}
             }
+        }
+        Ok(())
+    }
+
+    pub fn check_filter_override(
+        &self,
+        uses_bypasses: bool,
+        disables_gitignore: bool,
+    ) -> Result<(), SyncError> {
+        if !self.allow_disable_gitignore && uses_bypasses {
+            return Err(SyncError::new(
+                ErrorCode::PermissionDenied,
+                "MCP policy does not allow file ignore-rule bypasses (requires mcp.allow_disable_gitignore = true)",
+            ));
+        }
+        if !self.allow_disable_gitignore && disables_gitignore {
+            return Err(SyncError::new(
+                ErrorCode::PermissionDenied,
+                "MCP policy does not allow disabling .gitignore filtering for synchronization",
+            ));
         }
         Ok(())
     }

@@ -15,8 +15,9 @@ use serde::Serialize;
 
 use super::{Exclusion, RelativePath, ScanEntry, Side};
 use crate::{
-    CancellationToken, DirectoryFilter, EntryKind, ErrorCode, ErrorLocation, FilterDecision,
-    FilterOptions, Filters, FolderPair, PairId, Profile, SyncError, SyncMode, filter::is_link,
+    CancellationToken, DirectoryFilter, EntryKind, ErrorCode, ErrorLocation, FileBypass,
+    FilterDecision, FilterOptions, Filters, FolderPair, PairId, Profile, SyncError, SyncMode,
+    filter::is_link,
 };
 
 /// Counts are per observed filesystem entry. Skipped directories do not
@@ -39,6 +40,14 @@ pub struct PairScan {
     pub root_exclusion: Option<Exclusion>,
     pub entries: Vec<ScanEntry>,
     pub errors: Vec<SyncError>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applied_bypasses: Vec<FileBypass>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExplainDetails {
+    pub exclusion: Option<Exclusion>,
+    pub applied_bypasses: Vec<FileBypass>,
 }
 
 /// Immutable, in-process evidence. Serialized output is for display only.
@@ -122,6 +131,7 @@ impl Job<'_> {
             root_exclusion: filter.root_exclusion().cloned(),
             entries: Vec::new(),
             errors: Vec::new(),
+            applied_bypasses: Vec::new(),
         };
         if result.root_exclusion.is_none() {
             directory::walk(self, pair, filter, &mut result)?;
@@ -165,6 +175,19 @@ impl Profile {
         cancel.check()?;
         let mut profile = self.resolve_roots_with(base, || cancel.check())?;
         profile.filters.respect_gitignore = Some(profile.filters.respects_gitignore(options));
+        if !options.bypasses.is_empty() {
+            let valid_ids: std::collections::HashSet<PairId> =
+                profile.folders.iter().map(|p| p.id).collect();
+            for bypass in &options.bypasses {
+                bypass.validate()?;
+                if valid_ids.contains(&bypass.pair_id) && !profile.filters.bypasses.contains(bypass)
+                {
+                    profile.filters.bypasses.push(bypass.clone());
+                }
+            }
+            profile.filters.bypasses.sort();
+            profile.filters.bypasses.dedup();
+        }
         let job = Job {
             cancel,
             progress: Mutex::new(Reporter {
@@ -236,6 +259,7 @@ impl ScanReport {
 // never enumerates a second folder or produces evidence for sync planning.
 fn single_root(
     root: &Path,
+    pair_id: Option<PairId>,
     filters: &Filters,
     options: &FilterOptions,
 ) -> Result<(FolderPair, DirectoryFilter), SyncError> {
@@ -246,7 +270,16 @@ fn single_root(
         ));
     }
     listing::check_dir(root)?;
-    let pair = FolderPair::new(root, root);
+    let mut pair = FolderPair::new(root, root);
+    if let Some(id) = pair_id {
+        pair.id = id;
+    } else if let Some(first) = filters
+        .bypasses
+        .first()
+        .or_else(|| options.bypasses.first())
+    {
+        pair.id = first.pair_id;
+    }
     let filter = DirectoryFilter::new(&pair, SyncMode::Update, filters, options)?;
     Ok((pair, filter))
 }
@@ -259,7 +292,7 @@ pub fn scan_folder(
     cancel: &CancellationToken,
 ) -> Result<(PairScan, ScanProgress), SyncError> {
     cancel.check()?;
-    let (pair, filter) = single_root(root, filters, options)?;
+    let (pair, filter) = single_root(root, None, filters, options)?;
     let mut ignore_progress = |_| {};
     let job = Job {
         cancel,
@@ -285,10 +318,27 @@ pub fn explain_path(
     options: &FilterOptions,
     cancel: &CancellationToken,
 ) -> Result<Option<Exclusion>, SyncError> {
+    explain_path_detailed(root, path, directory, None, filters, options, cancel)
+        .map(|details| details.exclusion)
+}
+
+/// Like `explain_path`, also returning any single-file bypass rules that applied.
+pub fn explain_path_detailed(
+    root: &Path,
+    path: &RelativePath,
+    directory: bool,
+    pair_id: Option<PairId>,
+    filters: &Filters,
+    options: &FilterOptions,
+    cancel: &CancellationToken,
+) -> Result<ExplainDetails, SyncError> {
     cancel.check()?;
-    let (_, mut scope) = single_root(root, filters, options)?;
+    let (_, mut scope) = single_root(root, pair_id, filters, options)?;
     if let Some(reason) = scope.root_exclusion() {
-        return Ok(Some(reason.clone()));
+        return Ok(ExplainDetails {
+            exclusion: Some(reason.clone()),
+            applied_bypasses: Vec::new(),
+        });
     }
     let mut relative = std::path::PathBuf::new();
     for part in path.as_path() {
@@ -297,7 +347,12 @@ pub fn explain_path(
         let full = root.join(&relative);
         let leaf = relative == path.as_path();
         let kind = match std::fs::symlink_metadata(&full) {
-            Ok(meta) if is_link(&meta) => return Ok(Some(Exclusion::Link)),
+            Ok(meta) if is_link(&meta) => {
+                return Ok(ExplainDetails {
+                    exclusion: Some(Exclusion::Link),
+                    applied_bypasses: Vec::new(),
+                });
+            }
             Ok(meta) if meta.is_dir() => EntryKind::Directory,
             Ok(meta) if meta.is_file() && leaf => EntryKind::File,
             Ok(_) => {
@@ -317,13 +372,27 @@ pub fn explain_path(
         };
         let key = RelativePath::from_native(&relative)
             .map_err(|e| SyncError::new(ErrorCode::InvalidArguments, e))?;
-        match scope.entry(&key, kind)? {
-            FilterDecision::Exclude(reason) => return Ok(Some(reason)),
+        let (decision, applied) = scope.entry_for_sides(&key, kind, true, true)?;
+        match decision {
+            FilterDecision::Exclude(reason) => {
+                return Ok(ExplainDetails {
+                    exclusion: Some(reason),
+                    applied_bypasses: applied,
+                });
+            }
             FilterDecision::Descend(child) => scope = child,
-            FilterDecision::Include => break,
+            FilterDecision::Include => {
+                return Ok(ExplainDetails {
+                    exclusion: None,
+                    applied_bypasses: applied,
+                });
+            }
         }
     }
-    Ok(None)
+    Ok(ExplainDetails {
+        exclusion: None,
+        applied_bypasses: Vec::new(),
+    })
 }
 
 fn located(

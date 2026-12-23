@@ -32,6 +32,45 @@
         ],
         "type": "object"
       },
+      "BypassInput": {
+        "additionalProperties": false,
+        "properties": {
+          "pair_id": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pair UUID (required for multi-pair profiles; optional for single-pair requests)."
+          },
+          "path": {
+            "$ref": "#/$defs/RelativePath",
+            "description": "Normalized slash-separated relative path to one regular file."
+          },
+          "pattern": {
+            "description": "Exact matching pattern text from the rule (e.g. \"*.log\").",
+            "type": "string"
+          },
+          "rule_source": {
+            "description": "Rule origin identifier (e.g. \".gitignore\", \"sub/.gitignore\", or \"filters.exclude\").",
+            "type": "string"
+          },
+          "side": {
+            "$ref": "#/$defs/Side",
+            "default": "left",
+            "description": "Which side's rule matched (defaults to left)."
+          }
+        },
+        "required": [
+          "path",
+          "rule_source",
+          "pattern"
+        ],
+        "type": "object"
+      },
       "Comparison": {
         "enum": [
           "time_and_size",
@@ -104,6 +143,13 @@
         ],
         "type": "string"
       },
+      "Side": {
+        "enum": [
+          "left",
+          "right"
+        ],
+        "type": "string"
+      },
       "SyncMode": {
         "enum": [
           "update",
@@ -117,6 +163,14 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
     "properties": {
+      "bypass": {
+        "default": [],
+        "description": "Temporary one-run file-scoped ignore-rule bypasses (never persisted).",
+        "items": {
+          "$ref": "#/$defs/BypassInput"
+        },
+        "type": "array"
+      },
       "confirm_deletions": {
         "description": "Override whether deletions require confirmation.",
         "type": [
@@ -341,6 +395,36 @@
         ],
         "type": "object"
       },
+      "FileBypass": {
+        "additionalProperties": false,
+        "description": "Exact single-file exception skipping one matched ignore rule within one pair.",
+        "properties": {
+          "pair_id": {
+            "$ref": "#/$defs/PairId"
+          },
+          "path": {
+            "$ref": "#/$defs/RelativePath"
+          },
+          "pattern": {
+            "type": "string"
+          },
+          "rule_source": {
+            "type": "string"
+          },
+          "side": {
+            "$ref": "#/$defs/Side",
+            "default": "left"
+          }
+        },
+        "required": [
+          "pair_id",
+          "path",
+          "rule_source",
+          "side",
+          "pattern"
+        ],
+        "type": "object"
+      },
       "OperationCounts": {
         "properties": {
           "conflict": {
@@ -440,6 +524,12 @@
     "properties": {
       "action_digest": {
         "type": "string"
+      },
+      "applied_bypasses": {
+        "items": {
+          "$ref": "#/$defs/FileBypass"
+        },
+        "type": "array"
       },
       "approved": {
         "type": "boolean"

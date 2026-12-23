@@ -163,6 +163,7 @@ the paths it describes.
 | N24 | `external_scheduling_from_unrelated_dir_with_closed_stdin` | Exercises unattended CLI sync from an unrelated directory with stdin closed across success, missing drive (exit 4), blocked unapproved Mirror deletion (exit 7) and concurrent write contention (exit 7). | Windows, Linux, macOS |
 | N24 | `all_fifteen_mcp_tools_validated_through_live_stdio_and_disconnect` | Drives all 15 Section 8 MCP tools through a live stdio client and verifies clean server exit with zero hang on abrupt stdin disconnect. | Windows, Linux, macOS |
 | N32 | `n32_profile_and_tree_controls_end_to_end` | Covers Edit profile across all tabs and narrow widths, Update file-plus / Mirror / Two-way / Custom mode icons, Expand All / Collapse All shared tree controls, disabled flat-tab and zero-folder states, search filter preservation, nearest-ancestor focus recovery after collapse, zero rescans, unchanged plan digest and O(1) FoldState million-row toggles. | Windows, Linux, macOS |
+| N33 | `old_profiles_saving_reordering_root_replacement_and_validation`, `duplicate_names_across_pairs_nested_rules_precedence_and_untouched_siblings`, `missing_source_in_mirror_cannot_delete_protected_counterpart_and_two_way_keeps_opposite_side`, `stale_approvals_rule_mutation_and_mcp_policy_revocation_fail_closed`, `cli_and_mcp_bypasses_enforce_policy_and_preserve_untouched_siblings` | Covers old TOML profiles, pair reordering & root-replacement bypass invalidation, traversal/`.git` rejection, duplicate names across pairs with untouched siblings on disk, nested/same-file/include/opposite-side rule precedence, pruned parent safety, Mirror missing-source protection, stale approval & rule-mutation revalidation, CLI `--bypass` & `profile bypass`, and live MCP policy enforcement & revocation. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 
@@ -502,6 +503,18 @@ states on flat tabs or zero-folder comparisons, keyboard activation, shared
 expansion across Changes and All files, preserved search filter and plan digest
 with zero disk rescans, nearest visible ancestor focus restoration on collapse,
 and O(1) `FoldState` repeated toggles).
+
+## N33 File bypass model and policy
+
+Run `cargo test --locked -p cleansync-api --test bypasses` and
+`cargo test --locked -p cleansync-cli --test bypasses`. Covers legacy profile
+compatibility, atomic bypass persistence, pair reordering preservation and
+root-replacement/removal invalidation, exact file scoping across multi-pair
+duplicate filenames with untouched sibling verification on disk, nested/same-file
+and include/Two-way opposite-side precedence, pruned-parent and `.git`/traversal
+rejection, Mirror missing-source counterpart protection, stale approvals and
+`.gitignore` mutation revalidation, CLI `--bypass` / `profile bypass`, and live
+MCP policy enforcement and revocation across plan creation, dry run and execution.
 
 ## Isolated fixtures
 
