@@ -480,6 +480,16 @@ Unicode paths and tall modal dialogs. Frame-by-frame audit notes and intentional
 deviations against all 26 FigCraft frames, drawer 19A and the three action tooltips
 are documented in [`docs/design-verification.md`](design-verification.md).
 
+## N31 Release artifact validation
+
+Build the release binary with `cargo build --locked --workspace --release`, copy
+only the standalone binary into an isolated directory with no repository assets,
+and verify `--version`, `--help`, `doctor --json` (`.usrdata` creation), `.gitignore`
+`sync`, `verify`, and live MCP stdio (`tools/list` = 15 tools, `read_only` default,
+clean EOF shutdown). Full verification results, artifact metadata and remaining
+pre-publish release risks are recorded in
+[`docs/release-readiness.md`](release-readiness.md).
+
 ## Isolated fixtures
 
 The [startup tests](../crates/cleansync-cli/tests/startup.rs) use a shared

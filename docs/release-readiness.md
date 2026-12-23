@@ -1,0 +1,42 @@
+# CleanSync Release Readiness Report (N31)
+
+## Release Artifact Verification (Windows x64)
+
+| Check | Result | Evidence |
+|---|---|---|
+| Single application binary per target | **Pass** | `cargo metadata --no-deps`: single bin target `["cleansync"]` |
+| Artifact version | **Pass** | `CleanSync 0.1.0-dev` (`target/release/cleansync.exe`) |
+| Stripped LTO release size | **20.24 MB** | `21,220,864` bytes |
+| Standalone CLI smoke (isolated dir, no `assets/` or repo) | **Pass** | `--version`, `--help`, `doctor --json` (creates `.usrdata` beside exe), `sync` (`.gitignore` protected), `verify` (`verified: true`) |
+| Standalone MCP stdio smoke (isolated dir) | **Pass** | `initialize`, `tools/list` (15 tools), `get_capabilities` (`access: "read_only"`), clean EOF shutdown with zero stdout noise |
+| Embedded icon & font license notices | **Pass** | `icon_has_transparent_edges_and_all_windows_sizes`, `embedded_faces_cover_international_paths_and_notices` |
+| Release manifest signing & rollback | **Pass** | `cleansync-api/tests/{updates,update_install}.rs`, `scenario_5_upgrade_and_rollback_preserve_state` |
+
+## Section 1 & Section 10 Gate Results (Windows x64)
+
+| Gate | Command | Result |
+|---|---|---|
+| Formatting | `cargo fmt --all --check` | Pass |
+| Linting | `cargo clippy --locked --workspace --all-targets -- -D warnings` | Pass (0 warnings) |
+| Full test suite | `cargo test --locked --workspace` | Pass (**169 tests passed**, 0 failed, 0 ignored) |
+| Release build | `cargo build --locked --workspace --release` | Pass |
+| Version check | `cargo run --locked --release -- --version` | Pass (`CleanSync 0.1.0-dev`) |
+| Performance benchmarks | `pwsh -File benchmarks/run_benchmarks.ps1 -Repeats 5` | Pass (see [`benchmarks/RESULTS.md`](../benchmarks/RESULTS.md)) |
+| Design & accessibility | `cleansync-gui` 29-test suite | Pass (see [`docs/design-verification.md`](design-verification.md)) |
+| E2E scenarios 1–5 | `cargo test --locked -p cleansync-cli --test e2e_scenarios` | Pass (all 5 scenarios) |
+
+## Section 12 Release Checklist & Remaining Risks
+
+### Verified Engineering Checks
+- Whole-app test suite (169 tests), adaptive deterministic traces, and local Windows NVMe benchmarks reviewed and documented.
+- Same binary launches GUI (no args), CLI (subcommands), and MCP (`mcp serve`) cleanly.
+- `Update` is the default sync mode; Trash failures halt the affected pair and never silently fall back to permanent deletion.
+- `.gitignore` rules apply to tracked paths by default (Git-index awareness deferred post-v1).
+- Source-controlled ignore rules protect destination-only paths in one-way modes; either-side ignore rules protect paths in Two-way and Custom modes.
+- Destructive agent plans require human approval via CLI (`cleansync plan approve <id> --digest <digest>`) or desktop UI, bound by BLAKE3 action digest with 15-minute default expiry (`DEFAULT_PLAN_LIFETIME_S = 900`).
+- MCP client disconnect (EOF on stdin) or `notifications/cancelled` cooperatively cancels in-flight tokens, drains workers at safe file boundaries, releases cross-process locks, and exits cleanly with no detached processes.
+
+### Outstanding Release Blockers / Platform Gaps Before Public v1.0 Tag
+1. **Native Linux & macOS CI runs:** All tests, release builds, and standalone binary smoke checks have been verified on Windows x64; native Linux (`x86_64`) and macOS (`aarch64`/`x86_64`) CI validation and desktop window/picker smoke checks remain pending CI runner execution.
+2. **Untested hardware matrix:** Rotational HDD, SATA SSD, removable USB storage, mounted SMB/NFS network shares, cold-cache transfers, and FreeFileSync side-by-side benchmarks remain documented as untested in [`benchmarks/RESULTS.md`](../benchmarks/RESULTS.md).
+3. **Project governance decisions:** Confirm final open-source license file, minimum supported OS version matrix, official GitHub `owner/repo` release URL, and production release signing key/HSM before publishing live binaries.
