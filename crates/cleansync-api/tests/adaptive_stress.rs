@@ -758,3 +758,118 @@ fn multi_pair_soak_pause_resume_cancel_and_competing_destinations() {
     let _ = snapshot_manifest(&dst1);
     let _ = snapshot_manifest(&dst2);
 }
+
+#[test]
+fn seeded_two_way_and_custom_agree_across_serial_fixed_and_auto() {
+    let custom_rules = cleansync_api::CustomRules {
+        source_only: cleansync_api::CustomAction::CopyToRight,
+        destination_only: cleansync_api::CustomAction::CopyToLeft,
+        left_newer: cleansync_api::CustomAction::CopyToRight,
+        right_newer: cleansync_api::CustomAction::CopyToLeft,
+        equal_time_different: cleansync_api::CustomAction::Conflict,
+    };
+
+    for mode in [SyncMode::TwoWay, SyncMode::Custom] {
+        let mut baseline_manifests = None;
+        for concurrency in [
+            CopyConcurrency::Fixed(NonZeroUsize::new(1).unwrap()),
+            CopyConcurrency::Fixed(NonZeroUsize::new(4).unwrap()),
+            CopyConcurrency::Auto,
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let data = tmp.path().join("data");
+            let trash = tmp.path().join("trash");
+            let left = tmp.path().join("left");
+            let right = tmp.path().join("right");
+
+            // Deterministic bidirectional fixture: left-only, right-only, left-newer,
+            // right-newer, equal-diff conflict, and .gitignore protected entries on both sides.
+            write_at(&left.join(".gitignore"), b"*.local\n", 1_700_000_000);
+            write_at(&right.join(".gitignore"), b"*.local\n", 1_700_000_000);
+            write_at(&left.join("keep.local"), b"ignored-left", 1_700_000_000);
+            write_at(&right.join("stay.local"), b"ignored-right", 1_700_000_000);
+            for i in 0..12 {
+                write_at(
+                    &left.join(format!("l_{i:02}.dat")),
+                    vec![b'L'; 1024 + i * 257].as_slice(),
+                    1_700_000_100,
+                );
+                write_at(
+                    &right.join(format!("r_{i:02}.dat")),
+                    vec![b'R'; 1024 + i * 193].as_slice(),
+                    1_700_000_100,
+                );
+            }
+            write_at(&left.join("tie.txt"), b"left-tie", 1_700_000_200);
+            write_at(&right.join("tie.txt"), b"right-tie-longer", 1_700_000_200);
+
+            let profile = Profile {
+                name: format!("adv-{mode:?}"),
+                folders: vec![FolderPair::new(&left, &right)],
+                mode,
+                comparison: Comparison::TimeAndSize,
+                filters: Filters::default(),
+                safety: Safety {
+                    deletion_policy: DeletionPolicy::Trash,
+                    confirm_deletions: false,
+                    verify_after_copy: true,
+                },
+                performance: Performance {
+                    parallel_scanning: true,
+                    copy_concurrency: concurrency,
+                },
+                custom_rules: (mode == SyncMode::Custom).then_some(custom_rules),
+            };
+            let cancel = CancellationToken::default();
+            let scan = RunRequest {
+                profile: profile.clone(),
+                excluded_pairs: BTreeSet::new(),
+            }
+            .scan(tmp.path(), &FilterOptions::default(), &cancel, |_| {})
+            .unwrap();
+            let plan = scan
+                .compare(CompareOptions::default(), &cancel, |_| {})
+                .unwrap()
+                .plan(PlanOptions {
+                    now_unix_s: 1_700_001_000,
+                    lifetime_s: 600,
+                    large_delete_threshold: 100,
+                })
+                .unwrap();
+            let store = PlanStore::open(&data).unwrap();
+            let saved = store.save(&plan).unwrap();
+            let rec = execute_plan(
+                &data,
+                &saved.plan.plan_id,
+                &ExecuteOptions {
+                    now_unix_s: Some(1_700_001_000),
+                    ..ExecuteOptions::default()
+                },
+                &OsCopyBackend,
+                &SandboxedTrash(trash),
+                &SystemClock::default(),
+                &cancel,
+                |_| {},
+            )
+            .unwrap();
+            assert_eq!(rec.state, JobState::Completed);
+            assert_eq!(rec.failed.len(), 0);
+            // Unresolved conflict preserved intact on both sides.
+            assert_eq!(fs::read(left.join("tie.txt")).unwrap(), b"left-tie");
+            assert_eq!(
+                fs::read(right.join("tie.txt")).unwrap(),
+                b"right-tie-longer"
+            );
+
+            let pair_snap = (snapshot_manifest(&left), snapshot_manifest(&right));
+            if let Some(expected) = &baseline_manifests {
+                assert_eq!(
+                    &pair_snap, expected,
+                    "divergence between serial and {concurrency:?} in {mode:?}"
+                );
+            } else {
+                baseline_manifests = Some(pair_snap);
+            }
+        }
+    }
+}

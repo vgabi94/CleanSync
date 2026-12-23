@@ -461,6 +461,15 @@ MCP stdio server, and portable storage:
 | MCP stdio & policy | `cleansync-api/tests/mcp_policy.rs`, `cleansync-cli/tests/{startup,inspection,comparison,planning,execution,profiles_workflow,unattended,e2e_scenarios}.rs` | Windows x64 | All 15 Section 8 tools live-tested |
 | Updates & rollback | `cleansync-api/tests/{updates,update_install}.rs`, `cleansync-gui/src/tests/review.rs`, `cleansync-cli/tests/e2e_scenarios.rs` | Windows x64 | Local HTTP & signed fixtures |
 
+## N29 Performance benchmarks and advanced-mode parity
+
+Run `cargo test --locked -p cleansync-api --test adaptive_stress` for randomized
+`Update`, `Mirror`, `TwoWay` and `Custom` parity across `Fixed(1)`, `Fixed(4)`
+and `Auto`. Run `pwsh -NoProfile -File benchmarks/run_benchmarks.ps1 -Repeats 5`
+against a release build to reproduce local startup, cancellation, scan, memory
+and transfer benchmarks on disposable directories. Published local measurements
+and untested hardware gaps are recorded in [`benchmarks/RESULTS.md`](../benchmarks/RESULTS.md).
+
 ## Isolated fixtures
 
 The [startup tests](../crates/cleansync-cli/tests/startup.rs) use a shared
