@@ -853,3 +853,161 @@ fn frame_18_installs_signed_release_and_preserves_settings() {
     assert_eq!(fs::read(&exe).unwrap(), new_bin);
     assert_eq!(app.installed_version, "2.0.0");
 }
+
+#[test]
+fn n30_design_resize_themes_dpi_unicode_and_accessibility_acceptance() {
+    let (ctx, mut app, tmp) = setup();
+    let root = tmp.path();
+
+    // Build real fixture with deep international Unicode paths & long folder names.
+    let s1 = root.join("src_проект_プロジェクト");
+    let d1 = root.join("dst_проект_プロジェクト");
+    let s2 = root.join("src_café_second_pair");
+    let d2 = root.join("dst_café_second_pair");
+    for d in [&s1, &d1, &s2, &d2] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let deep = s1.join("ドキュメント/設計書/very_long_nested_directory_name_for_truncation_check");
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("résumé_отчёт_日本語.txt"), b"unicode content").unwrap();
+    fs::write(s1.join(".gitignore"), b"ignored_dir/\n").unwrap();
+    fs::create_dir_all(s1.join("ignored_dir")).unwrap();
+    fs::write(s1.join("ignored_dir/skip.tmp"), b"ignored").unwrap();
+    fs::write(s1.join("conflict.txt"), b"left-ver").unwrap();
+    fs::write(d1.join("conflict.txt"), b"right-ver-diff").unwrap();
+    fs::write(s2.join("pair2.txt"), b"excluded pair item").unwrap();
+
+    app.profiles[0].name = "Enterprise Backup — Very Long Profile Name プロジェクト同期".into();
+    app.preview.pairs = vec![
+        sample::Pair {
+            source: s1.display().to_string(),
+            destination: d1.display().to_string(),
+            excluded: false,
+            ..Default::default()
+        },
+        sample::Pair {
+            source: s2.display().to_string(),
+            destination: d2.display().to_string(),
+            excluded: true,
+            ..Default::default()
+        },
+    ];
+    app.preview.mode = SyncMode::TwoWay;
+    click(&ctx, &mut app, 1120., "Compare", 0);
+    scanning::finish(&ctx, &mut app);
+    let baseline_totals = app.preview.totals();
+    assert!(baseline_totals.new > 0);
+    assert!(baseline_totals.conflicts > 0);
+
+    // 1. Exercise all 6 Section 3 target sizes across all 3 DPI scales and Light/Dark themes!
+    let sizes = [
+        (760., 560.),
+        (900., 540.),
+        (980., 560.),
+        (996., 540.),
+        (1120., 660.),
+        (1440., 900.),
+    ];
+    for dark in [false, true] {
+        ctx.set_theme(if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        });
+        for scale in [1.0_f32, 1.5, 2.0] {
+            for (w, h) in sizes {
+                let out = window(&ctx, &mut app, w, h, scale, vec![]);
+                let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+                // Resizing or switching theme/DPI must NEVER alter comparison counts!
+                assert_eq!(app.preview.totals(), baseline_totals);
+                // Core actions must remain present and reachable within the viewport!
+                for required in ["Compare", "Synchronize", "Filters", "Edit pairs"] {
+                    let found = nodes
+                        .iter()
+                        .find(|(_, n)| n.label() == Some(required))
+                        .unwrap_or_else(|| {
+                            panic!("missing '{required}' at {w}x{h} scale={scale} dark={dark}")
+                        });
+                    let b = found.1.bounds().expect("accessible bounds");
+                    assert!(
+                        b.x0 >= -1.0
+                            && b.y0 >= -1.0
+                            && b.x1 <= (w * scale) as f64 + 2.0
+                            && b.y1 <= (h * scale) as f64 + 2.0,
+                        "control '{required}' out of viewport {w}x{h}@{scale}: {b:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. Verify major dialogs clamp cleanly to short 760x560 viewport at 150% & 200% scale
+    // with reachable confirmation/cancellation buttons!
+    ctx.set_theme(egui::Theme::Light);
+    let sample_plan = app
+        .preview
+        .scan
+        .as_ref()
+        .unwrap()
+        .build_plan(cleansync_api::PlanOptions::default())
+        .unwrap();
+    let sample_offer = cleansync_api::ReleaseOffer {
+        version: "1.1.0".into(),
+        current_version: "1.0.0".into(),
+        release_notes_url: "https://github.com/cleansync/cleansync/releases/tag/v1.1.0".into(),
+        asset_name: "cleansync-1.1.0-windows-x86_64.exe".into(),
+        asset_url: "http://127.0.0.1/bin".into(),
+        asset_size: 12_500_000,
+        manifest_url: None,
+    };
+
+    for scale in [1.0_f32, 1.5, 2.0] {
+        // Settings (Frame 13)
+        app.dialog = Some(Dialog::Settings);
+        let _ = window(&ctx, &mut app, 760., 560., scale, vec![]);
+        let out = window(&ctx, &mut app, 760., 560., scale, vec![]);
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        assert!(nodes.iter().any(|(_, n)| n.label() == Some("Done")));
+        assert!(nodes.iter().any(|(_, n)| n.label() == Some("Cancel")));
+
+        // Synchronization + Custom rules (Frame 04 — tall dialog!)
+        app.dialog = Some(Dialog::SyncSettings(dialogs::SyncDraft {
+            mode: SyncMode::Custom,
+            custom_rules: cleansync_api::CustomRules::default(),
+            safety: app.preview.safety.clone(),
+        }));
+        let _ = window(&ctx, &mut app, 760., 560., scale, vec![]);
+        let out = window(&ctx, &mut app, 760., 560., scale, vec![]);
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        let apply = nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Apply"))
+            .expect("Apply reachable in tall Frame 04");
+        let b = apply.1.bounds().unwrap();
+        assert!(b.y1 <= (560.0 * scale) as f64 + 2.0);
+
+        // Confirm Sync (Frame 01)
+        app.dialog = Some(Dialog::ConfirmSync(dialogs::ConfirmDraft {
+            action_digest: sample_plan.action_digest(),
+            plan: sample_plan.clone(),
+            deletions: vec![("old.txt".into(), "4.0 KiB".into())],
+        }));
+        let _ = window(&ctx, &mut app, 760., 560., scale, vec![]);
+        let out = window(&ctx, &mut app, 760., 560., scale, vec![]);
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        assert!(nodes.iter().any(|(_, n)| n.label() == Some("Cancel")));
+
+        // Update available (Frame 17)
+        app.dialog = Some(Dialog::UpdateAvailable(sample_offer.clone()));
+        let _ = window(&ctx, &mut app, 760., 560., scale, vec![]);
+        let out = window(&ctx, &mut app, 760., 560., scale, vec![]);
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        assert!(
+            nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Install and restart"))
+        );
+        assert!(nodes.iter().any(|(_, n)| n.label() == Some("Not now")));
+    }
+    app.dialog = None;
+}

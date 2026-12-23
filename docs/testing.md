@@ -470,6 +470,16 @@ against a release build to reproduce local startup, cancellation, scan, memory
 and transfer benchmarks on disposable directories. Published local measurements
 and untested hardware gaps are recorded in [`benchmarks/RESULTS.md`](../benchmarks/RESULTS.md).
 
+## N30 Design and accessibility verification
+
+Run `cargo test --locked -p cleansync-gui --lib`. The
+`n30_design_resize_themes_dpi_unicode_and_accessibility_acceptance` test exercises
+all six target window sizes (`760×560` through `1440×900`) at 100%, 150% and 200%
+DPI in both light and dark themes with long profile names, deep international
+Unicode paths and tall modal dialogs. Frame-by-frame audit notes and intentional
+deviations against all 26 FigCraft frames, drawer 19A and the three action tooltips
+are documented in [`docs/design-verification.md`](design-verification.md).
+
 ## Isolated fixtures
 
 The [startup tests](../crates/cleansync-cli/tests/startup.rs) use a shared
