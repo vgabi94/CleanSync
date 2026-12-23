@@ -198,7 +198,7 @@ impl Desktop {
             Dialog::Scanning(_) => "Comparing folders".into(),
             Dialog::Transferring(_) => "Transfer".into(),
             Dialog::Interrupted(_) => "Interrupted".into(),
-            Dialog::Report(_) => "Report".into(),
+            Dialog::Report(rec) => transfer::report_title(rec).into(),
             Dialog::History(_) => "History".into(),
             Dialog::UpdateAvailable(_) => "Update available".into(),
             Dialog::InstallingUpdate(job) => format!("Installing CleanSync {}", job.version),
@@ -215,6 +215,8 @@ impl Desktop {
         let mut close = false;
         let width: f32 = if matches!(view, Dialog::Transferring(_)) {
             1060.0_f32.min(ctx.content_rect().width() - 32.0).max(440.0)
+        } else if matches!(view, Dialog::Report(_)) {
+            580.
         } else if matches!(view, Dialog::EditPairs(_) | Dialog::License(_)) {
             548.
         } else {
@@ -420,7 +422,12 @@ impl Desktop {
                             }
                             close |= transfer::interrupted_buttons(ui, draft, &mut self.dialog);
                         } else if let Dialog::Report(_) = &view {
-                            close |= ui.button("Done").clicked();
+                            close |= ui
+                                .add(
+                                    Button::new(RichText::new("Close").color(Color32::WHITE))
+                                        .fill(Color32::from_rgb(34, 91, 211)),
+                                )
+                                .clicked();
                             if ui.button("View history").clicked() {
                                 self.open_history();
                                 close = true;

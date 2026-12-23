@@ -165,6 +165,7 @@ the paths it describes.
 | N32 | `n32_profile_and_tree_controls_end_to_end` | Covers Edit profile across all tabs and narrow widths, Update file-plus / Mirror / Two-way / Custom mode icons, Expand All / Collapse All shared tree controls, disabled flat-tab and zero-folder states, search filter preservation, nearest-ancestor focus recovery after collapse, zero rescans, unchanged plan digest and O(1) FoldState million-row toggles. | Windows, Linux, macOS |
 | N33 | `old_profiles_saving_reordering_root_replacement_and_validation`, `duplicate_names_across_pairs_nested_rules_precedence_and_untouched_siblings`, `missing_source_in_mirror_cannot_delete_protected_counterpart_and_two_way_keeps_opposite_side`, `stale_approvals_rule_mutation_and_mcp_policy_revocation_fail_closed`, `cli_and_mcp_bypasses_enforce_policy_and_preserve_untouched_siblings` | Covers old TOML profiles, pair reordering & root-replacement bypass invalidation, traversal/`.git` rejection, duplicate names across pairs with untouched siblings on disk, nested/same-file/include/opposite-side rule precedence, pruned parent safety, Mirror missing-source protection, stale approval & rule-mutation revalidation, CLI `--bypass` & `profile bypass`, and live MCP policy enforcement & revocation. | Windows, Linux, macOS |
 | N34 | `n34_ignored_and_filters_bypass_workflow_end_to_end` | Exercises frames 05, 07, 22, 25 and 28–30 end to end: folder vs eligible file rows, one-time bypass & compare with zero premature writes, profile switch clearing temporary bypasses, failed save error retention, naming an unsaved profile to persist a bypass, restart persistence, staged removal cancelled vs applied in Filters, and byte-identical `.gitignore`. | Windows, Linux, macOS |
+| N35 | `mixed_errors_metadata_warnings_both_directions_duplicate_names_and_profile_edits`, `legacy_history_records_and_issue_counts_exceeding_activity_buffer`, `n35_transfer_activity_full_path_tooltips_and_structured_reports` | Injects failed writes (with intact originals), timestamp metadata warnings, mixed outcomes, cancellation, reverse Two-way copies, duplicate filenames across pairs, Unicode paths, legacy history JSON loading, post-run profile root edits, >200 issues exceeding the activity buffer, Frame 31 focusable full-path tooltips, Frames 32–33 ordered Reports and GUI/CLI/MCP outcome parity. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 
@@ -528,6 +529,18 @@ switch or a fresh Compare, failed profile saves keep Frame 29 open with an
 error, naming an unsaved profile persists the bypass across restart, Filters
 Frame 30 stages removals until Apply (discarding on Cancel), and `.gitignore`
 stays byte-identical throughout.
+
+## N35 Transfer paths and issue history
+
+Run `cargo test --locked -p cleansync-api --test issue_history` and
+`cargo test --locked -p cleansync-gui --lib`. Covers full affected-side absolute
+paths in Recent activity (Frame 31) across both copy directions, duplicate
+filenames in different pairs and Unicode paths with hover and keyboard focus
+tooltips; timestamp-preservation metadata warnings vs failed writes with intact
+originals; structured `RunIssue` persistence independent of the 200-entry
+activity buffer; legacy v1 history JSON compatibility; preserved paths after
+profile root edits; Frames 32–33 Reports ordering Errors before Warnings with
+pinned View history and Close actions; and GUI/CLI/MCP outcome parity.
 
 ## Isolated fixtures
 

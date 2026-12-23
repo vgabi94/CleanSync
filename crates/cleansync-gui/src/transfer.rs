@@ -536,8 +536,8 @@ impl TransferJob {
                 let row_font = egui::FontId::proportional(12.5);
                 let act_font = theme::bold(12.5);
                 let green = color(ui, 0x00845d, 0x68e4b7);
-                for item in &snap.recent_activity {
-                    let (r, resp) = ui.allocate_exact_size(vec2(row_w, 32.0), egui::Sense::hover());
+                for (idx, item) in snap.recent_activity.iter().enumerate() {
+                    let (r, _) = ui.allocate_exact_size(vec2(row_w, 32.0), egui::Sense::hover());
                     let display_action = if item.error.is_some() {
                         "Failed"
                     } else {
@@ -554,8 +554,44 @@ impl TransferJob {
                         "Deleted" | "Failed" => ui.visuals().error_fg_color,
                         _ => ink(ui),
                     };
+                    let full_path = item.full_path.as_deref().unwrap_or(item.path.as_str());
                     let file_name = item.path.rsplit(['/', '\\']).next().unwrap_or(&item.path);
-                    let shown_file = fit(ui, file_name, &row_font, file_col_w - 4.0);
+                    let shown_file = fit(ui, file_name, &row_font, file_col_w - 8.0);
+                    let file_rect = Rect::from_min_max(
+                        Pos2::new(r.left() + time_col_w + action_col_w - 4.0, r.top() + 3.0),
+                        Pos2::new(r.right(), r.bottom() - 3.0),
+                    );
+                    let tooltip_text = if let Some(err) = &item.error {
+                        format!("{full_path}\n{err}")
+                    } else {
+                        full_path.to_owned()
+                    };
+                    let file_resp = ui
+                        .push_id(("activity_file", idx), |ui| {
+                            let resp = ui
+                                .allocate_rect(file_rect, egui::Sense::focusable_noninteractive());
+                            let accessible = if let Some(err) = &item.error {
+                                format!("{display_action} · {full_path} · {err}")
+                            } else {
+                                format!("{display_action} · {full_path}")
+                            };
+                            resp.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Label, true, &accessible)
+                            });
+                            resp
+                        })
+                        .inner;
+                    if file_resp.has_focus() || file_resp.hovered() {
+                        ui.painter().rect_filled(file_rect, 4.0, tint(ui));
+                    }
+                    if file_resp.has_focus() {
+                        ui.painter().rect_stroke(
+                            file_rect,
+                            4.0,
+                            Stroke::new(1.5, accent(ui)),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
                     ui.painter().text(
                         Pos2::new(r.left(), r.center().y),
                         egui::Align2::LEFT_CENTER,
@@ -575,7 +611,11 @@ impl TransferJob {
                         egui::Align2::LEFT_CENTER,
                         shown_file,
                         row_font.clone(),
-                        ink(ui),
+                        if file_resp.has_focus() {
+                            accent(ui)
+                        } else {
+                            ink(ui)
+                        },
                     );
                     ui.painter().line_segment(
                         [
@@ -584,11 +624,7 @@ impl TransferJob {
                         ],
                         Stroke::new(0.5, border),
                     );
-                    if let Some(err) = &item.error {
-                        resp.on_hover_text(format!("{}\n{}", item.path, err));
-                    } else {
-                        resp.on_hover_text(&item.path);
-                    }
+                    tip(&file_resp, &tooltip_text);
                 }
             });
 
@@ -826,62 +862,205 @@ pub(super) fn interrupted_body(ui: &mut Ui, draft: &mut InterruptedDraft) {
     ui.checkbox(&mut draft.apply_to_similar, "Apply to similar errors");
 }
 
-pub(super) fn report_body(ui: &mut Ui, record: &RunRecord) {
-    let heading = match (record.state, record.outcome) {
+pub(super) fn report_title(record: &RunRecord) -> &'static str {
+    match (record.state, record.outcome) {
         (JobState::Cancelled, _) => "Synchronization cancelled",
-        (_, RunOutcome::Error) => "Synchronization completed with errors",
-        (_, RunOutcome::Warning) => "Synchronization completed with warnings",
+        (_, RunOutcome::Error) => "Completed with errors",
+        (_, RunOutcome::Warning) => "Completed with warnings",
         _ => "Synchronization complete",
-    };
-    ui.strong(heading);
-    ui.weak(&record.profile_name);
+    }
+}
+
+pub(super) fn report_body(ui: &mut Ui, record: &RunRecord) {
+    use cleansync_api::IssueSeverity;
+
+    let issues = record.effective_issues();
+    let err_count = issues
+        .iter()
+        .filter(|i| i.severity == IssueSeverity::Error)
+        .count();
+    let warn_count = issues
+        .iter()
+        .filter(|i| i.severity == IssueSeverity::Warning)
+        .count();
+
+    // Subtitle row: status icon + profile name on left, severity summary on right.
+    ui.horizontal(|ui| {
+        let icon = match (record.state, record.outcome) {
+            (JobState::Cancelled, _) => Icon::Dash,
+            (_, RunOutcome::Error) => Icon::Error,
+            (_, RunOutcome::Warning) => Icon::Warning,
+            _ => Icon::Success,
+        };
+        let (ir, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
+        icon.draw(ui, ir.center(), muted(ui));
+        ui.strong(&record.profile_name);
+        if err_count > 0 || warn_count > 0 {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let warn_text = format!(
+                    "{warn_count} {}",
+                    if warn_count == 1 {
+                        "warning"
+                    } else {
+                        "warnings"
+                    }
+                );
+                let err_text = format!(
+                    "{err_count} {}",
+                    if err_count == 1 { "error" } else { "errors" }
+                );
+                let sev_color = if err_count > 0 {
+                    ui.visuals().error_fg_color
+                } else {
+                    ui.visuals().warn_fg_color
+                };
+                ui.label(
+                    RichText::new(format!("{err_text} · {warn_text}"))
+                        .font(theme::bold(13.0))
+                        .color(sev_color),
+                );
+            });
+        }
+    });
     ui.add_space(8.0);
 
+    // Summary stats card (4 columns matching Frames 32 & 33).
     let deleted_label = if !record.permanently_deleted.is_empty() {
-        "Permanently deleted"
+        "Deleted"
     } else {
-        "Moved to Recycle Bin"
+        "Recycled"
     };
     let deleted_count = record.trashed.len() + record.permanently_deleted.len();
-
-    for (label, value) in [
+    let has_split_counts = record.created_files_count > 0
+        || record.updated_files_count > 0
+        || record.copied_files.is_empty();
+    let (c1_label, c1_val, c2_label, c2_val) = if has_split_counts {
+        let created_total = record.created_files_count + record.created_dirs.len();
         (
-            "Created / copied",
+            "Created",
             format!(
-                "{} files, {} folders",
-                record.copied_files.len(),
-                record.created_dirs.len()
+                "{created_total} {}",
+                if created_total == 1 { "file" } else { "files" }
+            ),
+            "Updated",
+            format!(
+                "{} {}",
+                record.updated_files_count,
+                if record.updated_files_count == 1 {
+                    "file"
+                } else {
+                    "files"
+                }
+            ),
+        )
+    } else {
+        (
+            "Copied",
+            format!("{} files", record.copied_files.len()),
+            "Folders",
+            format!("{}", record.created_dirs.len()),
+        )
+    };
+    let stats = [
+        (c1_label, c1_val),
+        (c2_label, c2_val),
+        (
+            deleted_label,
+            format!(
+                "{deleted_count} {}",
+                if deleted_count == 1 { "file" } else { "files" }
             ),
         ),
-        (deleted_label, format!("{deleted_count} items")),
         ("Transferred", review::bytes(record.bytes_copied)),
-        ("Skipped", format!("{} items", record.skipped.len())),
-        (
-            "Errors",
-            if record.failed.is_empty() {
-                "None".into()
-            } else {
-                format!("{} failed", record.failed.len())
-            },
-        ),
-    ] {
-        ui.horizontal(|ui| {
-            ui.label(label);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.strong(value);
+    ];
+    egui::Frame::new()
+        .fill(color(ui, 0xf3f7fc, 0x162436))
+        .corner_radius(6)
+        .inner_margin(egui::Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            let col_w = (ui.available_width() / 4.0).max(70.0);
+            ui.horizontal(|ui| {
+                for (label, value) in &stats {
+                    ui.allocate_ui_with_layout(
+                        vec2(col_w, 36.0),
+                        Layout::top_down(Align::LEFT),
+                        |ui| {
+                            ui.weak(*label);
+                            ui.strong(value);
+                        },
+                    );
+                }
             });
         });
-        ui.separator();
+
+    let (file_issues, run_issues): (Vec<_>, Vec<_>) = issues
+        .into_iter()
+        .partition(|i| i.resolved_path.is_some() || i.relative_path.is_some());
+
+    if !file_issues.is_empty() {
+        ui.add_space(12.0);
+        ui.strong("Files needing attention");
+        ui.add_space(4.0);
+        for issue in &file_issues {
+            ui.separator();
+            let is_err = issue.severity == IssueSeverity::Error;
+            let sev_label = if is_err { "Error" } else { "Warning" };
+            let sev_color = if is_err {
+                ui.visuals().error_fg_color
+            } else {
+                ui.visuals().warn_fg_color
+            };
+            let display_path = issue
+                .resolved_path
+                .as_deref()
+                .or_else(|| {
+                    issue
+                        .relative_path
+                        .as_ref()
+                        .and_then(|p| p.as_path().to_str())
+                })
+                .unwrap_or("Unknown path");
+            ui.horizontal(|ui| {
+                let (ir, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+                (if is_err { Icon::Error } else { Icon::Warning }).draw(ui, ir.center(), sev_color);
+                ui.label(
+                    RichText::new(sev_label)
+                        .font(theme::bold(13.0))
+                        .color(sev_color),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.weak(&issue.operation);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(display_path).font(theme::bold(13.0)))
+                                .truncate(),
+                        )
+                        .on_hover_text(display_path);
+                    });
+                });
+            });
+            let detail = match &issue.recovery_hint {
+                Some(hint) if !issue.message.contains(hint.as_str()) => {
+                    format!("{} {}", issue.message, hint)
+                }
+                _ => issue.message.clone(),
+            };
+            ui.add(egui::Label::new(RichText::new(detail).color(muted(ui))).wrap());
+        }
     }
 
-    for (key, err) in &record.failed {
-        ui.colored_label(
-            ui.visuals().error_fg_color,
-            format!("{}: {}", key.relative_path.as_path().display(), err.message),
-        );
-    }
-    for w in &record.warnings {
-        ui.colored_label(ui.visuals().warn_fg_color, &w.message);
+    if !run_issues.is_empty() {
+        ui.add_space(10.0);
+        ui.strong("Run notices");
+        ui.add_space(4.0);
+        for issue in &run_issues {
+            let color = if issue.severity == IssueSeverity::Error {
+                ui.visuals().error_fg_color
+            } else {
+                ui.visuals().warn_fg_color
+            };
+            ui.add(egui::Label::new(RichText::new(&issue.message).color(color)).wrap());
+        }
     }
 }
 

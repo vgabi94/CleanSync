@@ -112,13 +112,8 @@ impl Desktop {
                                 Some(cleansync_api::RunOutcome::Success) => Outcome::Success,
                                 Some(cleansync_api::RunOutcome::Warning) => Outcome::Warning,
                                 Some(cleansync_api::RunOutcome::Error) => Outcome::Error,
-                                Some(cleansync_api::RunOutcome::Cancelled) | None => {
-                                    if sum.latest_log_job_id.is_some() {
-                                        Outcome::Warning
-                                    } else {
-                                        Outcome::Never
-                                    }
-                                }
+                                Some(cleansync_api::RunOutcome::Cancelled) => Outcome::Cancelled,
+                                None => Outcome::Never,
                             };
                             (
                                 age_owned.as_str(),
@@ -189,6 +184,7 @@ impl Desktop {
                         Outcome::Success => (Icon::Success, "Completed successfully"),
                         Outcome::Warning => (Icon::Warning, "Completed with warnings"),
                         Outcome::Error => (Icon::Error, "Completed with errors"),
+                        Outcome::Cancelled => (Icon::Dash, "Cancelled"),
                         Outcome::Never => (Icon::Dash, "No log"),
                     };
                     let log = rect(log_x - 14., row.center().y - 14., 28., 28.);

@@ -153,6 +153,10 @@ fn history_tracks_last_sync_and_log_independently_overdue_boundary_and_recovery(
             bytes_copied: 0,
             dry_run: dry,
             effective_copy_limit: 1,
+            created_files_count: 0,
+            updated_files_count: 0,
+            pair_roots: vec![],
+            issues: vec![],
         };
 
     // 1. Completed warning run at t=1_000_000 sets both Last sync and Log.

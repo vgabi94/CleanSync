@@ -7,6 +7,7 @@ pub enum Outcome {
     Success,
     Warning,
     Error,
+    Cancelled,
     Never,
 }
 

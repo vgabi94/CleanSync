@@ -518,6 +518,10 @@ fn scenario_4_interrupted_transfer_recovery_and_reconciliation() {
         bytes_copied: 0,
         dry_run: false,
         effective_copy_limit: 1,
+        created_files_count: 0,
+        updated_files_count: 0,
+        pair_roots: Vec::new(),
+        issues: Vec::new(),
     };
     history.save_run(&crashed).unwrap();
 

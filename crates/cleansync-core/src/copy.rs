@@ -214,6 +214,7 @@ pub struct CopyReport {
     pub copied_files: Vec<EntryKey>,
     pub skipped: Vec<EntryKey>,
     pub failed: Vec<(EntryKey, SyncError)>,
+    pub metadata_warnings: Vec<(EntryKey, Side, SyncError)>,
     pub bytes_copied: u64,
     pub halted_pairs: HashSet<PairId>,
     pub effective_limit: usize,
@@ -519,7 +520,8 @@ pub fn execute_copies(
         .min(file_tasks.len());
 
     let halted = Mutex::new(report.halted_pairs.clone());
-    type CopyOutcome = Result<(EntryKey, u64), (EntryKey, SyncError, bool)>;
+    type CopyOutcome =
+        Result<(EntryKey, Side, u64, Option<SyncError>), (EntryKey, SyncError, bool)>;
     let results: Mutex<Vec<CopyOutcome>> = Mutex::new(Vec::with_capacity(file_tasks.len()));
     let next_index = AtomicUsize::new(0);
     let remaining = AtomicUsize::new(file_tasks.len());
@@ -585,6 +587,7 @@ pub fn execute_copies(
                     let file_res = copy_one_file(
                         backend,
                         &item.expected.key,
+                        *target,
                         src,
                         dst,
                         dst_root,
@@ -599,7 +602,7 @@ pub fn execute_copies(
                     let left_over = remaining.fetch_sub(1, Ordering::AcqRel).saturating_sub(1);
 
                     match file_res {
-                        Ok(bytes) => {
+                        Ok((bytes, meta_warn)) => {
                             if matches!(concurrency, CopyConcurrency::Auto) {
                                 let dp = DirectedPair {
                                     source: src_dev.id.clone(),
@@ -634,10 +637,12 @@ pub fn execute_copies(
                                     );
                                 }
                             }
-                            results
-                                .lock()
-                                .unwrap()
-                                .push(Ok((item.expected.key.clone(), bytes)));
+                            results.lock().unwrap().push(Ok((
+                                item.expected.key.clone(),
+                                *target,
+                                bytes,
+                                meta_warn,
+                            )));
                         }
                         Err((err, hard_halt)) => {
                             if err.code == ErrorCode::Cancelled {
@@ -672,9 +677,12 @@ pub fn execute_copies(
     report.halted_pairs = halted.into_inner().unwrap();
     for outcome in results.into_inner().unwrap() {
         match outcome {
-            Ok((key, bytes)) => {
+            Ok((key, target, bytes, meta_warn)) => {
                 report.bytes_copied = report.bytes_copied.saturating_add(bytes);
-                report.copied_files.push(key);
+                report.copied_files.push(key.clone());
+                if let Some(warn) = meta_warn {
+                    report.metadata_warnings.push((key, target, warn));
+                }
             }
             Err((key, err, _)) => {
                 report.failed.push((key, err));
@@ -692,6 +700,7 @@ pub fn execute_copies(
 fn copy_one_file(
     backend: &dyn CopyBackend,
     key: &EntryKey,
+    target: Side,
     src: &Path,
     dst: &Path,
     dest_root: &Path,
@@ -700,11 +709,11 @@ fn copy_one_file(
     verify: bool,
     cancel: &CancellationToken,
     on_bytes: &(dyn Fn(&EntryKey, u64) + Sync),
-) -> Result<u64, (SyncError, bool)> {
+) -> Result<(u64, Option<SyncError>), (SyncError, bool)> {
     let loc = || {
         Some(ErrorLocation {
             pair_id: key.pair_id,
-            side: Some(Side::Right),
+            side: Some(target),
             relative_path: Some(key.relative_path.clone()),
         })
     };
@@ -749,7 +758,7 @@ fn copy_one_file(
             .map_err(|e| classify_copy_io_error(e, loc()))?;
         let staged_path = staged.path().to_path_buf();
 
-        let step: Result<u64, (SyncError, bool)> = (|| {
+        let step: Result<(u64, Option<SyncError>), (SyncError, bool)> = (|| {
             let mut reader = backend
                 .open_read(src)
                 .map_err(|e| classify_copy_io_error(e, loc()))?;
@@ -775,10 +784,17 @@ fn copy_one_file(
             staged
                 .flush_and_sync()
                 .map_err(|e| classify_copy_io_error(e, loc()))?;
-            if let Some(ts) = mtime {
-                staged
-                    .set_modified(ts)
-                    .map_err(|e| classify_copy_io_error(e, loc()))?;
+            let mut meta_warning = None;
+            if let Some(ts) = mtime
+                && let Err(e) = staged.set_modified(ts)
+            {
+                meta_warning = Some(SyncError {
+                    code: ErrorCode::PartialCompletion,
+                    message: format!(
+                        "Copied the file but could not preserve its modification time ({e})."
+                    ),
+                    location: loc(),
+                });
             }
             // Drop handle before verification and replacement (required on Windows!).
             drop(staged);
@@ -810,11 +826,11 @@ fn copy_one_file(
             backend
                 .replace_target(&staged_path, dst)
                 .map_err(|e| classify_copy_io_error(e, loc()))?;
-            Ok(total)
+            Ok((total, meta_warning))
         })();
 
         match step {
-            Ok(bytes) => return Ok(bytes),
+            Ok(outcome) => return Ok(outcome),
             Err((err, hard)) => {
                 // Always clean up staged file; original target remains intact.
                 let _ = backend.remove_staged(&staged_path);

@@ -18,7 +18,8 @@ pub mod updates;
 pub use adaptive_store::{AdaptiveHintStore, current_machine_id};
 pub use baseline_store::BaselineStore;
 pub use history::{
-    HistoryStore, JobState, OVERDUE_THRESHOLD_SECS, ProfileRunSummary, RunOutcome, RunRecord,
+    HistoryStore, IssueSeverity, JobState, OVERDUE_THRESHOLD_SECS, ProfileRunSummary, RunIssue,
+    RunOutcome, RunRecord,
 };
 pub use jobs::{
     ActiveJobRegistry, ActivityItem, ExecuteOptions, MonotonicClock, SystemClock, TransferSnapshot,

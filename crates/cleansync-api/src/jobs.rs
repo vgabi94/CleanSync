@@ -15,10 +15,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Action, ActiveTransfer, CancellationToken, CopyBackend, CopyConcurrency, CopyOptions,
-    DeletionPolicy, EntryKey, ErrorCode, FilterOptions, HistoryStore, JobState, Phase, PlanStore,
-    RemoveOptions, RunOutcome, RunRecord, ScanOutcome, Side, SyncError, TrashAdapter,
-    ValidatedPlan, execute_copies, execute_deletions, plan_store::now_unix_s,
-    preflight_destinations, validate_copy_concurrency,
+    DeletionPolicy, EntryKey, ErrorCode, FilterOptions, HistoryStore, IssueSeverity, JobState,
+    PairId, Phase, PlanStore, RemoveOptions, RunIssue, RunOutcome, RunRecord, ScanOutcome, Side,
+    SyncError, TrashAdapter, ValidatedPlan, execute_copies, execute_deletions,
+    plan_store::now_unix_s, preflight_destinations, validate_copy_concurrency,
 };
 
 const MAX_ACTIVITY_ENTRIES: usize = 200;
@@ -51,6 +51,12 @@ impl MonotonicClock for SystemClock {
 pub struct ActivityItem {
     pub elapsed_ms: u64,
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair_id: Option<PairId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<Side>,
     pub action: String,
     pub error: Option<String>,
 }
@@ -252,6 +258,20 @@ impl TransferTracker {
         error: Option<String>,
         now_ms: u64,
     ) {
+        self.finish_item_with_path(key, None, None, action, skipped, error, now_ms);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_item_with_path(
+        &mut self,
+        key: &EntryKey,
+        side: Option<Side>,
+        full_path: Option<String>,
+        action: &str,
+        skipped: bool,
+        error: Option<String>,
+        now_ms: u64,
+    ) {
         let id = format!("{}:{}", key.pair_id, key.relative_path.as_path().display());
         self.active.remove(&id);
         if skipped {
@@ -267,6 +287,9 @@ impl TransferTracker {
         self.recent.push_front(ActivityItem {
             elapsed_ms: self.active_elapsed_ms(now_ms),
             path: key.relative_path.as_path().display().to_string(),
+            full_path,
+            pair_id: Some(key.pair_id),
+            side,
             action: action.to_owned(),
             error,
         });
@@ -402,6 +425,25 @@ pub fn execute_plan(
                 CopyConcurrency::Auto => 1,
                 CopyConcurrency::Fixed(n) => n.get(),
             },
+            created_files_count: 0,
+            updated_files_count: 0,
+            pair_roots: plan.profile.folders.clone(),
+            issues: plan
+                .warnings
+                .iter()
+                .map(|w| RunIssue {
+                    severity: IssueSeverity::Warning,
+                    operation: "Run".into(),
+                    pair_id: w.location.as_ref().map(|l| l.pair_id),
+                    relative_path: w.location.as_ref().and_then(|l| l.relative_path.clone()),
+                    side: w.location.as_ref().and_then(|l| l.side),
+                    resolved_path: None,
+                    code: Some(w.code),
+                    message: w.message.clone(),
+                    recovery_hint: None,
+                    original_intact: false,
+                })
+                .collect(),
         });
     }
 
@@ -486,6 +528,10 @@ pub fn execute_validated_plan(
         bytes_copied: 0,
         dry_run: options.dry_run,
         effective_copy_limit: initial_limit,
+        created_files_count: 0,
+        updated_files_count: 0,
+        pair_roots: plan.profile.folders.clone(),
+        issues: Vec::new(),
     };
 
     // Dry runs validate, preflight, emit summary and touch zero files or profile history.
@@ -527,17 +573,34 @@ pub fn execute_validated_plan(
         }
     }
     let _reg_guard = RegistryGuard(registry.map(|r| (r, job_id.clone())));
-    let action_labels: BTreeMap<_, &'static str> = plan
+    let pair_roots_map: HashMap<PairId, (std::path::PathBuf, std::path::PathBuf)> = plan
+        .profile
+        .folders
+        .iter()
+        .map(|p| (p.id, (p.left.clone(), p.right.clone())))
+        .collect();
+    let resolve_affected = |key: &EntryKey, side: Side| -> String {
+        if let Some((left, right)) = pair_roots_map.get(&key.pair_id) {
+            let root = match side {
+                Side::Left => left,
+                Side::Right => right,
+            };
+            root.join(key.relative_path.as_path()).display().to_string()
+        } else {
+            key.relative_path.as_path().display().to_string()
+        }
+    };
+    let action_meta: BTreeMap<_, (Action, &'static str, Side)> = plan
         .items
         .iter()
         .map(|i| {
-            let label = match i.action {
-                cleansync_core::Action::Create { .. } => "Created",
-                cleansync_core::Action::Update { .. } => "Updated",
-                cleansync_core::Action::Delete { .. } => "Deleted",
-                _ => "Copied",
+            let (label, side) = match i.action {
+                cleansync_core::Action::Create { target } => ("Created", target),
+                cleansync_core::Action::Update { target } => ("Updated", target),
+                cleansync_core::Action::Delete { target, .. } => ("Deleted", target),
+                _ => ("Copied", Side::Right),
             };
-            (i.expected.key.clone(), label)
+            (i.expected.key.clone(), (i.action, label, side))
         })
         .collect();
     let expected_sizes: BTreeMap<_, u64> = plan
@@ -585,8 +648,13 @@ pub fn execute_validated_plan(
                 .get(&id)
                 .is_some_and(|a| a.total_bytes > 0 && a.bytes_copied >= a.total_bytes);
             if reached_end && streamed_done.lock().unwrap().insert(key.clone()) {
-                let label = action_labels.get(key).copied().unwrap_or("Copied");
-                t.finish_item(key, label, false, None, now);
+                let (_, label, side) =
+                    action_meta
+                        .get(key)
+                        .copied()
+                        .unwrap_or((Action::Skip, "Copied", Side::Right));
+                let full = resolve_affected(key, side);
+                t.finish_item_with_path(key, Some(side), Some(full), label, false, None, now);
             }
             let mut snap = t.snapshot(now);
             snap.effective_copy_limit = initial_limit;
@@ -606,22 +674,102 @@ pub fn execute_validated_plan(
             let mut t = tracker.lock().unwrap();
             let done_set = streamed_done.lock().unwrap();
             for key in &copy_report.created_dirs {
-                t.finish_item(key, "Created", false, None, clock.now_ms());
+                let side = action_meta.get(key).map_or(Side::Right, |(_, _, s)| *s);
+                let full = resolve_affected(key, side);
+                t.finish_item_with_path(
+                    key,
+                    Some(side),
+                    Some(full),
+                    "Created",
+                    false,
+                    None,
+                    clock.now_ms(),
+                );
             }
             for key in &copy_report.copied_files {
+                let (act, label, side) = action_meta.get(key).copied().unwrap_or((
+                    Action::Create {
+                        target: Side::Right,
+                    },
+                    "Copied",
+                    Side::Right,
+                ));
+                match act {
+                    Action::Create { .. } => record.created_files_count += 1,
+                    Action::Update { .. } => record.updated_files_count += 1,
+                    _ => {}
+                }
                 if !done_set.contains(key) {
-                    let label = action_labels.get(key).copied().unwrap_or("Copied");
-                    t.finish_item(key, label, false, None, clock.now_ms());
+                    let full = resolve_affected(key, side);
+                    t.finish_item_with_path(
+                        key,
+                        Some(side),
+                        Some(full),
+                        label,
+                        false,
+                        None,
+                        clock.now_ms(),
+                    );
                 }
             }
+            for (key, side, warn) in &copy_report.metadata_warnings {
+                let (_, label, _) = action_meta.get(key).copied().unwrap_or((
+                    Action::Create { target: *side },
+                    "Created",
+                    *side,
+                ));
+                let full = resolve_affected(key, *side);
+                record.warnings.push(warn.clone());
+                record.issues.push(RunIssue {
+                    severity: IssueSeverity::Warning,
+                    operation: label.into(),
+                    pair_id: Some(key.pair_id),
+                    relative_path: Some(key.relative_path.clone()),
+                    side: Some(*side),
+                    resolved_path: Some(full),
+                    code: Some(warn.code),
+                    message: warn.message.clone(),
+                    recovery_hint: None,
+                    original_intact: false,
+                });
+            }
             for (key, err) in &copy_report.failed {
-                t.finish_item(
+                let (act, _, side) = action_meta.get(key).copied().unwrap_or((
+                    Action::Update {
+                        target: Side::Right,
+                    },
+                    "Failed",
+                    Side::Right,
+                ));
+                let side = err.location.as_ref().and_then(|l| l.side).unwrap_or(side);
+                let full = resolve_affected(key, side);
+                let fail_op = match act {
+                    Action::Create { .. } => "Create failed",
+                    Action::Update { .. } => "Update failed",
+                    _ => "Copy failed",
+                };
+                let (hint, intact) = copy_failure_guidance(err);
+                t.finish_item_with_path(
                     key,
+                    Some(side),
+                    Some(full.clone()),
                     "Failed",
                     false,
                     Some(err.message.clone()),
                     clock.now_ms(),
                 );
+                record.issues.push(RunIssue {
+                    severity: IssueSeverity::Error,
+                    operation: fail_op.into(),
+                    pair_id: Some(key.pair_id),
+                    relative_path: Some(key.relative_path.clone()),
+                    side: Some(side),
+                    resolved_path: Some(full),
+                    code: Some(err.code),
+                    message: err.message.clone(),
+                    recovery_hint: hint,
+                    original_intact: intact,
+                });
             }
             record.created_dirs = copy_report.created_dirs;
             record.copied_files = copy_report.copied_files;
@@ -669,22 +817,76 @@ pub fn execute_validated_plan(
             Ok(rem) => {
                 let mut t = tracker.lock().unwrap();
                 for key in &rem.trashed {
-                    t.finish_item(key, "trash", false, None, clock.now_ms());
+                    let side = action_meta.get(key).map_or(Side::Right, |(_, _, s)| *s);
+                    let full = resolve_affected(key, side);
+                    t.finish_item_with_path(
+                        key,
+                        Some(side),
+                        Some(full),
+                        "Deleted",
+                        false,
+                        None,
+                        clock.now_ms(),
+                    );
                 }
                 for key in &rem.permanently_deleted {
-                    t.finish_item(key, "delete", false, None, clock.now_ms());
+                    let side = action_meta.get(key).map_or(Side::Right, |(_, _, s)| *s);
+                    let full = resolve_affected(key, side);
+                    t.finish_item_with_path(
+                        key,
+                        Some(side),
+                        Some(full),
+                        "Deleted",
+                        false,
+                        None,
+                        clock.now_ms(),
+                    );
                 }
                 for key in &rem.skipped {
-                    t.finish_item(key, "delete", true, None, clock.now_ms());
+                    let side = action_meta.get(key).map_or(Side::Right, |(_, _, s)| *s);
+                    let full = resolve_affected(key, side);
+                    t.finish_item_with_path(
+                        key,
+                        Some(side),
+                        Some(full),
+                        "Deleted",
+                        true,
+                        None,
+                        clock.now_ms(),
+                    );
                 }
                 for (key, err) in &rem.failed {
-                    t.finish_item(
+                    let side = err
+                        .location
+                        .as_ref()
+                        .and_then(|l| l.side)
+                        .or_else(|| action_meta.get(key).map(|(_, _, s)| *s))
+                        .unwrap_or(Side::Right);
+                    let full = resolve_affected(key, side);
+                    t.finish_item_with_path(
                         key,
-                        "delete",
+                        Some(side),
+                        Some(full.clone()),
+                        "Failed",
                         false,
                         Some(err.message.clone()),
                         clock.now_ms(),
                     );
+                    record.issues.push(RunIssue {
+                        severity: IssueSeverity::Error,
+                        operation: "Delete failed".into(),
+                        pair_id: Some(key.pair_id),
+                        relative_path: Some(key.relative_path.clone()),
+                        side: Some(side),
+                        resolved_path: Some(full),
+                        code: Some(err.code),
+                        message: err.message.clone(),
+                        recovery_hint: Some(
+                            "Check file permissions or Trash availability, then compare again."
+                                .into(),
+                        ),
+                        original_intact: false,
+                    });
                 }
                 record.trashed = rem.trashed;
                 record.permanently_deleted = rem.permanently_deleted;
@@ -710,6 +912,42 @@ pub fn execute_validated_plan(
         }
     }
 
+    // Add plan-level warnings (without a specific file) to structured issues.
+    for warn in &plan.warnings {
+        let (pair_id, side, relative_path) = match &warn.location {
+            Some(loc) => (Some(loc.pair_id), loc.side, loc.relative_path.clone()),
+            None => (None, None, None),
+        };
+        let resolved_path = match (pair_id, &relative_path) {
+            (Some(pid), Some(rel)) => Some(resolve_affected(
+                &EntryKey {
+                    pair_id: pid,
+                    relative_path: rel.clone(),
+                },
+                side.unwrap_or(Side::Right),
+            )),
+            _ => None,
+        };
+        record.issues.push(RunIssue {
+            severity: IssueSeverity::Warning,
+            operation: if relative_path.is_some() {
+                "Warning".into()
+            } else {
+                "Run".into()
+            },
+            pair_id,
+            relative_path,
+            side,
+            resolved_path,
+            code: Some(warn.code),
+            message: warn.message.clone(),
+            recovery_hint: None,
+            original_intact: false,
+        });
+    }
+    // Sort structured issues with Errors strictly first, then Warnings.
+    record.issues.sort_by_key(|i| i.severity);
+
     let finish_s = options.now_unix_s.unwrap_or_else(now_unix_s);
     record.completed_at_unix_s = Some(finish_s);
     record.state = if cancelled {
@@ -717,11 +955,38 @@ pub fn execute_validated_plan(
     } else {
         JobState::Completed
     };
-    record.outcome = RunOutcome::classify(cancelled, record.failed.len(), record.warnings.len());
+    let error_total = record.failed.len().max(record.error_issue_count());
+    let warning_total = record.warnings.len().max(record.warning_issue_count());
+    record.outcome = RunOutcome::classify(cancelled, error_total, warning_total);
     history.save_run(&record)?;
     if plan.profile.mode == crate::SyncMode::TwoWay && !record.dry_run {
         let baselines = crate::BaselineStore::open(data_dir)?;
         baselines.advance_from_execution(plan, &record, finish_s)?;
     }
     Ok(record)
+}
+
+fn copy_failure_guidance(err: &SyncError) -> (Option<String>, bool) {
+    match err.code {
+        ErrorCode::PermissionDenied => (
+            Some("Close any program using this file or check permissions, then compare again. The original is intact.".into()),
+            true,
+        ),
+        ErrorCode::VerificationFailed => (
+            Some("Verification failed before replacement. Compare again and check storage health. The original is intact.".into()),
+            true,
+        ),
+        ErrorCode::SafetyCheckFailed => (
+            Some("Check available disk space and target drive connection, then compare again. The original is intact.".into()),
+            true,
+        ),
+        ErrorCode::PathUnavailable => (
+            Some("Reconnect the source or destination volume, then compare again.".into()),
+            false,
+        ),
+        _ => (
+            Some("Close any program using this file and compare again. The original is intact.".into()),
+            true,
+        ),
+    }
 }

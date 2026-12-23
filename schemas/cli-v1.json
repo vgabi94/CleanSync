@@ -568,8 +568,34 @@
             "null"
           ]
         },
+        "full_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pair_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PairId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "path": {
           "type": "string"
+        },
+        "side": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Side"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -1256,6 +1282,12 @@
           "format": "uint",
           "minimum": 0
         },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RunIssue"
+          }
+        },
         "job_id": {
           "type": "string"
         },
@@ -1574,6 +1606,13 @@
         "bytes_copied"
       ]
     },
+    "IssueSeverity": {
+      "type": "string",
+      "enum": [
+        "error",
+        "warning"
+      ]
+    },
     "Item": {
       "type": "object",
       "properties": {
@@ -1657,6 +1696,12 @@
           "type": "integer",
           "format": "uint",
           "minimum": 0
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RunIssue"
+          }
         },
         "job_id": {
           "type": "string"
@@ -2388,6 +2433,82 @@
         "destination_exists",
         "root_exclusion",
         "rows"
+      ]
+    },
+    "RunIssue": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "original_intact": {
+          "type": "boolean",
+          "default": false
+        },
+        "pair_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PairId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "recovery_hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "relative_path": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RelativePath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resolved_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "severity": {
+          "$ref": "#/$defs/IssueSeverity"
+        },
+        "side": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Side"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "severity",
+        "operation",
+        "message",
+        "original_intact"
       ]
     },
     "RunOutcome": {

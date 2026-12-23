@@ -466,7 +466,7 @@ fn review_flow_supports_overrides_frames_01_04_14_and_explicit_approval() {
     assert!(
         matches!(&app.dialog, Some(Dialog::Report(rec)) if rec.copied_files.len() == 1 && rec.trashed.len() == 1)
     );
-    click(&ctx, &mut app, 1120., "Done", 0);
+    click(&ctx, &mut app, 1120., "Close", 0);
     assert!(tree.path().join("dst/new.txt").exists());
     assert!(!tree.path().join("dst/delete_me.txt").exists());
     let approval = store.load_approval(&approved_id).unwrap().unwrap();
@@ -1074,7 +1074,10 @@ fn n30_design_resize_themes_dpi_unicode_and_accessibility_acceptance() {
         recent_activity: vec![cleansync_api::ActivityItem {
             elapsed_ms: 4000,
             path: long_a.to_owned(),
-            action: "copy".into(),
+            full_path: Some(format!("E:/Backups/{long_a}")),
+            pair_id: Some(pair_id),
+            side: Some(cleansync_api::Side::Right),
+            action: "Updated".into(),
             error: None,
         }],
     };
@@ -1599,7 +1602,7 @@ fn n34_ignored_and_filters_bypass_workflow_end_to_end() {
     click(&ctx, &mut app, 1120., "Synchronize", modal_idx);
     scanning::finish_transfer(&ctx, &mut app);
     assert!(matches!(app.dialog, Some(Dialog::Report(_))));
-    click(&ctx, &mut app, 1120., "Done", 0);
+    click(&ctx, &mut app, 1120., "Close", 0);
     assert_eq!(fs::read(dst.join("preview.log")).unwrap(), b"preview-body");
     assert!(!dst.join("server.log").exists());
     assert!(!dst.join("target").exists());
@@ -1637,6 +1640,210 @@ fn n34_ignored_and_filters_bypass_workflow_end_to_end() {
         .unwrap()
         .get("My Saved Logs")
         .unwrap();
-    assert!(reloaded.profile.filters.bypasses.is_empty());
+    assert_eq!(reloaded.profile.filters.bypasses.len(), 0);
     assert_eq!(fs::read(src.join(".gitignore")).unwrap(), gitignore_bytes);
+}
+
+#[test]
+fn n35_transfer_activity_full_path_tooltips_and_structured_reports() {
+    let (ctx, mut app, _tmp) = setup();
+    let pair1 = cleansync_api::FolderPair::new("D:/Projects/αβγ", "E:/Backup/日本語");
+    let pair2 = cleansync_api::FolderPair::new("D:/Docs", "E:/Backup/Docs");
+    let unicode_full = "E:/Backup/日本語/frontend/styles/типографика_typography.css";
+
+    // 1. Frame 31: Recent activity File cells expose full absolute paths & failure reasons
+    //    to assistive technology / keyboard focus even when the short filename fits!
+    let snap = cleansync_api::TransferSnapshot {
+        job_id: "job_n35_ui".into(),
+        phase: cleansync_api::Phase::Transferring,
+        paused: false,
+        items_completed: 2,
+        items_total: 4,
+        bytes_completed: 4096,
+        bytes_total: 8192,
+        remaining_items: 2,
+        skipped_items: 0,
+        error_count: 1,
+        elapsed_active_ms: 12_000,
+        current_bytes_per_sec: 512_000,
+        eta_seconds: Some(1),
+        effective_copy_limit: 2,
+        samples_60s: vec![512_000; 60],
+        active_files: vec![],
+        recent_activity: vec![
+            cleansync_api::ActivityItem {
+                elapsed_ms: 11_000,
+                path: "frontend/styles/типографика_typography.css".into(),
+                full_path: Some(unicode_full.into()),
+                pair_id: Some(pair1.id),
+                side: Some(cleansync_api::Side::Right),
+                action: "Updated".into(),
+                error: None,
+            },
+            cleansync_api::ActivityItem {
+                elapsed_ms: 10_000,
+                path: "src/main.rs".into(),
+                full_path: Some("D:/Docs/src/main.rs".into()),
+                pair_id: Some(pair2.id),
+                side: Some(cleansync_api::Side::Left),
+                action: "Failed".into(),
+                error: Some("File in use".into()),
+            },
+        ],
+    };
+    app.dialog = Some(Dialog::Transferring(transfer::TransferJob {
+        profile_name: "Project backup".into(),
+        plan_id: "plan_n35".into(),
+        source_label: "D:/Projects".into(),
+        dest_label: "E:/Backup/Projects".into(),
+        token: cleansync_api::CancellationToken::default(),
+        worker: None,
+        snapshot: std::sync::Arc::new(std::sync::Mutex::new(snap)),
+        started: std::time::Instant::now(),
+    }));
+    let _ = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    let out = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+    assert!(
+        nodes.iter().any(|(_, n)| {
+            n.value()
+                .or(n.label())
+                .is_some_and(|s| s.contains(unicode_full))
+        }),
+        "Recent activity must expose full Unicode absolute path"
+    );
+    assert!(
+        nodes.iter().any(|(_, n)| {
+            n.value()
+                .or(n.label())
+                .is_some_and(|s| s.contains("D:/Docs/src/main.rs") && s.contains("File in use"))
+        }),
+        "Failed activity row must expose full affected path and failure reason"
+    );
+
+    // 2. Frame 32 (warnings) & Frame 33 (errors + warnings) render Files needing attention
+    //    with Errors before Warnings and pinned View history + Close buttons!
+    let make_record = |state, outcome, issues| cleansync_api::RunRecord {
+        schema_version: 1,
+        job_id: "job_n35_rep".into(),
+        plan_id: "plan_n35".into(),
+        profile_id: None,
+        profile_name: "Project backup".into(),
+        mode: SyncMode::Mirror,
+        started_at_unix_s: 1_700_000_000,
+        completed_at_unix_s: Some(1_700_000_010),
+        state,
+        outcome,
+        copied_files: vec![],
+        created_dirs: vec![],
+        trashed: vec![],
+        permanently_deleted: vec![],
+        skipped: vec![],
+        failed: vec![],
+        warnings: vec![],
+        bytes_copied: 33 * 1024,
+        dry_run: false,
+        effective_copy_limit: 2,
+        created_files_count: 3,
+        updated_files_count: 2,
+        pair_roots: vec![pair1.clone()],
+        issues,
+    };
+    let warning_issue = cleansync_api::RunIssue {
+        severity: cleansync_api::IssueSeverity::Warning,
+        operation: "Created".into(),
+        pair_id: Some(pair1.id),
+        relative_path: Some(
+            cleansync_api::RelativePath::try_from("src/config.rs".to_owned()).unwrap(),
+        ),
+        side: Some(cleansync_api::Side::Right),
+        resolved_path: Some("E:/Backup/Projects/src/config.rs".into()),
+        code: Some(cleansync_api::ErrorCode::PartialCompletion),
+        message: "Copied the file but could not preserve its modification time.".into(),
+        recovery_hint: None,
+        original_intact: false,
+    };
+    let error_issue = cleansync_api::RunIssue {
+        severity: cleansync_api::IssueSeverity::Error,
+        operation: "Update failed".into(),
+        pair_id: Some(pair1.id),
+        relative_path: Some(
+            cleansync_api::RelativePath::try_from("src/main.rs".to_owned()).unwrap(),
+        ),
+        side: Some(cleansync_api::Side::Right),
+        resolved_path: Some("E:/Backup/Projects/src/main.rs".into()),
+        code: Some(cleansync_api::ErrorCode::PermissionDenied),
+        message: "File in use.".into(),
+        recovery_hint: Some("Close the file and compare again. The original is intact.".into()),
+        original_intact: true,
+    };
+
+    // Frame 32: Warnings only
+    app.dialog = Some(Dialog::Report(make_record(
+        cleansync_api::JobState::Completed,
+        cleansync_api::RunOutcome::Warning,
+        vec![warning_issue.clone()],
+    )));
+    let _ = window(&ctx, &mut app, 760., 560., 1., vec![]);
+    let out = window(&ctx, &mut app, 760., 560., 1., vec![]);
+    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+    assert!(
+        nodes
+            .iter()
+            .any(|(_, n)| n.value() == Some("Completed with warnings"))
+    );
+    assert!(nodes.iter().any(|(_, n)| n.label() == Some("View history")));
+    assert!(nodes.iter().any(|(_, n)| n.label() == Some("Close")));
+
+    // Frame 33: Errors + Warnings (Errors listed strictly above Warnings!)
+    app.dialog = Some(Dialog::Report(make_record(
+        cleansync_api::JobState::Completed,
+        cleansync_api::RunOutcome::Error,
+        vec![warning_issue.clone(), error_issue.clone()],
+    )));
+    let _ = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    let out = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+    assert!(
+        nodes
+            .iter()
+            .any(|(_, n)| n.value() == Some("Completed with errors"))
+    );
+    let err_y = nodes
+        .iter()
+        .find(|(_, n)| n.value() == Some("E:/Backup/Projects/src/main.rs"))
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap()
+        .y0;
+    let warn_y = nodes
+        .iter()
+        .find(|(_, n)| n.value() == Some("E:/Backup/Projects/src/config.rs"))
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap()
+        .y0;
+    assert!(
+        err_y < warn_y,
+        "errors must appear above warnings: {err_y} vs {warn_y}"
+    );
+
+    // Cancelled outcome preserves issues and distinct heading!
+    app.dialog = Some(Dialog::Report(make_record(
+        cleansync_api::JobState::Cancelled,
+        cleansync_api::RunOutcome::Cancelled,
+        vec![warning_issue],
+    )));
+    let _ = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    let out = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+    assert!(
+        nodes
+            .iter()
+            .any(|(_, n)| n.value() == Some("Synchronization cancelled"))
+    );
+    click(&ctx, &mut app, 1120., "Close", 0);
+    assert!(app.dialog.is_none());
 }

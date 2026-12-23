@@ -12,7 +12,7 @@ use super::{CreatePlanInput, Overrides};
 use crate::{
     ActiveJobRegistry, CancellationToken, Comparison, CopyConcurrency, DeletionPolicy, ErrorCode,
     ExecuteOptions, FilterOptions, HistoryStore, JobState, OsCopyBackend, OsTrashAdapter, PairId,
-    PlanStore, RunOutcome, RunRecord, SCHEMA_VERSION, SyncError, SyncMode, SystemClock,
+    PlanStore, RunIssue, RunOutcome, RunRecord, SCHEMA_VERSION, SyncError, SyncMode, SystemClock,
     TransferSnapshot, authorize_mcp_plan_execution, execute_plan, execute_validated_plan,
     plan_store::now_unix_s, validate_copy_concurrency,
 };
@@ -107,10 +107,13 @@ pub struct ExecutionResult {
     pub bytes_copied: u64,
     pub warnings: Vec<SyncError>,
     pub failed: Vec<FailedItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<RunIssue>,
 }
 
 impl From<RunRecord> for ExecutionResult {
     fn from(r: RunRecord) -> Self {
+        let issues = r.effective_issues();
         let failed: Vec<FailedItem> = r
             .failed
             .into_iter()
@@ -139,6 +142,7 @@ impl From<RunRecord> for ExecutionResult {
             bytes_copied: r.bytes_copied,
             warnings: r.warnings,
             failed,
+            issues,
         }
     }
 }
@@ -163,6 +167,8 @@ pub struct JobStatusResult {
     pub failed_count: usize,
     pub bytes_copied: u64,
     pub warnings: Vec<SyncError>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<RunIssue>,
     pub progress: Option<TransferSnapshot>,
 }
 
@@ -387,11 +393,13 @@ impl JobStatusInput {
                 failed_count: snap.error_count as usize,
                 bytes_copied: snap.bytes_completed,
                 warnings: Vec::new(),
+                issues: Vec::new(),
                 progress: Some(snap),
             });
         }
         let history = HistoryStore::open(data_dir)?;
         let r = history.load_run(&self.job_id)?;
+        let issues = r.effective_issues();
         Ok(JobStatusResult {
             schema_version: SCHEMA_VERSION,
             job_id: r.job_id,
@@ -410,6 +418,7 @@ impl JobStatusInput {
             failed_count: r.failed.len(),
             bytes_copied: r.bytes_copied,
             warnings: r.warnings,
+            issues,
             progress: None,
         })
     }

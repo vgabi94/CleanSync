@@ -60,8 +60,34 @@
               "null"
             ]
           },
+          "full_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pair_id": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "path": {
             "type": "string"
+          },
+          "side": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Side"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -137,6 +163,13 @@
         ],
         "type": "object"
       },
+      "IssueSeverity": {
+        "enum": [
+          "error",
+          "warning"
+        ],
+        "type": "string"
+      },
       "JobState": {
         "enum": [
           "running",
@@ -166,6 +199,82 @@
       "RelativePath": {
         "description": "Canonical slash-separated wire path, always relative to a folder pair.\nThis lexical check cannot detect symlinks or replace filesystem revalidation.",
         "type": "string"
+      },
+      "RunIssue": {
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ErrorCode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "original_intact": {
+            "default": false,
+            "type": "boolean"
+          },
+          "pair_id": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recovery_hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "relative_path": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RelativePath"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resolved_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "severity": {
+            "$ref": "#/$defs/IssueSeverity"
+          },
+          "side": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Side"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "severity",
+          "operation",
+          "message",
+          "original_intact"
+        ],
+        "type": "object"
       },
       "RunOutcome": {
         "enum": [
@@ -360,6 +469,12 @@
         "format": "uint",
         "minimum": 0,
         "type": "integer"
+      },
+      "issues": {
+        "items": {
+          "$ref": "#/$defs/RunIssue"
+        },
+        "type": "array"
       },
       "job_id": {
         "type": "string"

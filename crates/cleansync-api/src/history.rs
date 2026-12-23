@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
-use crate::{EntryKey, ErrorCode, SyncError, SyncMode};
+use crate::{EntryKey, ErrorCode, FolderPair, PairId, RelativePath, Side, SyncError, SyncMode};
 
 /// Exactly 7 days (168 hours) in seconds. Overdue starts strictly AFTER 7 days.
 pub const OVERDUE_THRESHOLD_SECS: i64 = 168 * 3600;
@@ -50,6 +50,36 @@ impl RunOutcome {
     }
 }
 
+#[derive(
+    Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueSeverity {
+    Error,
+    Warning,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RunIssue {
+    pub severity: IssueSeverity,
+    pub operation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair_id: Option<PairId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_path: Option<RelativePath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<Side>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<ErrorCode>,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_hint: Option<String>,
+    #[serde(default)]
+    pub original_intact: bool,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RunRecord {
     pub schema_version: u8,
@@ -73,6 +103,100 @@ pub struct RunRecord {
     pub dry_run: bool,
     #[serde(default)]
     pub effective_copy_limit: usize,
+    #[serde(default)]
+    pub created_files_count: usize,
+    #[serde(default)]
+    pub updated_files_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pair_roots: Vec<FolderPair>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<RunIssue>,
+}
+
+impl RunRecord {
+    /// Return structured issues sorted with errors first, then warnings.
+    /// Gracefully synthesizes issues from legacy records missing the `issues` field.
+    pub fn effective_issues(&self) -> Vec<RunIssue> {
+        let mut list = if !self.issues.is_empty() {
+            self.issues.clone()
+        } else {
+            let mut legacy = Vec::new();
+            for (key, err) in &self.failed {
+                let side = err.location.as_ref().and_then(|l| l.side);
+                let resolved_path = self.resolve_path(key, side);
+                legacy.push(RunIssue {
+                    severity: IssueSeverity::Error,
+                    operation: "Failed".into(),
+                    pair_id: Some(key.pair_id),
+                    relative_path: Some(key.relative_path.clone()),
+                    side,
+                    resolved_path,
+                    code: Some(err.code),
+                    message: err.message.clone(),
+                    recovery_hint: None,
+                    original_intact: false,
+                });
+            }
+            for warn in &self.warnings {
+                let (pair_id, side, relative_path) = match &warn.location {
+                    Some(loc) => (Some(loc.pair_id), loc.side, loc.relative_path.clone()),
+                    None => (None, None, None),
+                };
+                let resolved_path = match (pair_id, &relative_path) {
+                    (Some(pid), Some(rel)) => self.resolve_path(
+                        &EntryKey {
+                            pair_id: pid,
+                            relative_path: rel.clone(),
+                        },
+                        side,
+                    ),
+                    _ => None,
+                };
+                legacy.push(RunIssue {
+                    severity: IssueSeverity::Warning,
+                    operation: if relative_path.is_some() {
+                        "Warning".into()
+                    } else {
+                        "Run".into()
+                    },
+                    pair_id,
+                    relative_path,
+                    side,
+                    resolved_path,
+                    code: Some(warn.code),
+                    message: warn.message.clone(),
+                    recovery_hint: None,
+                    original_intact: false,
+                });
+            }
+            legacy
+        };
+        list.sort_by_key(|issue| issue.severity);
+        list
+    }
+
+    pub fn resolve_path(&self, key: &EntryKey, side: Option<Side>) -> Option<String> {
+        let pair = self.pair_roots.iter().find(|p| p.id == key.pair_id)?;
+        let root = match side {
+            Some(Side::Left) => &pair.left,
+            _ => &pair.right,
+        };
+        Some(root.join(key.relative_path.as_path()).display().to_string())
+    }
+
+    pub fn error_issue_count(&self) -> usize {
+        self.effective_issues()
+            .iter()
+            .filter(|i| i.severity == IssueSeverity::Error)
+            .count()
+    }
+
+    pub fn warning_issue_count(&self) -> usize {
+        self.effective_issues()
+            .iter()
+            .filter(|i| i.severity == IssueSeverity::Warning)
+            .count()
+    }
 }
 
 /// Independent Last sync timestamp and most-recent Log report per profile ID.
@@ -242,10 +366,21 @@ impl HistoryStore {
             run.state = JobState::Interrupted;
             run.outcome = RunOutcome::Error;
             run.completed_at_unix_s = Some(now_unix_s);
-            run.warnings.push(SyncError::new(
-                ErrorCode::PartialCompletion,
-                "Synchronization was interrupted before completion. Inspect committed items and run a fresh comparison.",
-            ));
+            let msg = "Synchronization was interrupted before completion. Inspect committed items and run a fresh comparison.";
+            run.warnings
+                .push(SyncError::new(ErrorCode::PartialCompletion, msg));
+            run.issues.push(RunIssue {
+                severity: IssueSeverity::Error,
+                operation: "Interrupted".into(),
+                pair_id: None,
+                relative_path: None,
+                side: None,
+                resolved_path: None,
+                code: Some(ErrorCode::PartialCompletion),
+                message: msg.into(),
+                recovery_hint: Some("Run a fresh comparison to finish remaining work.".into()),
+                original_intact: false,
+            });
             write_atomic(&self.dir, &path, &run)?;
             if !run.dry_run
                 && let Some(profile_id) = &run.profile_id
