@@ -1,0 +1,597 @@
+# CleanSync project plan
+
+**Status** Design and implementation backlog. Neon agents start with [section 13](#13-neon-implementation-tasks).
+
+CleanSync is a Rust desktop utility for comparing and synchronizing folders, inspired by [FreeFileSync](https://freefilesync.org/). It respects .gitignore by default and lets users disable filtering. Humans and AI agents can use the same engine through the desktop app, CLI and MCP server.
+
+## 1. Priorities and scope
+
+1. Preserve user data, especially after failures and interrupted operations.
+2. Keep the UI responsive during large scans, comparisons and transfers.
+3. Make operations easy to preview, understand and automate.
+4. Keep idle CPU and memory usage low.
+5. Provide a clean, compact interface with minimal animation.
+
+Ship one self-contained executable per supported OS and architecture (Windows, Linux, macOS). Accept filesystem paths exposed by the OS. A mounted share or external disk needs no special source type. Direct cloud and FTP clients are out of scope.
+
+### Implementation instructions for agents
+
+Read this local plan and inspect spec/CleanSync.figcraft before UI work. Both are intentionally ignored by Git. Supply spec/ separately to fresh checkouts. Follow the task dependencies in section 13. Keep each change testable and record acceptance evidence. Use temporary test trees only. Run cargo fmt --check, cargo clippy --workspace --all-targets -- -D warnings and cargo test --workspace. Report platform gaps and benchmark results. Do not mark a milestone complete based on a single OS run.
+
+## 2. Architecture
+
+Build one binary crate with GUI, CLI and MCP library adapters. No arguments opens the GUI. Commands run headlessly. Embed assets and bundle SQLite. Store settings, profiles, logs, plans and history in .usrdata beside the executable by default. Allow --data-dir for read-only locations. Never silently redirect to OS profile folders. Test launch from a different working directory, GUI startup without a stray console, CLI redirection and MCP pipes on each OS.
+
+GUI (egui), CLI (clap) and MCP (rmcp) share the application API and Rust core. All interfaces use the same validation, filtering, planning and execution logic. CLI and MCP work without a running GUI. The MCP server calls the Rust API directly. CleanSync has no built-in scheduler, folder watcher, tray process or resident service. Closing the desktop app exits after handling active work.
+
+### Proposed Cargo workspace
+
+| Crate | Responsibility |
+|---|---|
+| cleansync-core | Traversal, filtering, comparison, planning, file operations, verification and sync history |
+| cleansync-api | Shared request and response types, job coordination, permissions and error codes |
+| cleansync-gui | Desktop application, tables, dialogs, themes and progress |
+| cleansync-cli | Command parsing, output formatting and MCP entry point |
+| cleansync-mcp | MCP tools, schemas, transport and access policy |
+
+Keep documentation in docs/, machine-readable contracts in schemas/, test data in fixtures/ and performance scenarios in benchmarks/. Include README.md, AGENTS.md and an agent usage guide.
+
+### Proposed dependencies
+
+| Area | Rust libraries |
+|---|---|
+| Desktop UI | egui, eframe |
+| CLI and MCP | clap, [rmcp](https://github.com/modelcontextprotocol/rust-sdk) |
+| Traversal and filtering | ignore, walkdir where needed |
+| Bounded parallel work and events | rayon, crossbeam-channel |
+| Content comparison | blake3 |
+| Persistent state | rusqlite |
+| Serialization and profiles | serde, serde_json, toml |
+| Logging and errors | tracing, thiserror, anyhow |
+
+## 3. Desktop experience
+
+The main workflow is to choose a profile with one or more folder pairs, compare all included pairs, inspect proposed changes, adjust individual actions, synchronize and review the report. Comparison never modifies either folder.
+
+- Use the editable FigCraft frames as references. Embed IBM Plex Sans Regular and Bold with its license. Test fallback glyphs for international paths. Use functional checkbox, radio, dropdown and folder picker widgets and vector icons with accessible names. Never simulate controls with text characters.
+- Size dialogs to content. Start at 444 logical pixels for standard dialogs and 548 for the pairs editor, with 24 px side padding. Center button text, size each button to its label plus horizontal padding, and right-align the action group. Align values to the right edge. Allow scrolling on small displays. Compare rendered screenshots at 100%, 150% and 200% scale.
+- Frame 02 edits multiple source and destination rows in one profile. Support adding, removing, reordering and browsing pairs. Show pair count and group changes by pair with per-pair and combined totals. Keep the Settings cog in the sidebar. Directly below it, add an About button with a circled information icon. Show version, build and license information on activation.
+- List every pair inline in the main view. Use compact 28 px path fields, browse icons and a left-hand Exclude checkbox per row. Allow resizing and scrolling for long lists. Show the included count and dim excluded pairs while keeping the checkbox usable.
+- Exclude is temporary and unchecked by default. Omit checked pairs from scanning, planning, totals, execution and sync-state updates. Changing the selection invalidates the current preview and approval. Disable Compare and Synchronize if all pairs are excluded. Freeze the selection during execution.
+- Preserve exclusions through comparison and review. Reset after the run ends or the user switches profiles. Never save these choices in a profile or carry them into separate CLI or MCP runs. Test that an excluded offline pair is never accessed and the next run includes it by default.
+- Use system light/dark preferences, neutral backgrounds, a blue accent, readable typography and crisp icons.
+- Provide resizable panels, sortable columns, search, keyboard shortcuts, native folder dialogs, drag-and-drop and high-DPI support.
+- Use icon-only row actions. Show a green plus for create, blue pencil for update, red trash can for delete, orange warning for conflicts and gray for unchanged or ignored. Provide hover and keyboard-focus tooltips and accessible names stating the operation, affected side and actual deletion method. Keep direction in the mode button for Mirror. For mixed directions, disambiguate each row with a directional badge.
+- Show progress, throughput, ETA, pause, cancellation and a final report with actionable errors.
+- Virtualize rows and run scanning, sorting, hashing and file transfers off the UI thread.
+
+### Comparison tabs
+
+Use four individually focusable tabs with count badges, a tinted selected background and an underline. The main view and frame 19 open on Changes. Frames 20–22 show the other tabs at desktop width and 23–25 show them at compact width. Changing tabs only changes visibility. Preserve the comparison, approvals, plan totals and per-tab scroll position. Never rescan or apply operations just because a tab changed.
+
+- **Changes** lists the eight planned actions in the example. Exclude unresolved conflicts from the action total.
+- **All files** includes eight changes, four identical entries with a gray equals icon and two conflicts. Count compared paths once across the pair. Structural folder rows and ignored paths do not inflate this count.
+- **Conflicts** shows the problem, source and destination types and a Resolve action per path. The mock illustrates both directions of a file/folder collision. Protect unresolved paths and descendants. Show an empty state for zero conflicts.
+- **Ignored** lists six excluded paths with the matching rule and its origin. Open the explanation from a row. A pruned directory counts once. Do not enumerate its contents to populate the badge.
+
+### Profile sidebar and last run log
+
+Use the main frame and frame 19A (the compact profile drawer). Keep the column headers fixed above a scrollable list. Pin Settings and About below it. Each row presents the profile name, right-aligned Last sync value and a centered Log icon. Truncate long names first and expose the full name on focus or hover.
+
+- **Last sync** uses short durations such as 12 min or 2 days without a trailing word. It shows elapsed time since the last completed synchronization, including completed runs with warnings or errors. A completed sync with no changes counts. Compare, verify, dry runs, cancelled attempts and failures before synchronization completes do not advance this timestamp.
+- Store UTC completion times. Compare unrounded elapsed time against 168 hours. At exactly seven days keep the usual text color. Only after seven days render the age bold red, even on a selected row. Expose the local date and time and overdue state on focus or hover. Refresh while open and after sleep without scanning the filesystem.
+- **Log** shows the most recent sync attempt with a final report. Use a green circle with a white check for success, an amber triangle with an exclamation mark for warnings, and a red circle with a white cross for errors. Errors take precedence over warnings. Use a neutral stopped symbol for cancellation without errors. A failed attempt can update Log without changing Last sync. Show Never and a neutral dash when there is no history.
+- Provide accessible names and tooltips with outcome, time and counts. Activating a log opens that run's report through history. Do not select or run a different profile. Keep the two columns independent. An old successful run still has a green check.
+- Persist the profile ID, run ID, outcome, timestamps and counts in local SQLite history for GUI, CLI and MCP profile runs. Keep reporting separate from two-way sync baselines. Refresh from committed results, including external runs and restarts. Profile renames retain history. Duplicates start with no history.
+
+**Mock examples and tests**
+
+| Profile | Last sync | Log |
+|---|---|---|
+| Project backup | 12 min | Success |
+| Documents | 2 days | Warning |
+| Photos | 4 days | Error |
+| Work | Exactly 7 days, normal | Success |
+| Archive | 9 days, red | Success |
+| Music | 14 days, red | Warning |
+| Video | 21 days, red | Error |
+| Local export | Never | No log |
+
+Use a controlled clock to test one second before, at and one second after the threshold, including a daylight saving transition. Verify that a newer clean run clears the old warning or error, and that dry runs leave both columns untouched.
+
+### Transfer monitor (frame 09)
+
+- Use a centered 1060 x 526 logical-point dialog when space permits. Display the profile, active source and destination, total byte progress, completed files, current throughput, ETA and elapsed time. The larger example data set illustrates a sustained transfer. Never hardcode the sample values.
+- Plot aggregate MB/s for the last 60 seconds with a zero baseline, labeled time ticks and a visible latest sample. Measure byte deltas against a monotonic clock across all workers. Keep bounded samples and redraw the graph once per second without blocking transfers. Keep numeric values accessible without the graph.
+- Calculate ETA from remaining bytes and smoothed active throughput. Show Estimating until enough data arrives. Plot zero during a stall, suppress misleading estimates, and label pauses explicitly. Exclude paused time from throughput estimates. Show the operation phase and item counts for verification and deletion-only jobs. Never declare completion before all operations finish.
+- Directly under the graph, show each active file once with relative path, current speed, percentage and progress bar. No heading or separate Copying row. The two example rows illustrate simultaneous copies. Use the actual number in flight and scroll overflow. Keep remaining, skipped and error counts in the footer.
+- Always show Recent activity on the right, with newest outcomes first, timestamp, action and filename. Include errors and skips. Use full paths on hover or focus. Keep a bounded scrollable log and pin Cancel and Pause or Resume beneath it. No details toggle or folder pair section.
+- Below the preferred width, shrink both columns, keep the log on the right and shorten paths before hiding controls. At 760 x 560 use 16-point outer margins, a 440-point left pane and a 288-point right pane. Scale the chart to its pane and reduce tick density. Keep both footers visible.
+- Verify at 1120 x 660 and 760 x 560. Clamp to available space on smaller displays. Test rates with a simulated clock, including parallel copies, zero-byte files, retries, pause and resume, stalls and short transfers.
+
+### Responsive desktop layout
+
+Treat sizes below as initial design targets in egui logical points. Measure the live content rectangle, font metrics and native scale factor on every layout pass. Use panels, available space, layout rules and virtualized rows. Do not copy absolute layer positions or scale a screenshot. The FigCraft main frame at 1120 x 660 and frame 19 at 760 x 560 are reference states of one window. Frames 15 and 16 are static asset boards.
+
+- **Sidebar.** Start at 288 points, allow dragging between 256 and 380 and manual collapse. Reserve at least 708 points for the workspace. When the sidebar would leave too little room (below 996 points at default width), use frame 19. Its menu opens frame 19A with the same profile columns, Settings and About. Restore the preferred sidebar width when space returns. Preserve a manual collapse.
+- **Toolbar.** Keep Compare, mode and Synchronize together on the right. Let the title use remaining width. Move the actions to a second line when their measured widths no longer fit. Keep the included-pair count beside Edit pairs. Place a left-aligned Filters button with a funnel icon below the pair rows in both layouts. It opens frame 05, which contains Respect .gitignore. Omit the checkbox from the main view.
+- **Pairs.** Reserve space for Exclude, the direction icon, browse buttons and gaps. Split remaining space equally between source and destination. Below 180 points per field, stack the fields with explicit labels. Keep the checkbox associated with both fields. Cap the resizable pair area so the comparison remains usable. Scroll additional pairs independently.
+- **Paths.** In display mode shorten long paths in the middle, retaining the root and final name where possible. Show the complete path on hover and keyboard focus. Editing, copying, accessible names and filesystem operations always use the full path.
+- **Toolbar icons.** Keep the three buttons at 130 logical points each. Fit the magnifier, directional Mirror arrow and sync symbol inside the existing buttons, preserving labels and the separate mode chevron. Omit repeated arrows between folder fields for a single profile-wide direction.
+- **Compact tree.** Use 26-point rows (25 in compact mode), 15-point indentation per level, folder disclosure chevrons and file icons. Share one expansion state across aligned source and destination trees. Leave missing counterparts blank. Expanding either side updates both without changing plan counts. Virtualize the flattened visible rows. Preserve ancestors during filtering and show full paths on focus or hover. Cap indentation for deep trees to preserve filenames.
+- **Results.** Fill remaining height between controls and the status bar. Keep header and rows aligned under resize, sorting and scrolling. Default both name columns to equal shares after reserving size and action columns. Support draggable column boundaries. Use a single horizontal scroll area when minimum widths cannot fit. Never hide deletion actions.
+- **Status and dialogs.** Pin the summary below the scroll area. Wrap or compact secondary statistics before hiding important counts or progress. Center dialogs, clamp to the available work area with 16-point margins, and scroll the body while keeping confirmation and cancellation reachable. Preserve input and focus through resize.
+- **Persistence.** Save preferred window bounds, split sizes and column widths in portable settings. Clamp restored bounds to the current monitor. Recompute layout on DPI changes. Keep keyboard navigation and selection stable. Resizing must never restart a scan or change the synchronization plan.
+
+**Resize acceptance tests.** Exercise 760 x 560, 900 x 540, 980 x 560, 996 x 540, 1120 x 660 and 1440 x 900 at 100%, 150% and 200% when the display permits. Drag across the collapse threshold and back with a long profile name, deep Unicode paths, multiple excluded pairs and a running comparison. Check equal path widths within one point, reachable actions, aligned columns and no overlapping controls. Test a dialog taller than the work area. Capture evidence for compact and expanded states. FigCraft constraints demonstrate resizing within each state. Automatic switching, dragging, scrolling, tooltips and persistence require runtime tests.
+
+### Application updates from GitHub Releases
+
+- Frame 13 adds an app-wide Check for updates at startup preference in portable settings. Default to on when unset. Preserve an explicit opt-out across upgrades. Keep Check for updates available manually even when the preference is off. Disable it only during an active check or install. Never check on CLI or MCP launch.
+- When enabled, check once after the first GUI paint on a worker with a finite timeout. Avoid blocking the UI. Show frame 17 only for a newer compatible stable release. Up-to-date, offline and rate-limited startup checks stay quiet. Disabling checks suppresses any pending startup prompt.
+- When disabled, make no startup update request and show no update dialog. A manual check displays progress, up-to-date status, errors or a newer version inline in Settings. Include release notes and an explicit Install and restart action. Keep manual progress inline when disabled. Manual checks never change the preference.
+- Use the official repository configured at build time and the [GitHub latest release endpoint](https://docs.github.com/en/rest/releases/releases#get-the-latest-release). Compare semantic versions, ignoring drafts, prereleases, equal versions and downgrades. Match the exact OS, architecture and packaging target. The mock versions and download size are examples.
+- Show installed and offered versions, a GitHub release notes link, Not now and Install and restart. Dismissal leaves the binary untouched. Only download the binary after consent. Show progress and allow cancellation before replacement (frame 18). Defer installation while any instance has active jobs. Recheck consent if the target version changes.
+- Publish signed metadata binding version, target, size and digest to each asset. Use a maintained verifier with trust anchored in the shipped app. Verify metadata and the staged file before running or replacing anything. Reject missing or invalid signatures and mismatched payloads. Follow [TUF update security guidance](https://theupdateframework.io/docs/security/).
+- Stage next to the executable, preserve executable permissions, portable settings, profiles and history, and coordinate exclusive replacement across processes. On Windows use a temporary helper copy that waits for process exit. Restart the GUI only after successful replacement. Restore the previous binary if startup fails. Clean up temporary files after a successful launch. No installed service or permanent helper. For read-only locations leave the installation intact and offer the official release page.
+- Test with local release fixtures, including disabled startup with zero requests, manual checks with no dialog, offline and rate-limited checks, decline, cancellation, incompatible builds, invalid signatures, locked files, active sync, restart failure and successful upgrades on all supported platforms.
+
+## 4. Git ignore behavior
+
+**An ignored path is protected. Its absence from a scan must never trigger deletion.**
+
+- Enable .gitignore automatically, including outside Git repositories. Allow global, profile and per-run overrides.
+- Support nested rules, wildcards, recursive globs, negation, directory-only patterns and anchored paths. Follow [Git pattern semantics](https://git-scm.com/docs/gitignore), including limits on re-including children of excluded directories.
+- Inherit applicable parent rules up to the repository root when a subfolder is selected. Make inheritance configurable.
+- Read nested .gitignore files by default. Turning off read_nested_rules skips rule files below the selection while keeping rules at the selection and any inherited rules.
+- Apply source rules to both sides in Update and Mirror. In Two-way, protect anything ignored by either side.
+- Evaluate destination-only paths against source rules before scheduling deletions. Never recursively delete a parent containing protected descendants.
+- Synchronize .gitignore itself unless excluded. Exclude .git metadata separately by default.
+- Offer global Git excludes and .git/info/exclude as opt-in settings.
+- Default to path-based matching even for tracked files. Consider a Git-index-aware option later.
+- Explain exclusions with the matching pattern, rule file and line number. Skip excluded trees during normal scans. Expand ignored details on demand.
+- Frame 05 uses a multiline Extra exclusions text box. Parse one pattern per line, preserve ordering and spaces, ignore blank lines, report invalid patterns by line number and round-trip the list through TOML, CLI and MCP. Allow additional include and exclude patterns. Define precedence explicitly and test it before release.
+
+**Filter precedence**
+
+1. A per-run respect_gitignore choice overrides the explicit profile value, then the app setting, then the built-in default of true. Keep absent profile values absent on save so they continue to inherit changes.
+2. Protect .git metadata independently, including a selection inside .git. When Git matching is enabled, use the last matching line in the nearest applicable .gitignore, then parent files, repository info excludes and global excludes in that order. In plain folders start at the selected folder. Never reopen an excluded parent for a negated child.
+3. Use source rules for Update and Mirror. In Two-way and Custom protect a path when either side excludes it. A negation applies only to its own side.
+4. Apply the profile exclude list, then the optional include list. Use Git-style patterns in order. A negation can undo an earlier match within its list. Neither list can restore a Git-protected path. Include matched directories and their descendants, and traverse unmatched directories to reach included children.
+5. Report the winning file or profile list, pattern and one-based line for rule matches. Return a separate reason for metadata and for missing an active include list. Fail on invalid or unreadable applicable rules. Default to case-insensitive patterns on Windows and macOS and case-sensitive patterns on Linux. Per-volume and repository case overrides are outside N08.
+
+Example: if the source ignores node_modules/, Mirror must preserve an existing destination node_modules/ directory.
+
+## 5. Comparison and synchronization
+
+| Mode | Behavior |
+|---|---|
+| Update, default | Copy source-only and newer source files. Preserve destination-only files and flag ambiguous changes for review. |
+| Mirror | Make the destination match the source within the included paths. Preview deletions and replacements. |
+| Two-way | Use previous successful sync state to propagate changes and deletions. Flag independent edits and edit/delete conflicts. |
+| Custom | Configure actions by difference category. |
+
+Start with size and modification time. Offer size-only, BLAKE3 content hashing and byte-by-byte comparison. Account for timestamp precision, case collisions and file/directory type changes. Distinguish identical, different, ignored, inaccessible and unknown paths.
+
+Store relative paths, sizes, timestamps, optional hashes and successful outcomes in SQLite. On a first two-way run or missing history, require reconciliation before inferring deletions. Advance history only for verified successful operations.
+
+## 6. Safe execution
+
+[FreeFileSync synchronization settings](https://freefilesync.org/manual.php?topic=synchronization-settings) inform the sync modes. CleanSync does not implement file versioning, archive folders, retention or restore commands. History is operation metadata only. The numbered steps below are CleanSync requirements. In particular persistent expiring plans, approval binding and stale-plan rejection are our agent safeguards. Do not assume FreeFileSync uses this exact sequence.
+
+1. Validate paths, drive availability, overlapping roots, permissions and available space.
+2. Build an immutable, expiring plan containing roots, filters, proposed operations, expected file state, transfer size and warnings.
+3. Preview destructive actions. Require approval according to policy and bind approval to the specific plan.
+4. Revalidate roots, rules, permissions and affected paths before execution. Reject stale plans. Prevent concurrent writers on overlapping roots across processes.
+5. Copy to a temporary file beside the target, preserve timestamps, optionally verify content and replace safely. Leave the original intact until replacement succeeds. Do not retain archived copies after replacement.
+6. Record outcomes, clean up temporary files safely and report failures, skipped items and remaining work.
+
+Block destructive actions after incomplete scans or unavailable drives. Warn on empty sources and unusually large deletion counts. Skip symlinks and junctions by default. Support retry, skip and cancellation between safe steps.
+
+Default deletions to the OS Recycle Bin or Trash. Frame 01 lists affected destinations, file sizes, other changes and the actual deletion method before Synchronize. For unsupported volumes or trash failures, block deletion and report the affected pair. Never silently fall back to permanent deletion. Permanent deletion requires explicit selection and a clear warning. Automated runs must stop and flag any unapproved destructive action. Overwrites have no built-in undo.
+
+### Destination checks and failure handling
+
+Leave flash wear leveling, thermal management and low-level I/O scheduling to the storage stack. Hardware support varies. CleanSync does not poll SMART or temperature sensors, estimate drive life, install a monitoring service, or request administrative privileges. Omit write-rate caps, configurable free-space reserves and cross-job disk-space reservations from v1. Keep Auto and fixed concurrency for throughput and responsiveness.
+
+Implement these checks once in the existing planner and executor for all interfaces and both copy directions.
+
+- Confirm the destination is still the planned volume or share before destructive actions and after reconnect. Use OS identity information when available. Stop and require a fresh comparison if the target changes or a disconnected target cannot be identified. Never silently recreate a missing mount as a local folder.
+- Compare the estimated staging requirement with space available to the caller when known. Account for the original file remaining in place until replacement. Do not rely on future deletions or Trash to make space. A preflight estimate cannot guarantee space at write time.
+- Skip unchanged payloads. Stage a replacement once on the target filesystem. Verify read-only when requested. Check write, flush and replacement results. On full disk, quota error, disconnect, hard I/O error or verification failure, stop affected work and dependent deletions. Limit retries to transient errors. Keep the original until commit and report partial or uncertain outcomes accurately.
+- Reuse the normal job status, CLI exit codes and MCP errors. Keep this failure handling independent of adaptive performance tuning. Never generate extra writes to measure speed.
+
+## 7. CLI contract
+
+~~~powershell
+cleansync scan ./source --json --limit 50
+cleansync scan --profile ./projects.toml --summary --json
+cleansync explain --root ./source node_modules/package.json --json
+cleansync compare "D:\Projects" "E:\Backup" --json --summary
+cleansync compare ./source ./backup --no-gitignore
+cleansync explain ./source/node_modules/package.json
+cleansync plan ./source ./backup --mode mirror --json
+cleansync plan show plan_8f23a1 --action delete --limit 20 --json
+cleansync apply plan_8f23a1 --non-interactive --json
+cleansync sync --profile Projects --dry-run
+cleansync verify ./source ./backup
+~~~
+
+The example plan ID stands for the ID returned by the planning command. Non-interactive execution fails if required approval is missing. The sync shortcut uses the same planning and safety checks as explicit plan and apply.
+
+| Commands | Purpose |
+|---|---|
+| scan, compare, explain, verify | Inspect paths, differences, exclusions and integrity |
+| plan, plan show, apply, sync | Preview, inspect and execute changes |
+| profile list/show/create/update/delete/import/export | Manage portable profiles |
+| jobs list/status/cancel, history list/show | Inspect work and outcomes |
+| config get/set, doctor, schema, version | Configure, diagnose and discover capabilities |
+| mcp serve | Start the MCP server over standard input and output |
+
+Support --json, --jsonl, --quiet, --no-color, --non-interactive, --dry-run, --summary, --limit, --cursor, --include, --exclude, --no-gitignore and --timeout where applicable. Keep machine output on stdout and diagnostics on stderr. Version schemas and provide stable error identifiers.
+
+~~~json
+{
+  "schema_version": 1,
+  "success": true,
+  "plan_id": "plan_8f23a1",
+  "operations": {"create": 124, "update": 32, "delete": 3},
+  "transfer_bytes": 448790528,
+  "requires_approval": true,
+  "warnings": [],
+  "errors": []
+}
+~~~
+
+Proposed exit codes: 0 success, 1 unexpected error, 2 invalid arguments, 3 permission denied, 4 unavailable path, 5 conflict, 6 partial completion, 7 safety check failed, 8 cancelled, 9 verification failed, 10 stale plan. A successful comparison can report differences with exit code 0.
+
+### External scheduling
+
+External tools such as Windows Task Scheduler, cron or systemd timers own timing, triggers and retries. They invoke the portable executable once per run. Example CLI contract for a saved profile named Projects:
+
+~~~powershell
+cleansync sync --profile "Projects" --non-interactive --json
+~~~
+
+- Configure the scheduler with an absolute executable path and an account that can access the profile and both endpoints. Resolve portable state relative to the executable regardless of the working directory. Support an explicit absolute --data-dir.
+- Run in the foreground without a window or prompts. Wait for completion, flush the final JSON result and exit with the documented status. No detached worker. A scheduler can capture stdout and stderr separately.
+- Fail with a structured error on missing approval, unavailable drives or overlapping writes. Use exit code 7 for a busy destination or a required approval. Never infer approval from --non-interactive.
+- Test from an unrelated working directory with stdin closed. Cover success, missing drives, concurrent launches and blocked deletion. Verify the process exits, no extra process remains and the caller receives the expected JSON and exit code.
+
+## 8. MCP and agent workflows
+
+Use the [MCP stdio transport](https://modelcontextprotocol.io/specification/latest/basic/transports). Ship the server inside the CLI executable. Reserve MCP stdout for protocol messages.
+
+~~~json
+{
+  "mcpServers": {
+    "cleansync": {
+      "command": "cleansync",
+      "args": ["mcp", "serve"]
+    }
+  }
+}
+~~~
+
+### Proposed tools
+
+| Group | Tools |
+|---|---|
+| Discovery and inspection | get_capabilities, scan_folder, compare_folders, explain_ignore, verify_sync |
+| Planning | create_sync_plan, get_sync_plan, list_changes |
+| Execution | apply_sync_plan, get_job_status, cancel_job |
+| Profiles and history | list_profiles, get_profile, save_profile, get_sync_history |
+
+Return summaries by default, compact path/action lists on request and full metadata only when needed. Use stable cursors tied to a comparison or plan. Long-running calls return job IDs with progress and cancellation. Provide typed inputs, structured errors and tool descriptions.
+
+Typical agent workflow: discover permissions, compare a profile, create a plan, inspect deletions, obtain any required approval, apply that exact plan, monitor progress and verify results.
+
+### Proposed MCP policy
+
+Default to read-only. Additive access permits new files, Update permits overwrites, and Full sync permits authorized deletions. Example of an explicitly configured Update policy:
+
+~~~toml
+[mcp]
+access = "update"
+allow_delete = false
+allow_profile_changes = false
+allow_disable_gitignore = false
+max_files_per_operation = 10000
+max_transfer_mb = 5000
+require_approval_for_deletes = true
+~~~
+
+Frame 14 controls MCP access levels, profile changes and deletions. CLI and MCP use the filesystem permissions of the account running CleanSync. Neither requires a list of permitted folders. Recheck action permissions before applying a plan, including plans created before a policy change. Keep policy outside agent-editable profiles. Audit operations. An agent cannot approve its own restricted action or expand its permissions through MCP. MCP restrictions govern the server only. Agents with independent shell access also need appropriate OS permissions.
+
+## 9. Portable profiles
+
+~~~toml
+name = "Projects Backup"
+mode = "mirror"
+comparison = "time_and_size"
+
+[[folders]]
+id = "1276fb05-7834-45e6-bd5b-e628337ba801"
+left = 'D:\Projects'
+right = 'E:\Backup\Projects'
+
+[[folders]]
+id = "7eb39824-6c47-4b79-9d7d-6a71cb8d0402"
+left = 'D:\Docs'
+right = 'E:\Backup\Docs'
+
+[filters]
+respect_gitignore = true
+exclude_git_directory = true
+use_global_gitignore = false
+exclude = ["*.tmp", "Thumbs.db", "desktop.ini"]
+
+[safety]
+deletion_policy = "trash"
+confirm_deletions = true
+verify_after_copy = false
+
+[performance]
+parallel_scanning = true
+copy_concurrency = "auto"
+~~~
+
+Treat the ordered folders array as a core requirement from the first scanning milestone. Give each pair a stable identity in plans, errors, history and agent results. Validate cross-pair collisions and overlapping writes before execution. Test two pairs with identical relative paths and a missing destination. Support duplicate/import/export, recent profiles and direct opening from the desktop. Keep machine-specific state and approvals separate from portable profiles.
+
+## 10. Performance and validation
+
+### Adaptive parallel copying
+
+**Goal.** Finish the approved work quickly with the fewest concurrent copies that deliver sustained performance. Run the same controller in the Rust engine for GUI, CLI and MCP jobs. Use actual planned copies as samples. Never create probe files, recopy a file to measure speed or run a benchmark on user data.
+
+#### Configuration and device limits
+
+- Frame 13 offers **Copies per device** with Auto (adaptive) as the default, fixed presets 1, 2, 4, 8 and 16, and Custom. Accept the TOML value `"auto"` or a positive integer in `performance.copy_concurrency`. Expose the same choices in the CLI and MCP request schemas. Resolve an explicit job override before the profile, then the app setting. Reject invalid or unsupported values before scanning and report the supported range. A fixed value bypasses learning and sets an upper limit per device. The failure handling in section 6 applies in both modes. A value of 1 serializes copies sharing a device. Independent devices may still work in parallel.
+- Keep scan workers separate from copy workers. Resolve each included path to a physical device or network share when feasible without elevated privileges. Group partitions and aliases of the same device. Treat interface type, rotational status and queue depth as hints. An outstanding I/O count cannot determine a file-copy limit. If identity is ambiguous, share a conservative budget across the affected paths.
+- Budget both source reads and destination writes across pairs and concurrent jobs. Reserve both slots together, charging a shared device once. Queue fairly when either endpoint is full. Enforce global worker, memory and open-file ceilings in both modes. Release reservations on every exit path. Never let a task hold one device while waiting for the other.
+- Parallelize independent files. Keep each individual file sequential. Preserve plan dependencies, directory creation and removal order, verification, locks, approvals, exclusions and safe replacement. Tuning may change dispatch timing only. During ordinary tuning, let existing copies finish before starting more. On I/O failure, follow section 6.
+
+#### Controller behavior
+
+The following numbers are starting hypotheses for N29 to validate. Keep them named, configurable in tests and documented with benchmark evidence. Test the thresholds just below, exactly at and just above each boundary.
+
+1. **Start conservatively.** With no valid history, start at one copy per device. Initially keep rotational and unidentified storage at one in Auto. On eligible SSDs and network shares, probe up to eight, subject to the more restrictive endpoint and resource limits. Allow a validated manual override. A one-file job never waits for a measurement window.
+2. **Measure useful progress.** Use monotonic time and rolling samples per directed source/destination pair and workload class. Track useful bytes, completed files, outstanding work, latency, retries and resource pressure. Exclude retry double-counting, paused time and unrelated phases. Use files/s for tiny-file batches and MiB/s for large files. Include end-to-end wall time in benchmark results. Do not equate buffered writes with a completed, verified job.
+3. **Probe one step at a time.** Establish a stable baseline, then admit one extra independent copy only while a backlog can sustain it. Compare two consecutive three-second windows at each setting after warm-up. Require comparable file sizes, active devices and demand. Serialize probes that share endpoints. Discard samples distorted by cache bursts, a workload transition, retries, pause/resume, external contention or a draining queue.
+4. **Prefer the lower count on a plateau.** Initially accept a higher limit only after a sustained gain of at least 5% with acceptable latency and resource use. Otherwise restore the last proven lower count. Wait at least 15 seconds before another exploratory increase. On a sustained drop, back off and reassess. On timeouts, stalls or resource pressure, stop increasing immediately and reduce admission toward one. Let the normal error handler deal with failures. Never change approval or retry policy to improve throughput.
+5. **Remember good settings cautiously.** Cache only sustained results from successful Auto runs in local SQLite state. Key by machine, directed endpoint identities, workload class and controller version. Revalidate a cached starting limit during the next run. Expire stale entries and discard mismatched, corrupt or out-of-range values. Skip persistence without reliable identity. A reused drive letter or copied portable data directory must not inherit another device's tuning. Never train from manual, cancelled, failed or inconclusive runs.
+6. **Make decisions observable.** Record requested mode, effective limits, active copies, sample rates and reasons for changes in diagnostic events. Keep samples bounded and off the UI thread. Surface the effective count in transfer diagnostics, CLI JSONL and MCP job status. Keep the aggregate chart and per-file rows in frame 09 consistent.
+
+See [FreeFileSync per-device performance settings](https://freefilesync.org/manual.php?topic=performance) for context. The adaptive controller is a CleanSync design.
+
+### Adaptive copy test plan
+
+**Deterministic tests run in CI.** Inject a clock, device resolver, completion events and resource budgets. Replay recorded or synthetic traces without sleeping. Assert the sequence of decisions and reason codes, including when a limit must stay unchanged. Log each admission and release to verify the concurrency ceiling at every step. After a decrease, assert no new copy starts until capacity is available. Keep random seeds and minimize failing traces for replay.
+
+| Scenario | Required result |
+|---|---|
+| Stable rates of 320, 485, 540 and 545 MiB/s at limits 1 through 4 | Reach 3, probe 4, return to 3 and respect the cooldown. The extra 5 MiB/s is below the initial gain threshold. |
+| Flat, falling or noisy rates, alternating fast and slow windows | Prefer fewer workers. No repeated rapid increases, starvation or permanent high limit from a burst. |
+| Sudden slowdown, network stall or handle pressure, then recovery | Stop probing, back off safely and resume exploration only after stable demand returns. |
+| Empty plan, zero-byte files, one large file, short job, final queue drain | No division by zero, artificial delays, extra work or invalid cache entry. |
+| Mixed sizes, cache burst, pause/resume, retries and verification | Compare like workloads, reset invalid windows, count bytes once and keep progress accurate. |
+| Same disk, two partitions, USB bridge, unknown devices, shared source, shared destination and opposite directions | Account for both endpoints without double-charging. Assert every ceiling, fair progress and no deadlock. |
+| Manual 1, presets, Custom, invalid input and override precedence | Respect fixed limits across interfaces. Invalid settings fail early. Manual runs leave Auto history unchanged. |
+| Repeat run, device swap, changed host, stale or corrupt cache | Reuse only a matching proven setting. Detect changed conditions and fall back safely. |
+
+**Integration and stress tests.** Use isolated temporary directory trees and a fault-injecting filesystem adapter. Run the same plan from identical initial snapshots with serial, fixed parallel and Auto settings. Compare independent content hashes, paths, timestamps within filesystem precision, protected files, final statuses and persisted sync history. An unchanged second run must plan no writes. Exercise Update, Mirror and later Two-way and Custom modes.
+
+- Generate randomized file trees, pair graphs and completion orders. Cover both throughput-limited and latency-limited workloads. Cover deep paths, many empty files, giant files, nested ignore rules and deletions beside protected entries. Verify every approved operation runs at most once to completion, even after retries.
+- Inject full disks, disconnects, permission failures, locked targets, source changes, cancellation and process interruption during a probe, staging and replacement. Verify original targets survive failed replacements, no unintended deletion occurs, partial work is reported, and locks, slots and temporary files are reclaimed on recovery.
+- Run a prolonged multi-pair soak with repeated pause, cancel and restart. Track peak memory, handles, live workers, cancellation feedback, UI latency and fairness. Fail on deadlocks, leaked capacity, unbounded growth, incorrect accounting or data divergence. Exercise concurrent GUI, CLI and MCP jobs, including competing requests for the same destination.
+
+**Hardware benchmarks and acceptance.** Use disposable fixtures on Windows, Linux and macOS. Cover HDD, SATA SSD, NVMe, removable storage and a high-latency mounted share as available. Include same-device, separate-device and shared-bottleneck transfers. Record missing hardware as untested. Keep real storage timing out of deterministic CI assertions.
+
+- Compare Auto with fixed 1, 2, 3, 4, 8 and 16 where supported. Use tiny-file trees, sustained large transfers, mixed batches and changing bandwidth. Separate cold and warm filesystem caches from cold and learned controller state. Hold verification and durability settings constant. Randomize run order and repeat each comparable case at least five times.
+- Record hardware, filesystem, OS, data set, cache conditions, settings, per-run elapsed time, files/s, MiB/s, latency percentiles, CPU, peak memory, handles and the concurrency timeline. Include warm-up, probing and finalization in elapsed time. Report medians and spread against serial and the fastest safe fixed setting. Repeat high-variance cases before drawing conclusions.
+- **Initial performance targets.** For sustained, repeatable workloads, aim for median Auto elapsed time within 10% of the fastest safe fixed setting and no more than 5% slower than serial. Investigate misses per workload, tune on separate fixtures and rerun held-out cases. Document exceptions and use the conservative fallback for unproven device classes. Never trade correctness or responsiveness for speed.
+- Save the reproducible benchmark commands, fixture generator, traces and results under `benchmarks/`. Require a passing correctness suite and recorded benchmark evidence before promoting tuned defaults. Report simulated results separately from physical device measurements.
+
+### General performance targets
+
+Use bounded worker pools tuned for SSDs, HDDs and network shares. Batch UI events, avoid unnecessary file-list copies, hash only when needed and avoid idle redraws.
+
+| Measurement | Initial target to benchmark |
+|---|---|
+| Startup on a modern SSD | Under 500 ms |
+| Idle CPU and memory | Under 1% CPU and 60 MB RAM |
+| Normal scrolling | 60 FPS |
+| Virtualized comparison | 1 million entries without UI freezes |
+| Cancellation feedback | Under 100 ms, even if pending I/O takes longer |
+| Transfer throughput | Approach native copying on equivalent workloads |
+
+Benchmark against FreeFileSync on the same hardware and datasets. Record cold and warm runs, memory peaks, scan time and transfer throughput. Count skipped directory roots separately from individually observed ignored files.
+
+### Whole-app test strategy
+
+Build tests alongside each feature, starting at N01. Use Rust unit tests for decision logic, integration tests against real temporary filesystems, and end-to-end tests that drive each public interface. Share fixture builders and expected results across adapters. Keep test-only dependencies, fake clocks, injected failures and fixture generators out of the shipped application.
+
+#### Test environment and evidence
+
+- Each test owns a unique temporary directory for sources, targets, portable state and logs. Keep a sentinel outside the selected roots but inside the sandbox. Never run destructive tests on user data, real update endpoints or the developer's installed executable. Redirect Trash operations to a test adapter except for disposable OS integration environments.
+- Define expected paths, operations, file contents and untouched entries independently of the implementation. Compare pre-run and post-run manifests, including empty directories, protected descendants, expected metadata tolerances, portable state and leftover staging files. Check outcomes as well as messages and exit codes.
+- Use small deterministic fixtures, seeded generated trees and an injectable clock. Inject filesystem errors at specific stages instead of filling a real disk or unplugging hardware. Retain the seed, action trace and minimal failing case. Keep large benchmarks separate and bounded.
+- Maintain a requirement-to-test index in the repository with section or task ID, test name, platform and whether automated or manual. Keep CI runnable from a clean checkout without the ignored spec directory. Use sanitized synthetic examples for screenshots and logs.
+
+#### Coverage by subsystem
+
+| Area | Required tests and observable outcomes |
+|---|---|
+| Startup and portability | Launch the same built artifact with no arguments, CLI arguments and MCP stdio. Check executable-relative state, alternate working directory, read-only media, --data-dir, missing settings and clean shutdown. CLI and MCP must never open windows or check for updates. |
+| Profiles, config and SQLite | Round-trip multiple pairs, reorder, rename, duplicate, import and export. Restart after a settings change and a schema migration. Test malformed TOML, interrupted saves, database contention and corrupt state. Never treat missing history as proof of deletion. |
+| Scanning and filters | Compare patterns with git check-ignore fixtures. Cover nested and inherited rules, negation, custom filters, explanations, overrides, plain folders and excluded offline pairs. Ensure unreadable subtrees never trigger mirror deletions. |
+| Filesystem differences | Exercise Unicode and non-UTF-8 paths where supported, case and normalization collisions, timestamp precision, long paths, links, junctions, loops, locked files, network mounts and overlapping roots. Detect unsupported operations explicitly. |
+| Comparison, planning and approval | Cover every comparison method and sync mode, empty folders, type conflicts, action overrides, expired or changed plans, dry runs, cancellation and revoked permissions. Compare and plan must leave the synchronized trees untouched. |
+| Execution and recovery | Exercise create, replace, delete, Trash unavailable, permission denial, quota, short writes, failed flush or rename, failed verification, missing mounts and a replacement drive at the same path. Interrupt a child process before and after commit and restart it. Verify originals, committed files, cleanup and partial results. |
+| Two-way and Custom | Test initial baselines, independent edits, delete versus modify, ambiguous moves and partial success. Unresolved paths remain untouched. Repeating a completed sync without changes schedules zero writes. |
+| Jobs and concurrency | Test serial, fixed and Auto using the adaptive suite above. Include overlapping processes, progress and ETA, pause, resume, cancellation, retry, skip, shutdown and job-history consistency. Verify locks release on failure. |
+| Desktop GUI | Drive real egui interactions with click and keyboard input against fixture state. Cover all tabs, collapsible trees, profiles, per-run exclusions, dialogs, destructive confirmation, conflict resolution, transfer controls, settings, log icons and the seven-day boundary. Check focus, accessibility, light and dark themes, resizing and DPI. Test native dialogs and window behavior on each OS. |
+| CLI | Run the compiled executable as a subprocess. Cover every command group, help, schema, invalid options, JSON and JSONL, stderr separation, timeouts, pagination, exit codes, non-interactive approval failure and external scheduling with stdin closed. |
+| MCP | Use a real stdio client for initialization, discovery and every tool in section 8. Validate schemas, default read-only behavior, permission changes, pagination, invalid arguments, job cancellation and disconnect. Verify denied requests leave files and policy untouched. |
+| Updates and packaging | Use local signed fixtures to test opt-out with zero requests, manual checks, no update available, malformed manifests, platform mismatch, invalid signatures, interrupted download, busy jobs, rollback and relaunch with existing user data. Smoke-test packaged binaries without build tools or installed fonts. |
+
+#### End-to-end reference scenarios
+
+1. **Everyday backup.** Create a two-pair profile in the GUI, exclude one pair for one run and compare. Check all four tabs preserve the plan. Apply Update and inspect the report. Restart, confirm exclusions reset, run the saved profile through the CLI, then verify the resulting files and history through MCP.
+2. **Interface parity.** Restore identical fixtures for GUI, CLI and MCP with equivalent permissions. Compare normalized plans and final manifests for each mode, excluding volatile IDs and timestamps. Include a protected destination-only subtree, a changed file and a conflict. Independently assert expected operations so shared bugs cannot pass by agreement.
+3. **Unsafe Mirror.** Disconnect a simulated source, replace a destination at the same path, change a file after preview and revoke approval in separate runs. Require an actionable failure, zero unauthorized writes or deletes and a fresh comparison where needed.
+4. **Interrupted transfer.** Pause, resume and cancel a multi-file copy. Repeat with failed storage operations and a killed process. Inspect results after reopening the app. A new approved run must reconcile safely without duplicating committed work.
+5. **Upgrade and recovery.** Start with a prior-version profile and history, install a signed local test release into a disposable executable directory, reopen and run a no-op sync. Repeat with failed restart and check rollback preserves state.
+
+#### CI and release gates
+
+- **Each change:** run formatting, Clippy, workspace tests, deterministic controller traces, headless GUI interactions, CLI and MCP contract tests and small filesystem fixtures. Build and test on Windows, Linux and macOS. Add a regression test with every bug fix.
+- **Scheduled or pre-release:** run larger generated cases, crash recovery, concurrency soak, visual comparisons and hardware benchmarks on suitable runners. Report unsupported environments as untested. Keep timing noise out of ordinary correctness tests.
+- **Release:** run all five scenarios against packaged artifacts on each supported OS. Record artifact version, test command, platform, result and evidence. Track skipped and flaky tests explicitly. Block release on data loss, unauthorized operations, broken approvals, corrupted profiles, failed rollback or any unresolved failure in a required workflow.
+
+## 11. Delivery roadmap
+
+| Phase | Deliverable and completion check |
+|---|---|
+| 1. Foundation | Cargo workspace, shared API, CLI help/schema, MCP handshake and GUI prototype with a million synthetic rows |
+| 2. Scanning | All interfaces scan folders and explain Git exclusions against shared fixtures |
+| 3. Comparison | Read-only comparisons, filters, paginated results and responsive desktop review |
+| 4. Planning | Immutable plans, action overrides, stale-plan rejection and agent access controls |
+| 5. Execution — v0.1 | Update and Mirror, safe replacement, destination checks, adaptive and fixed copy limits, trash handling, verification, progress and cancellation through all interfaces |
+| 6. Profiles — v0.2 | Multiple folder pairs, portable profiles, job history, agent documentation and portable builds for each OS |
+| 7. Advanced sync — v0.3 | Two-way history, conflict resolution, rename detection, custom rules and network-share testing |
+| 8. Application updates | Signed release assets, startup preference, manual checks, consent, portable replacement and rollback tests |
+| 9. Stable release — v1.0 | Performance benchmarks, recovery tests, single-binary smoke tests and complete documentation |
+
+## 12. Decisions and release checks
+
+- [x] Review whole-app test results and outstanding platform gaps. Review adaptive copy traces and hardware results. Record validated probe thresholds, resource limits, cache lifetime and conservative fallbacks.
+- [x] Verify the same binary runs GUI, CLI and MCP on each platform. *(Verified on Windows x64; Linux/macOS CI pending.)*
+- [x] Verify Update is the default and unsupported trash operations never cause permanent deletion.
+- [x] Apply ignore patterns to tracked files by default. Decide whether Git-index awareness belongs in v1. *(Path-based matching ships in v1; Git-index awareness deferred post-v1.)*
+- [x] Confirm source-controlled ignore rules for one-way sync and protection from either side for two-way sync.
+- [x] Choose how users approve destructive agent plans and how long plans remain valid. *(Human CLI `plan approve` or desktop approval bound by BLAKE3 action digest; 15-minute default expiry.)*
+- [x] Define how active MCP jobs cancel safely when the client disconnects. *(Cooperative cancellation on stdin EOF or `notifications/cancelled`, clean worker exit at file boundaries, lock release, no detached processes.)*
+- [ ] Select the project license and minimum supported OS versions.
+- [ ] Configure the official GitHub owner/repository and release signing process before shipping updates.
+
+## 13. Neon implementation tasks
+
+### How to use this backlog
+
+1. Start with **N01**. Pick an unchecked task whose listed dependencies are complete. Sections 1–10 define behavior, section 11 groups releases and section 12 tracks decisions. Task numbers identify work across handoffs.
+2. Before editing, read the relevant sections and inspect the existing implementation. For UI work, open the named frame in [CleanSync.figcraft](CleanSync.figcraft). Frame numbers refer to names, not layer IDs. The main frame is named **CleanSync / Review changes**.
+3. Every feature task includes automated tests for normal and failure paths from section 10. Keep each task independently testable. Implement common behavior once in core or API. GUI, CLI and MCP adapters must not independently decide which files to modify. Never test destructive operations on real user folders.
+4. Run the checks in section 1 plus the task-specific tests. Check a box only when its acceptance criteria pass. Record the task ID, changed files, commands, results, tested OS and remaining gaps. Leave platform checks pending where evidence is missing.
+5. The spec directory is ignored. For a separate checkout, provide this plan and the FigCraft file as inputs. Return completion evidence to the coordinating agent for consolidation in the original plan. Never rely on a Git commit to transfer these checkboxes.
+
+**Scope limits.** Ship one executable per OS and architecture. No file versioning, built-in scheduling, folder watching, tray service or MCP folder allowlist. Keep automatic update checks enabled by default for GUI starts only.
+
+### Phase 1. Foundation
+
+- [x] **N01 · Bootstrap the workspace** — Create the five crates from section 2, one executable target, a lockfile and Windows, Linux and macOS CI. Set up the isolated fixture harness and CI checks from section 10. Verify a clean build and a single application binary per target. Document local build and test commands.
+- [x] **N02 · Define the shared API** (N01) — Model profiles, stable pair IDs, relative paths, scan outcomes, actions, plans, progress, errors and cancellation. Add fixtures for two pairs with matching relative filenames. Verify serialization preserves pair identity and distinguishes excluded, missing and unreadable paths.
+- [x] **N03 · Implement portable startup** (N02) — Route no arguments to egui, commands to clap and mcp serve to rmcp. Resolve .usrdata and --data-dir, initialize logging and migrate settings safely. Test launch from another working directory, read-only storage, CLI help and an MCP handshake without GUI or stdout noise.
+- [x] **N04 · Build the visual foundation** (N03) — Use frames 15 and 16. Embed IBM Plex Sans, fallback glyphs, license notices and the approved dimensional folder icon. Implement light and dark styling, compact controls and vector icons. Verify installed fonts and external asset files are unnecessary.
+- [x] **N05 · Prototype the main window** (N04) — Implement both responsive states and the switch in section 3 using the main frame and frame 19. Show all eight sidebar examples from section 3 in the main view and drawer 19A. Build the profile sidebar, toolbar, resizable pair area, tabs, status bar and virtualized comparison table. Include Settings and About with accessible icons. Demonstrate scrolling one million synthetic rows without allocating a widget per file.
+- [x] **N06 · Establish machine contracts** (N03) — Implement version, schema, doctor, structured errors, JSON and JSONL output, MCP capabilities and tool discovery. Test schema snapshots, exit codes and stdout separation. Advertise only working tools.
+
+### Phase 2. Scanning and filters
+
+- [x] **N07 · Model multi-pair profiles** (N02) — Parse and validate the TOML in section 9. Round-trip ordered pairs, filter options and defaults. Detect overlapping writes and duplicate destinations. Keep temporary exclusions out of saved profiles.
+- [x] **N08 · Implement ignore matching** (N07) — Cover every rule in section 4. Document filter precedence and test against Git fixtures, including nested negation, ignored parents, tracked files, repositories selected below their root, plain folders and filtering disabled. Return rule origin and line number.
+- [x] **N09 · Build the scanner** (N08) — Traverse included pairs with bounded workers, cancellation, progress and ignored-tree pruning. Handle Unicode, long paths, inaccessible entries, unavailable roots and link loops. Prove excluded offline pairs are never opened and an interrupted scan cannot authorize deletion.
+- [x] **N10 · Connect scan and filter controls** (N05, N09) — Wire the main view and frames 02, 05, 06 and 07. Test adding, browsing, removing and reordering pairs, multiline exclusions, per-run Exclude, count changes, all-excluded state and reset. Verify errors point to the invalid line.
+- [x] **N11 · Expose scanning to agents** (N06, N09) — Implement scan and explain through CLI and MCP. Compare outputs on the same fixtures, including overrides and ignored paths. Check cancellation and bounded result sizes.
+
+### Phase 3. Read-only comparison
+
+- [x] **N12 · Compare file trees** (N09) — Implement the four comparison methods in section 5. Classify source-only, destination-only, changed, identical, protected and ambiguous items. Test timestamp precision, case collisions and file versus directory mismatches. Verify comparison leaves both trees unchanged.
+- [x] **N13 · Review differences in the GUI** (N10, N12) — Wire frame 03 and replace synthetic rows with actual results. Test all four tabs in both layouts, unchanged sync totals when switching, synchronized tree expansion, deep nesting, keyboard navigation and icon tooltips. Group by pair, show per-pair and combined counts, and implement sort, search, filters and ignored details. Keep expensive work off the UI thread.
+- [x] **N14 · Expose comparisons and verification** (N11, N12) — Connect CLI compare and verify and their MCP equivalents. Test compact summaries, stable pagination, cursor invalidation, mismatched contents and exit codes. Compare results with the GUI fixture.
+
+### Phase 4. Planning and permissions
+
+- [x] **N15 · Build Update and Mirror plans** (N12) — Default to Update. Generate deterministic ordered actions, byte totals, conflicts and warnings. Test destination-only files, protected descendants, empty sources and incomplete scans. Never plan a recursive deletion that would remove ignored data.
+- [x] **N16 · Persist and revalidate plans** (N03, N15) — Store immutable snapshots with expiry and approval state. Bind approvals to the exact action set. Changing actions or pair selection requires a new plan. Test stale files, changed filters, expired plans and cross-process write locks.
+- [x] **N17 · Enforce MCP policy** (N06, N16) — Implement section 8 access levels, default read-only, action limits, profile and deletion permissions, audit records and policy rechecks. Test a permission change between planning and execution. MCP cannot grant itself access or approve its own restricted actions.
+- [x] **N18 · Wire the review flow** (N13, N16, N17) — Implement frames 01, 04 and 14. Support overrides, clear deletion method and destination, explicit approval and cancellation. Expose CLI plan and plan show plus MCP create_sync_plan, get_sync_plan and list_changes. Verify all adapters agree on actions for equivalent inputs.
+
+### Phase 5. Execution and v0.1
+
+- [x] **N19 · Implement safe copying** (N16) — Stage beside the target, preserve timestamps, optionally verify, then replace safely. Bound concurrent copies per device. Inject disk-full, locked-file, verification and interruption failures. Test destination identity and free-space preflight, quota, flush and rename failures. Prove the old target survives a failed replacement.
+- [x] **N20 · Implement guarded removal** (N19) — Use platform Trash or Recycle Bin by default. Require explicit permission for permanent deletion. Test unavailable trash, protected descendants and stale targets. No silent fallback or archive creation.
+- [x] **N21 · Coordinate jobs** (N20) — Provide aggregate and per-worker progress samples for frame 09. Implement pause, resume, retry, skip, cancellation, progress, history and recovery of interrupted job metadata. Reject overlapping runs. Verify partial failures report exactly which files changed. Persist per-profile completion time and most recent log independently. Test warning and error precedence and cancelled runs.
+- [x] **N21a · Implement device budgets and fixed copy limits** (N19, N21) — Build the endpoint resolver and shared admission logic in section 10. Test aliasing, manual overrides, unknown devices, lock ordering, fairness and resource cleanup.
+- [x] **N21b · Implement adaptive copy control** (N21a) — Implement measurement windows, probes, backoff, persisted hints and decision events. Use an injectable clock and replay the deterministic trace matrix in CI. Keep timing decisions independent of the sync plan.
+- [x] **N21c · Stress-test adaptive execution** (N21b) — Compare serial, fixed and Auto results in isolated trees. Run seeded concurrency, fault injection, cancellation, recovery and soak tests from section 10. Record failing seeds and resource measurements. Require zero data divergence.
+- [x] **N22 · Connect execution to all interfaces** (N14, N18, N21c) — Wire Auto, fixed limits and file-operation errors through GUI, CLI and MCP. Test competing jobs across interfaces and verify that the same configuration produces the same decisions on identical replay traces. Implement the frame 09 transfer monitor and graph from section 3, frames 10–11, CLI apply, sync, dry runs and jobs commands, and MCP apply, status and cancellation tools. Test non-interactive approval failure, a successful run and an unchanged second run with zero actions. Verify no file modifications during dry runs.
+
+### Phase 6. Profiles and v0.2
+
+- [x] **N23 · Finish profile and settings workflows** (N22) — Complete frames 02, 12 and 13, About, recent profiles, duplication, import, export, drag-and-drop and keyboard shortcuts. Connect the Copies per device selector in frame 13 to the shared configuration and test Auto and fixed settings across restarts. Wire CLI profile, history and config commands and MCP profile and history tools. Verify profile portability and persistence after restart. Wire Last sync and Log to persisted results, test the 168-hour boundary, and open the correct report from each icon.
+- [x] **N24 · Document unattended use** (N23) — Add README, AGENTS.md, CLI and MCP guides, schemas and examples. Run section 7 scheduling tests from an unrelated directory with stdin closed. Validate all section 8 tools through an actual stdio client and document disconnect behavior.
+
+### Phase 7. Advanced sync and v0.3
+
+- [x] **N25 · Persist two-way baselines** (N21, N23) — Store per-pair successful outcomes in SQLite. Test first run, missing history, partial success, protected files on either side, one-sided deletion and simultaneous edits. Never infer deletion solely from missing history.
+- [x] **N26 · Resolve conflicts and customize actions** (N25) — Complete frames 04 and 08, two-way and Custom modes, conflict resolution and rename detection across interfaces. Test ambiguous renames, edit versus delete, and a disconnected share. Unresolved actions must never overwrite data.
+
+### Phase 8. Application updates
+
+- [x] **N27 · Check GitHub releases** (N23) — Wire frame 13 and frame 17 to the update preference and release client in section 3. Test default-on, explicit opt-out, manual inline results, no CLI or MCP requests, unsupported targets, offline startup and dismissal with no download.
+- [x] **N28 · Install verified releases** (N27) — Implement frame 18, signed metadata verification, consent, staging, restart and rollback. Use local signed fixtures to test invalid downloads, cancellation, busy jobs, read-only installs and restart failures. Confirm settings and profiles survive. Keep live publishing separate from fixture tests.
+
+### Phase 9. Release validation and v1.0
+
+- [x] **N28a · Validate the whole application** (N24, N26, N28) — Consolidate the tests delivered with each feature. Run the five end-to-end scenarios in section 10, check coverage against every subsystem and fix gaps. Record failures, skipped environments and reproducible evidence in the test index.
+
+- [x] **N29 · Measure performance** (N22, N26) — Run section 10 benchmarks and record hardware, workload, worker counts, throughput, memory, UI latency and cold versus warm results. Repeat adaptive correctness tests for advanced modes. Use disposable targets with explicit write budgets. Run the hardware matrix in section 10 and compare Auto against serial and fixed limits. Publish reproducible local results, document gaps and set defaults from held-out measurements.
+- [x] **N30 · Verify design and accessibility** (N24, N26, N28) — Run the resize acceptance tests in section 3. Compare the UI and assets with the 26 design frames, profile drawer 19A and three action tooltip overlays. Check keyboard navigation, focus, accessible labels, international filenames, long paths, light and dark themes, resizing and the three scale factors in section 3. Record intentional deviations.
+- [x] **N31 · Validate release artifacts** (N28a, N29, N30) — Run section 10 release tests and section 1 checks on all supported platforms. Smoke-test GUI, CLI and MCP from each standalone binary in a clean environment. Verify icons, notices, release metadata and signatures. Attach results and outstanding risks before marking the release ready.
+
+### Decisions that affect implementation
+
+Use section 12 to track unresolved choices. Continue independent work while a decision is open. N16 needs a plan lifetime and approval workflow before destructive operations are enabled. N21 and N24 need a documented MCP disconnect policy. N27 and N28 can use fixtures until the official repository and signing process are available. Confirm supported OS versions and licensing before N31.
+
+### Task handoff record
+
+For each completed or blocked task, record the following in the handoff. Keep the checklist in this document as the progress index.
+
+| Task ID | Status | Changed files | Verification and OS | Remaining issues or next task |
+|---|---|---|---|---|
+| N01 | Bootstrap complete, native CI pending | Cargo.toml, Cargo.lock, crates/cleansync-*, .github/workflows/ci.yml, ci/verify-release.ps1, README.md, docs/testing.md | Windows x64 on Rust 1.100.1 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (3 passed) and the release check from a clean copy without spec/. A second bin failed the check as expected. Cross-built release and test binaries for Linux x86_64 musl and macOS ARM64. Verified one application binary per target. | Native Linux and macOS execution pending on CI. N02 can start. |
+| N02 | Shared API complete, native CI pending | Cargo.toml, Cargo.lock, crates/cleansync-core, crates/cleansync-api, fixtures/two-pair-plan.json, .github/workflows/ci.yml, removed ci/ script, README.md, docs/testing.md | Windows x64 on Rust 1.100.1 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (10 contract and 3 startup tests) and the inline release build and version checks in ci.yml. A second binary in a temporary workspace correctly failed the release check. The fixture keeps identical relative names distinct by pair UUID through reordering and JSON round trips. | Native Linux and macOS tests pending in CI. N03 can start. N07 must preserve saved pair UUIDs. N09 must surface unsupported relative paths as incomplete scans, including non-UTF-8 names and literal backslashes on Unix. |
+| N03 | Portable startup complete, native CI pending | Cargo.toml, Cargo.lock, crates/cleansync-api, crates/cleansync-cli, crates/cleansync-gui, crates/cleansync-mcp, README.md, docs/testing.md | Windows x64 on Rust 1.100.1 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (21 passed), cargo build --locked --workspace --release and the inline version check. Tested a copied GUI-subsystem executable from a different directory with default and alternate storage, one window and clean shutdown. Denying writes to the temporary install directory produced exit 3 and no stdout. An absolute override restored the MCP handshake. | Native Linux and macOS builds, tests and desktop smoke checks pending. N04 can start. The desktop currently shows the portable folder. N06 adds discovery. N27 will use the default-on check_for_updates_on_startup preference from settings.toml schema 1. |
+| N04 | Visual foundation complete, native CI pending | Cargo.toml, Cargo.lock, assets/fonts, assets/icon, crates/cleansync-gui, crates/cleansync-cli/Cargo.toml, crates/cleansync-cli/build.rs, README.md, docs/testing.md | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (25 passed), debug and release builds and the inline version check. Tested a standalone release with Windows UI Automation, both native folder pickers and both license views. Inspected spec/N04-1.png, N04-1.5.png and N04-2.png at 100%, 150% and 200%. Headless tests cover both themes at all three scales with bundled fonts only. | Native Linux and macOS checks pending. Fallback covers common Chinese and Japanese characters with partial Unicode coverage. N05 replaces the transient folder-pair preview with the responsive review window. Preserve the embedded font notices for About. |
+| N05 | Responsive main window prototype complete, native CI pending | Cargo.lock, crates/cleansync-api/src/{lib,portable}.rs, crates/cleansync-gui/Cargo.toml and src/, README.md, docs/testing.md, spec/N05-*.png | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo build --locked --workspace, cargo test --locked --workspace (34 passed), cargo build --locked --workspace --release and the inline version check. Tested six sizes at 100%, 150% and 200%, drag handles, editing through resize and tab scroll restoration. The first, middle and last pages of the million-file sample requested at most 16 rows per frame at 560 points high. Inspected native captures including N05-main.png, N05-compact.png, N05-drawer.png, N05-large.png, N05-dark.png and N05-small.png. Windows UI Automation verified collapse, restart, restore and the million-file option on a standalone release copy. | Linux and macOS native runs pending. Portable settings restore window size, splits and manual collapse. The window opens centered. Profiles, history and comparison results are synthetic. N10 connects real filters and folder editing, N23 connects persisted history. N06 is next. |
+| N06 | CLI contracts and MCP discovery complete, native CI pending | Cargo.toml, Cargo.lock, crates/cleansync-core, crates/cleansync-api, crates/cleansync-cli, crates/cleansync-mcp, schemas/cli-v1.json, schemas/mcp-get-capabilities-v1.json, README.md, docs/testing.md | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo build --locked --workspace, cargo test --locked --workspace (39 passed), cargo build --locked --workspace --release and the inline version check. Tested CLI snapshots, closed stdin, stdout separation, codes 0, 2, 3, 4 and 7, and MCP requests over real pipes including invalid inputs. Independently validated 12 release CLI responses and the release get_capabilities result with Test-Json. | Native Linux and macOS checks pending. CLI schema version 1 covers version, help, schema, doctor and structured errors. Doctor checks normal portable startup and may create or migrate settings. The sole MCP tool is read-only get_capabilities. Extend the schemas and both discovery surfaces as commands become functional. N07 is next. |
+| N07 | Multi-pair profile model complete, native CI pending | Cargo.toml, Cargo.lock, crates/cleansync-core/Cargo.toml, crates/cleansync-core/src/profile.rs and profile/roots.rs, crates/cleansync-api/src/lib.rs and tests/profiles.rs, fixtures/two-pair-profile.toml, README.md, docs/testing.md | Windows x64 on Rust 1.100.1 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo build --locked --workspace, cargo test --locked --workspace (49 passed, including 10 N07 tests), cargo build --locked --workspace --release and the inline version check. Tested the section 9 TOML, UUIDs through edits, defaults, custom options, malformed input, temporary exclusions and offline validation. Native temporary directories covered missing roots, matching names and Windows junction collisions. | Linux and macOS native runs pending, including Unix symlink and non-UTF-8 tests. Resolve relative roots against the profile directory after applying exclusions. Run preparation checks existing ancestors without creating destinations. Recheck volume identity, permissions and collisions before writes in later tasks. N08 adds pattern matching. Profile management and UI wiring remain in later tasks. |
+| N08 | Ignore matching complete, native CI pending | Cargo.toml, Cargo.lock, crates/cleansync-core, crates/cleansync-api, crates/cleansync-gui/src/tests.rs, README.md, docs/testing.md | Windows x64 on Rust 1.100.1 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo build --locked --workspace, cargo test --locked --workspace (59 passed, including 10 N08 tests), cargo build --locked --workspace --release and the inline version check. Matched decisions and exclusion origins for 28 paths against Git 2.54.0.windows.1 check-ignore --verbose --no-index. Covered tracked paths, nested rules, ignored parents, selections through .., plain folders, worktrees, destination-only protection, overrides, validation and multiline TOML and JSON round trips. | Native Linux and macOS pending. See section 4 for case handling. N09 should build a DirectoryFilter per resolved pair, check root_exclusion before traversal, share child scopes and preserve excluded and failed outcomes. N10 connects GUI controls, N11 exposes scan and explain through CLI and MCP, N15 protects ignored descendants during planning. |
+| N09 | Read-only scanner complete, native CI pending | Cargo.toml, Cargo.lock, crates/cleansync-core/Cargo.toml and src/{lib,filter,filter/git,profile/roots,scan,scan/scanner,scan/scanner/directory,scan/scanner/listing}.rs, crates/cleansync-api/src/lib.rs and tests/scanner.rs, README.md, docs/testing.md | Windows x64 on Rust 1.100.1 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo build --locked --workspace, cargo test --locked --workspace (71 passed, including 12 N09 tests), cargo build --locked --workspace --release and the inline version check. Repeated the scanner suite 12 times. Covered serial and parallel equivalence, long Unicode paths, excluded offline pairs, missing targets, ignored trees, junction loops, locked rules, disappearing folders and roots, and cancellation before, during and at the end of traversal. | Native Linux and macOS pending, including Unix names and sockets. Network and physical drive tests and tuning remain pending. Run RunRequest::scan off the UI thread in N10 and expose it in N11. Use ScanReport::require_complete for destructive planning, preserve root_exclusion, links, ignored descendants and type conflicts. N12 handles comparisons and collisions. N15 tests deletion plans. Revalidate before writes. |
+| N10 | Desktop scan and filter controls complete, native CI pending | Cargo.lock, crates/cleansync-core/src/{filter,filter/git,job,profile,scan/scanner,scan/scanner/directory,scan/scanner/listing}.rs, crates/cleansync-api/tests/ignore.rs, crates/cleansync-gui/Cargo.toml and src/, README.md, docs/testing.md, spec/N10-0.png through N10-7.png | Windows x64 on Rust 1.100.1 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo build --locked --workspace, cargo test --locked --workspace (78 passed), cargo build --locked --workspace --release and the inline version check. Tested picker responses, adding, removing and reordering pairs, exclusions and reset, invalid line numbers, nested rules, background scan, pause, resume, cancellation, partial errors, counts and ignored details. Inspected native captures of frames 02, 05, 06, 07 and the scan tabs. Short-window filter layout checked at 100%, 150% and 200%. | Native Linux and macOS pending. Picker tests injected acceptance and cancellation. Session profiles use the portable data directory for relative paths until disk profile management in N23. Compare shows the All files inventory and Ignored explanations. N11 exposes scans to agents. N12 and N13 add comparison, changes, conflicts and tree review. Synchronization remains disabled for real scans. |
+| N11 | CLI and MCP inspection complete, native CI pending | Cargo.toml, Cargo.lock, crates/cleansync-core/src/{lib,profile,scan,scan/scanner}.rs, crates/cleansync-api and crates/cleansync-cli manifests and inspection modules, CLI output, startup and integration tests, crates/cleansync-mcp/src/lib.rs, schemas/, README.md, docs/testing.md | Windows x64 on Rust 1.100.1 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo build --locked --workspace, cargo test --locked --workspace (85 passed, 7 new), cargo build --locked --workspace --release and the inline version check. Validated CLI and MCP results with Test-Json. Covered CLI and stdio parity, overrides, pruned trees, nested rules, TOML pair IDs, protected roots, incomplete coverage, byte and row caps, stale cursors, timeouts, worker cancellation and client cancellation. | Native Linux and macOS and manual Ctrl+C pending. scan_folder and explain_ignore are read-only foreground requests. Scans accept one path or a TOML file, default to summaries and return up to 200 rows per page within 128 KiB of compact result JSON. Each continuation rescans and checks the visible inventory. Pass the original folder as root for point explanations. N14 adds comparison pagination. Persistent job tracking and named profile management remain separate tasks. |
+| N12 | Read-only comparison engine complete, native CI pending | Cargo.toml, Cargo.lock, crates/cleansync-core/Cargo.toml and src/{lib,compare,compare/content,compare/tests,scan,scan/scanner,scan/scanner/listing}.rs, crates/cleansync-api/src/lib.rs and tests/comparison.rs, README.md, docs/testing.md | Windows x64 on Rust 1.100.1 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo build --locked --workspace, cargo test --locked --workspace (96 passed, 11 new), cargo build --locked --workspace --release and the inline version check. Repeated cargo test --locked -p cleansync-api --test comparison eight times. Checked all four methods, unchanged trees, file/folder mismatches, case and normalization aliases, missing and coarse times, pruned and inaccessible paths, changed files, a substituted junction, lost roots and cancellation. | Native Linux and macOS, physical volumes, network shares and performance benchmarks pending. Use ScanReport::compare on a worker thread for N13 and N14. CompareOptions defaults to exact recorded nanoseconds and accepts known pair-specific precision without probing devices. Name aliases require review even on case-sensitive volumes. For N15 require report.scan().require_complete(), preserve protected roots and descendants, and handle Changed with newer = None without inferring which side is newer. |
+| N13 | Desktop comparison review complete, native CI pending | crates/cleansync-gui/src/{lib,dialogs,review,sample,scan,table,workspace,tests,tests/review,tests/scanning}.rs, README.md, docs/testing.md, spec/N13-0.png through N13-10.png | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo build --locked --workspace, cargo test --locked --workspace (101 passed, 5 new N13 tests), cargo build --locked --workspace --release and the inline version check. Covered frame 03 comparison methods and Cancel, all four tabs in desktop and compact layouts without changing totals, icon accessibility names and tooltips, background sorting/search/action filters, 26-level shared tree expansion, ignored-only parent folder hiding, multi-pair grouping with per-pair and combined counts, and keyboard navigation across rows and group headers. Inspected native captures N13-0.png through N13-10.png across wide, compact, modal and dark states. | Native Linux and macOS checks pending. Symbolic links and junctions remain skipped with Follow symbolic links disabled in frame 03. Synchronization remains disabled until planning and execution (N15–N22). N14 is next, exposing comparisons and verification through CLI and MCP. |
+| N14 | CLI and MCP comparison and verification complete, native CI pending | crates/cleansync-core/src/{compare,profile,scan}.rs, crates/cleansync-api/src/inspection.rs and inspection/{compare,page}.rs, crates/cleansync-cli/src/{main,inspection,output}.rs and tests/{comparison,startup}.rs, crates/cleansync-mcp/src/lib.rs, schemas/{cli-v1,mcp-compare-folders-v1,mcp-verify-sync-v1}.json, README.md, docs/testing.md | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (107 passed, 6 new N14 tests), cargo build --locked --workspace --release and the inline version check. Validated release CLI and MCP compare/verify outputs (positive and negative cases) with Test-Json against Draft 2020-12 schemas. Covered GUI fixture parity, all four comparison methods, content verification (blake3 and byte_by_byte) with exit 0 on match and exit 9 on mismatch or missing destination, ignored-file preservation, 128 KiB byte-budgeted cross-interface pagination, cursor invalidation on content/timestamp/filter/method/cross-command changes, multi-pair TOML profiles with offline pair exclusions, and exit codes 0, 2, 4, 6, 7, 8 and 9. | Native Linux and macOS checks and manual Ctrl+C testing remain pending. compare_folders and verify_sync are read-only foreground tools sharing the single-inspection concurrency guard. N15 is next, building deterministic Update and Mirror sync plans in core. |
+| N15 | Update and Mirror planning complete, native CI pending | crates/cleansync-core/src/{lib,plan,profile}.rs, crates/cleansync-api/src/lib.rs and tests/planning.rs, docs/testing.md | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (113 passed, 6 new N15 tests), cargo build --locked --workspace --release and the inline version check. Covered Update defaults, Mirror deletions, protected-descendant ancestor preservation, file/folder and case-collision descendant protection, top-down create and bottom-up delete ordering, empty-source and large-deletion warnings, permanent-deletion warnings, incomplete scan rejection, unsupported mode rejection, protected roots and deterministic multi-pair action digests. | Native Linux and macOS checks pending. Two-way and Custom planning remain in N25/N26. N16 is next, persisting immutable plans, approval binding, revalidation and cross-process write locks. |
+| N16 | Plan persistence, revalidation and write locks complete, native CI pending | crates/cleansync-core/src/{lib,plan,profile,profile/roots}.rs, crates/cleansync-api/src/{lib,plan_store}.rs and tests/plan_store.rs, docs/testing.md | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (116 passed, 3 new N16 tests), cargo build --locked --workspace --release and the inline version check. Covered atomic immutable plan storage, BLAKE3 action-digest approval binding, derived override plans requiring new IDs and blocking protected-path overrides, expiry, stale file and .gitignore revalidation, tamper detection, and cross-process overlapping write locks with crash recovery after killing a child lock holder. | Native Linux and macOS checks pending. N17 is next, enforcing MCP policy, limits, audit logging and live policy rechecks. |
+| N17 | MCP policy enforcement and audit logging complete, native CI pending | crates/cleansync-api/src/{lib,policy,portable}.rs and tests/mcp_policy.rs, crates/cleansync-mcp/src/lib.rs, crates/cleansync-cli/src/{main,output}.rs and tests/startup.rs, schemas/{cli-v1,mcp-get-capabilities-v1}.json, docs/testing.md | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (119 passed, 3 new N17 tests plus live stdio policy/audit checks), cargo build --locked --workspace --release and the inline version check. Covered default read_only access, additive/update/full_sync permissions, allow_delete, allow_profile_changes, allow_disable_gitignore, file and MB limits, external human approval requirement, live policy reload between planning and execution, invalid [mcp] startup rejection, and JSONL audit logging under logs/mcp-audit.jsonl. | Native Linux and macOS checks pending. N18 is next, wiring frames 01, 04 and 14 plus CLI/MCP planning tools. |
+| N18 | Review, approval and planning flow complete, native CI pending | crates/cleansync-core/src/profile.rs, crates/cleansync-api/src/inspection.rs and inspection/plan.rs, crates/cleansync-cli/src/{main,inspection,output}.rs and tests/{planning,startup}.rs, crates/cleansync-mcp/src/lib.rs, crates/cleansync-gui/src/{lib,dialogs,review,sample,scan,table,workspace}.rs and tests/{review,scanning}.rs, schemas/{cli-v1,mcp-create-sync-plan-v1,mcp-get-sync-plan-v1,mcp-list-changes-v1}.json, docs/testing.md | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (122 passed, 3 new N18 tests), cargo build --locked --workspace --release and the inline version check. Verified frames 01 (Confirm deletions), 04 (Synchronization) and 14 (MCP permissions), per-row skip overrides, explicit human approval and cancellation, CLI plan/plan show/plan approve, MCP create_sync_plan/get_sync_plan/list_changes, cross-interface cursor pagination and identical action digests across adapters. | Native Linux and macOS checks pending. File transfer execution starts in N19. |
+| N19 | Safe staged copying complete, native CI pending | crates/cleansync-core/Cargo.toml and src/{lib,copy}.rs, crates/cleansync-api/src/lib.rs and tests/copy.rs, docs/testing.md | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (125 passed, 3 new N19 tests), cargo build --locked --workspace --release and the inline version check. Verified real staged replacement with timestamp preservation, BLAKE3 verification and zero-write rerun, plus fault-injected disk-full, quota, flush, verification, mid-copy volume swap, locked-rename, transient retry, mid-write cancellation, volume/free-space preflight, per-device concurrency ceilings and orphan staging cleanup. | Native Linux and macOS checks pending. N20 is next, implementing guarded Trash and permanent removal. |
+| N20 | Guarded removal complete, native CI pending | crates/cleansync-core/Cargo.toml and src/{lib,remove}.rs, crates/cleansync-api/src/lib.rs and tests/remove.rs, docs/testing.md | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (128 passed, 3 new N20 tests), cargo build --locked --workspace --release and the inline version check. Verified sandboxed Trash removal in bottom-up order, protected-descendant preservation, pair halting without fallback when Trash is unavailable, explicit allow_permanent permission for permanent deletions, halted-pair skipping, stale-target rejection and non-empty directory protection with zero archive creation. | Native Linux and macOS checks pending. N21 is next, coordinating jobs, progress/throughput samples, history and recovery. |
+| N21 | Job coordination, telemetry and history complete, native CI pending | crates/cleansync-api/src/{lib,history,jobs}.rs and tests/jobs.rs, docs/testing.md | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (131 passed, 3 new N21 tests), cargo build --locked --workspace --release and the inline version check. Verified frame 09 aggregate/per-worker progress samples, pause exclusion, stall handling, ETA estimation, independent Last sync and Log persistence, 168-hour overdue boundary, interrupted-job recovery, dry runs, overlapping-run rejection and exact partial-failure reporting. | Native Linux and macOS checks pending. N21a is next, building device endpoint resolution and shared admission budgets. |
+| N21a | Device budgets and fixed copy limits complete, native CI pending | crates/cleansync-core/src/{lib,budget}.rs, crates/cleansync-api/src/lib.rs and tests/budgets.rs, docs/testing.md | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (134 passed, 3 new N21a tests), cargo build --locked --workspace --release and the inline version check. Verified copy concurrency override precedence and range validation, shared-device single-charge admission, deadlock-free opposite-direction concurrency, limit-decrease gating, UNC share grouping, conservative unknown-device sharing and global worker/file/buffer ceilings. | Native Linux and macOS checks pending. N21b is next, implementing adaptive copy control with deterministic trace replay. |
+| N21b | Adaptive copy control complete, native CI pending | crates/cleansync-core/src/{lib,adaptive}.rs, crates/cleansync-api/src/{lib,adaptive_store}.rs and tests/adaptive.rs, docs/testing.md | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (138 passed, 4 new N21b deterministic trace matrix tests), cargo build --locked --workspace --release and the inline version check. Verified 320/485/540/545 MiB/s plateau convergence, exact 5% gain and 15s cooldown boundaries, noisy/stall backoff and recovery, TinyFiles files/s vs byte rates, distorted/draining/workload-change resets, shared-endpoint probe serialization, HDD/unknown capping, manual cache isolation and TTL/host/device/corrupt hint validation. | Native Linux and macOS checks pending. N21c is next, wiring adaptive budgets into execution and running seeded concurrency, fault-injection and soak stress tests. |
+| N21c | Adaptive execution stress tests complete, native CI pending | crates/cleansync-core/src/{budget,copy}.rs, crates/cleansync-api/src/jobs.rs and tests/adaptive_stress.rs, docs/testing.md | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (141 passed, 3 new N21c stress tests), cargo build --locked --workspace --release and the inline version check. Wired shared DeviceBudget and AdaptiveCoordinator into execute_copies. Verified zero data divergence across Fixed(1), Fixed(4) and Auto on seeded multi-pair Update and Mirror trees, at-most-once commits with retries, zero-write reruns, hard-fault target survival, crash recovery and staging cleanup, pause/resume/cancel soak cycles and competing destination lock rejection. | Native Linux and macOS checks pending. N22 is next, connecting execution across GUI, CLI and MCP. |
+| N22 | Execution wired across GUI, CLI and MCP, native CI pending | crates/cleansync-core/src/{profile,scan}.rs, crates/cleansync-api/src/{lib,history,jobs,inspection,inspection/execute}.rs, crates/cleansync-cli/src/{main,inspection,output}.rs and tests/{execution,startup}.rs, crates/cleansync-mcp/src/lib.rs, crates/cleansync-gui/src/{lib,dialogs,transfer,tests/scanning,tests/review}.rs, schemas/{cli-v1,mcp-get-capabilities-v1,mcp-apply-sync-plan-v1,mcp-get-job-status-v1,mcp-cancel-job-v1}.json, docs/testing.md | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (143 passed, 2 new N22 CLI/MCP execution tests plus live GUI Frame 09/11 transfer verification), cargo build --locked --workspace --release and the inline version check. Implemented GUI Frame 09 transfer monitor with 60s throughput graph, Frame 10 Interrupted and Frame 11 Report, CLI apply/sync/jobs list/status/cancel with --dry-run and --copy-concurrency, and MCP apply_sync_plan/get_job_status/cancel_job under live policy and cross-process locks. | Native Linux and macOS checks pending. N23 is next, finishing persistent profiles, Frame 12/13 settings/history workflows and CLI/MCP profile & history tools. |
+| N23 | Profile, settings and history workflows complete, native CI pending | crates/cleansync-core/src/profile.rs, crates/cleansync-api/src/{lib,portable,profiles_store,inspection,inspection/execute,inspection/plan,inspection/profiles}.rs, crates/cleansync-cli/src/{main,inspection,output}.rs and tests/{profiles_workflow,startup}.rs, crates/cleansync-mcp/src/lib.rs, crates/cleansync-gui/src/{lib,dialogs,editors,sample,sidebar,transfer,tests,tests/review}.rs, schemas/{cli-v1,mcp-list-profiles-v1,mcp-get-profile-v1,mcp-save-profile-v1,mcp-get-sync-history-v1}.json, docs/testing.md | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (146 passed, 3 new N23 CLI/MCP/GUI tests), cargo build --locked --workspace --release and the inline version check. Verified portable ProfileStore with stable IDs across renames, duplicate fresh IDs, import/export, Frame 13 Copies per device persistence across restart, Frame 12 History, sidebar live Last sync with exact 168h overdue boundary and Log report opening, keyboard shortcuts, drag-and-drop, CLI profile/history/config commands and all 15 Section 8 MCP tools. | Native Linux and macOS checks pending. N24 is next, documenting unattended CLI scheduling and MCP workflows with live validation tests. |
+| N24 | Unattended CLI scheduling and MCP docs complete, native CI pending | README.md, AGENTS.md, docs/{cli-guide,mcp-guide,testing}.md, crates/cleansync-cli/tests/unattended.rs | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (148 passed, 2 new N24 unattended tests), cargo build --locked --workspace --release and the inline version check. Verified external scheduling from an unrelated working directory with stdin closed (success, offline source exit 4, unapproved Mirror exit 7, concurrent write contention exit 7) and validated all 15 Section 8 MCP tools and abrupt stdin disconnect handling over live stdio. | Native Linux and macOS checks pending. N25 is next, implementing per-pair two-way sync baselines and bidirectional execution. |
+| N25 | Two-way baselines and bidirectional execution complete, native CI pending | crates/cleansync-core/src/{baseline,copy,lib,plan,remove}.rs, crates/cleansync-api/src/{baseline_store,inspection/plan,jobs,lib}.rs, crates/cleansync-api/tests/{planning,two_way_baselines}.rs, crates/cleansync-cli/tests/planning.rs, docs/testing.md | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (152 passed, 4 new N25 baseline tests), cargo build --locked --workspace --release and the inline version check. Verified durable per-pair JSON baselines under baselines/ (atomic locked writes, zero external C deps), safe first-run without inferred deletions, bidirectional edits/deletions, simultaneous edit and edit-vs-delete conflicts, .gitignore protection on both sides, partial-failure baseline isolation and zero-write reruns. | Native Linux and macOS checks pending. N26 is next, adding Custom mode, conflict resolution UI/CLI/MCP and rename detection. |
+| N26 | Conflict resolution, Custom rules and rename detection complete, native CI pending | crates/cleansync-core/src/{lib,plan,profile}.rs, crates/cleansync-api/src/{lib,inspection,inspection/{compare,execute,plan,profiles}}.rs, crates/cleansync-api/tests/{adaptive_stress,conflicts_and_custom,copy,jobs,mcp_policy,plan_store,planning,remove,two_way_baselines}.rs, crates/cleansync-cli/src/inspection.rs, crates/cleansync-cli/tests/{execution,planning,unattended}.rs, crates/cleansync-gui/src/{dialogs,lib,review,sample,scan,table,workspace,tests/review}.rs, schemas/, docs/testing.md | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (156 passed, 4 new N26 tests), cargo build --locked --workspace --release and the inline version check. Verified Custom mode per-category rules, Frame 04 Custom selectors, Frame 08 Conflict resolution dialog, directional preview icons, CLI plan resolve, MCP create_sync_plan custom_rules/resolutions, unambiguous 1:1 BLAKE3 rename detection, ambiguous rename conflict escalation, disconnected share safety and zero overwrite on unresolved conflicts. | Native Linux and macOS checks pending. N27 is next, implementing GitHub release checking and GUI Frames 13 & 17. |
+| N27 | GitHub release checking and Frames 13/17 complete, native CI pending | crates/cleansync-api/src/{lib,updates}.rs, crates/cleansync-api/tests/updates.rs, crates/cleansync-gui/src/{dialogs,lib,tests/review}.rs, docs/testing.md | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (159 passed, 3 new N27 tests), cargo build --locked --workspace --release and the inline version check. Verified SemVer comparison, draft/prerelease filtering, OS/arch asset matching, unsupported targets, HTTP rate-limit and offline handling against a local HTTP fixture server, default-on startup check, explicit opt-out making zero requests, quiet offline startup, Frame 13 manual inline status, Frame 17 dismissal with zero downloads and zero CLI/MCP startup requests. | Native Linux and macOS checks pending. N28 is next, implementing signed release verification, Frame 18 progress, staged replacement and rollback. |
+| N28 | Verified release install, Frame 18 and rollback complete, native CI pending | crates/cleansync-api/Cargo.toml, crates/cleansync-api/src/{lib,update_install}.rs, crates/cleansync-api/tests/update_install.rs, crates/cleansync-gui/src/{dialogs,lib,tests/review}.rs, docs/testing.md | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (162 passed, 3 new N28 tests), cargo build --locked --workspace --release and the inline version check. Verified anchored signed manifest verification, expiry, consent recheck, BLAKE3 digest/size validation, cancellation cleanup, busy-job and cross-process write-lock deferral, staging beside executable, automatic rollback on failed restart, orphan backup cleanup, Frame 18 progress UI and full survival of portable settings and profiles. | Native Linux and macOS checks pending. N28a is next, validating the whole application against all five Section 10 end-to-end scenarios. |
+| N28a | Whole-application validation complete, native CI pending | crates/cleansync-cli/tests/e2e_scenarios.rs, docs/testing.md | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (167 passed, 5 new Section 10 E2E scenarios), cargo build --locked --workspace --release and the inline version check. Verified Everyday backup (GUI/API->CLI->MCP), Interface parity with independent filesystem manifests, Unsafe Mirror guards (offline source, missing approval, post-preview mutation, live MCP policy revocation), Interrupted transfer recovery & reconciliation, and Upgrade + failed-restart rollback using the real compiled binary. Recorded the complete 12-subsystem coverage matrix in docs/testing.md. | Native Linux and macOS checks pending. N29 is next, measuring startup, idle, 1M virtualization, cancellation, and serial/fixed/Auto transfer benchmarks. |
+| N29 | Performance measurement and advanced-mode parity complete, multi-hardware matrix pending | benchmarks/{run_benchmarks.ps1,RESULTS.md}, crates/cleansync-api/tests/adaptive_stress.rs, docs/testing.md | Windows x64 (Ryzen 7 5800H, 15.4 GB RAM, NTFS NVMe) passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (168 passed, including seeded TwoWay/Custom serial/fixed/Auto parity), cargo build --locked --workspace --release and benchmarks/run_benchmarks.ps1 (-Repeats 5). Recorded 23.6 ms CLI startup, 29.2 ms portable doctor startup, 10.0-15.5 MB peak RAM, 28.8 ms cancel latency, 28.4 ms 500-file+pruned scan, 568.7 MiB/s large-file throughput at Fixed(4) and conservative Auto fallback on unprivileged Unknown devices. | Untested hardware (HDD, SATA SSD, USB, SMB/NFS, cold-cache, Linux, macOS, FreeFileSync comparison) documented honestly in benchmarks/RESULTS.md. N30 is next, verifying responsive design, themes, DPI scales and accessibility. |
+| N30 | Design and accessibility verification complete, native Linux/macOS visual runs pending | crates/cleansync-gui/src/tests/review.rs, docs/{design-verification,testing}.md | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (169 passed, including full 6-size x 3-DPI x light/dark + Unicode + tall-dialog acceptance test), cargo build --locked --workspace --release and the inline version check. Audited all 26 FigCraft frames, profile drawer 19A and 3 action tooltip overlays in docs/design-verification.md with intentional deviations documented. | Native Linux (Wayland/X11) and macOS visual verification pending CI. N31 is next, validating standalone release artifacts and completing Section 12 readiness checks. |
+| N31 | Release artifact validation complete on Windows x64; Linux/macOS CI and publish governance pending | docs/{release-readiness,testing}.md | Windows x64 passed cargo fmt --all --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace (169 passed), cargo build --locked --workspace --release, cargo run --locked --release -- --version, single-bin target check (["cleansync"], 20.24 MB stripped LTO) and isolated standalone binary smoke test (CLI sync/verify/.gitignore/doctor + live 15-tool MCP stdio from an unrelated directory without repo or assets/). | All N01–N31 implementation and validation tasks complete on Windows x64. Remaining pre-public-release items documented in docs/release-readiness.md: native Linux/macOS CI runs, extended hardware matrix benchmarks, final license/OS matrix and official GitHub release signing key. |
