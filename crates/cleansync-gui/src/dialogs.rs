@@ -192,6 +192,8 @@ impl Desktop {
             Dialog::Conflict(_) => "Both copies changed".into(),
             Dialog::McpPolicy(_) => "MCP permissions".into(),
             Dialog::About => "About CleanSync".into(),
+            Dialog::GplLicense => "GNU General Public License v3.0".into(),
+            Dialog::ThirdPartyNotices => "Third-party notices".into(),
             Dialog::License(index) => theme::LICENSES[*index].0.into(),
             Dialog::EditPairs(_) => "Edit profile".into(),
             Dialog::Filters(_) => "Filters".into(),
@@ -217,7 +219,13 @@ impl Desktop {
             1060.0_f32.min(ctx.content_rect().width() - 32.0).max(440.0)
         } else if matches!(view, Dialog::Report(_)) {
             580.
-        } else if matches!(view, Dialog::EditPairs(_) | Dialog::License(_)) {
+        } else if matches!(
+            view,
+            Dialog::EditPairs(_)
+                | Dialog::GplLicense
+                | Dialog::ThirdPartyNotices
+                | Dialog::License(_)
+        ) {
             548.
         } else {
             444.
@@ -547,9 +555,20 @@ impl Desktop {
                                 close = true;
                             }
                             close |= ui.button("Cancel").clicked();
-                        } else if matches!(view, Dialog::License(_)) {
+                        } else if matches!(view, Dialog::About) {
+                            close |= ui
+                                .add(
+                                    Button::new(RichText::new("Close").color(Color32::WHITE))
+                                        .fill(Color32::from_rgb(34, 91, 211)),
+                                )
+                                .clicked();
+                        } else if matches!(view, Dialog::GplLicense | Dialog::ThirdPartyNotices) {
                             if ui.add(Button::new((Icon::Back.atom(), "Back"))).clicked() {
                                 self.dialog = Some(Dialog::About);
+                            }
+                        } else if matches!(view, Dialog::License(_)) {
+                            if ui.add(Button::new((Icon::Back.atom(), "Back"))).clicked() {
+                                self.dialog = Some(Dialog::ThirdPartyNotices);
                             }
                         } else {
                             close |= ui.button("Done").clicked();
@@ -1008,14 +1027,73 @@ impl Desktop {
                 }
             }
             Dialog::About => {
-                ui.label(format!(
-                    "Version {} · {} · {}",
-                    env!("CARGO_PKG_VERSION"),
-                    std::env::consts::OS,
-                    std::env::consts::ARCH
-                ));
-                ui.weak("Fast folder synchronization that respects .gitignore.");
+                let tex = self.app_icon_tex.get_or_insert_with(|| {
+                    let icon = app_icon();
+                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                        [icon.width as usize, icon.height as usize],
+                        &icon.rgba,
+                    );
+                    ui.ctx().load_texture(
+                        "cleansync_about_icon",
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    )
+                });
+                let tex_id = tex.id();
+                ui.horizontal(|ui| {
+                    ui.image(egui::load::SizedTexture::new(tex_id, vec2(48., 48.)));
+                    ui.add_space(6.);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("CleanSync").font(theme::bold(18.)));
+                        ui.weak(format!(
+                            "Version {} · {}",
+                            env!("CARGO_PKG_VERSION"),
+                            theme::platform_label()
+                        ));
+                    });
+                });
+                ui.add_space(8.);
                 ui.separator();
+                ui.add_space(6.);
+                ui.strong(theme::COPYRIGHT);
+                ui.weak(theme::LICENSE_SUMMARY);
+                ui.add_space(10.);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            Button::new(
+                                RichText::new("View GPL license")
+                                    .font(theme::bold(14.))
+                                    .color(accent(ui)),
+                            )
+                            .frame(false),
+                        )
+                        .clicked()
+                    {
+                        self.dialog = Some(Dialog::GplLicense);
+                    }
+                    ui.add_space(12.);
+                    if ui
+                        .add(
+                            Button::new(
+                                RichText::new("Third-party notices")
+                                    .font(theme::bold(14.))
+                                    .color(accent(ui)),
+                            )
+                            .frame(false),
+                        )
+                        .clicked()
+                    {
+                        self.dialog = Some(Dialog::ThirdPartyNotices);
+                    }
+                });
+            }
+            Dialog::GplLicense => {
+                ui.add(egui::Label::new(theme::GPL_LICENSE).wrap());
+            }
+            Dialog::ThirdPartyNotices => {
+                ui.weak("Bundled font and third-party notices embedded in this executable.");
+                ui.add_space(6.);
                 for (i, (name, _)) in theme::LICENSES.iter().enumerate() {
                     if ui
                         .add(Button::new((Icon::Book.atom(), format!("{name} license"))))
@@ -1026,7 +1104,7 @@ impl Desktop {
                 }
             }
             Dialog::License(i) => {
-                ui.label(theme::LICENSES[*i].1);
+                ui.add(egui::Label::new(theme::LICENSES[*i].1).wrap());
             }
             Dialog::Filters(draft) => draft.body(ui),
             Dialog::EditPairs(draft) => draft.body(ui, self.picker),

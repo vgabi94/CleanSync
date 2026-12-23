@@ -8,6 +8,10 @@ const BOLD: &str = "IBM Plex Sans Bold";
 const FALLBACK: &str = "Droid Sans Fallback";
 pub const CONTROL_HEIGHT: f32 = 28.0;
 
+pub const GPL_LICENSE: &str = include_str!("../../../LICENSE");
+pub const COPYRIGHT: &str = "Copyright (C) 2026 Gabriel-Eugen Vaduva.";
+pub const LICENSE_SUMMARY: &str = "GNU General Public License v3.0 or later";
+
 pub const LICENSES: [(&str, &str); 2] = [
     (
         REGULAR,
@@ -18,6 +22,18 @@ pub const LICENSES: [(&str, &str); 2] = [
         include_str!("../../../assets/fonts/Droid-NOTICE.txt"),
     ),
 ];
+
+pub fn platform_label() -> String {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => "Windows x64".into(),
+        ("windows", "aarch64") => "Windows ARM64".into(),
+        ("linux", "x86_64") => "Linux x64".into(),
+        ("linux", "aarch64") => "Linux ARM64".into(),
+        ("macos", "aarch64") => "macOS Apple Silicon".into(),
+        ("macos", "x86_64") => "macOS Intel".into(),
+        (os, arch) => format!("{os} {arch}"),
+    }
+}
 
 pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(BOLD.into()))

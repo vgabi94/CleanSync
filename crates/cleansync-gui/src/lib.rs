@@ -66,6 +66,8 @@ enum Dialog {
     Conflict(dialogs::ConflictDraft),
     McpPolicy(cleansync_api::McpPolicy),
     About,
+    GplLicense,
+    ThirdPartyNotices,
     License(usize),
     EditPairs(editors::Pairs),
     Filters(editors::FilterDraft),
@@ -155,6 +157,7 @@ struct Desktop {
     update_job: Option<UpdateCheckJob>,
     update_status: UpdateUiStatus,
     dismissed_update_version: Option<String>,
+    app_icon_tex: Option<egui::TextureHandle>,
     #[cfg(test)]
     now_override_unix_s: Option<i64>,
 }
@@ -232,6 +235,7 @@ impl Desktop {
             update_job: None,
             update_status: UpdateUiStatus::Idle,
             dismissed_update_version: None,
+            app_icon_tex: None,
             #[cfg(test)]
             now_override_unix_s: None,
         }

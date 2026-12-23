@@ -1847,3 +1847,53 @@ fn n35_transfer_activity_full_path_tooltips_and_structured_reports() {
     click(&ctx, &mut app, 1120., "Close", 0);
     assert!(app.dialog.is_none());
 }
+
+#[test]
+fn n36_about_dialog_and_embedded_licenses_work_from_empty_directory() {
+    let (ctx, mut app, _empty_dir) = setup();
+
+    // Open Frame 34 About dialog.
+    click(&ctx, &mut app, 1120., "About", 0);
+    assert!(matches!(app.dialog, Some(Dialog::About)));
+    let _ = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    let out = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+    let has_text = |needle: &str| {
+        nodes
+            .iter()
+            .any(|(_, n)| n.value().or(n.label()).is_some_and(|s| s.contains(needle)))
+    };
+    assert!(has_text(env!("CARGO_PKG_VERSION")));
+    assert!(has_text(&theme::platform_label()));
+    assert!(has_text("Copyright (C) 2026 Gabriel-Eugen Vaduva."));
+    assert!(has_text("GNU General Public License v3.0 or later"));
+
+    // View full embedded GPL-3.0-or-later license completely offline!
+    click(&ctx, &mut app, 1120., "View GPL license", 0);
+    assert!(matches!(app.dialog, Some(Dialog::GplLicense)));
+    let _ = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    let gpl_out = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    let gpl_nodes = gpl_out.platform_output.accesskit_update.unwrap().nodes;
+    assert!(gpl_nodes.iter().any(|(_, n)| {
+        n.value()
+            .is_some_and(|s| s.contains("GNU GENERAL PUBLIC LICENSE") && s.contains("Version 3"))
+    }));
+    click(&ctx, &mut app, 1120., "Back", 0);
+    assert!(matches!(app.dialog, Some(Dialog::About)));
+
+    // Open Third-party notices and inspect both bundled font licenses offline!
+    click(&ctx, &mut app, 1120., "Third-party notices", 0);
+    assert!(matches!(app.dialog, Some(Dialog::ThirdPartyNotices)));
+    click(&ctx, &mut app, 1120., "IBM Plex Sans license", 0);
+    assert!(matches!(app.dialog, Some(Dialog::License(0))));
+    click(&ctx, &mut app, 1120., "Back", 0);
+    assert!(matches!(app.dialog, Some(Dialog::ThirdPartyNotices)));
+    click(&ctx, &mut app, 1120., "Droid Sans Fallback license", 0);
+    assert!(matches!(app.dialog, Some(Dialog::License(1))));
+    click(&ctx, &mut app, 1120., "Back", 0);
+    click(&ctx, &mut app, 1120., "Back", 0);
+    assert!(matches!(app.dialog, Some(Dialog::About)));
+
+    click(&ctx, &mut app, 1120., "Close", 0);
+    assert!(app.dialog.is_none());
+}
