@@ -15,9 +15,12 @@ mod transfer;
 mod workspace;
 
 use cleansync_api::{
-    DEFAULT_RELEASES_URL, DesktopLayout, HistoryStore, HttpReleaseTransport, OsTrashAdapter,
-    PortableState, ProfileStore, ReleaseOffer, ReleaseTarget, ReleaseTransport, TrashAdapter,
-    UpdateCheckOutcome, check_for_updates, plan_store::now_unix_s,
+    DEFAULT_RELEASES_URL, DesktopLayout, HistoryStore, HttpReleaseTransport, InstallError,
+    InstallOutcome, OsRestartRunner, OsTrashAdapter, PortableState, ProfileStore, ReleaseOffer,
+    ReleaseTarget, ReleaseTransport, RestartRunner, SignatureVerifier, TrashAdapter,
+    UpdateCheckOutcome, UpdateConsent, UpdateInstallPhase, UpdateInstallProgress,
+    check_for_updates, cleanup_update_artifacts, default_release_verifier,
+    install_verified_release, plan_store::now_unix_s,
 };
 use controls::Icon;
 use eframe::egui::{self, Frame, Ui, Vec2, vec2};
@@ -72,6 +75,7 @@ enum Dialog {
     Report(cleansync_api::RunRecord),
     History(Vec<cleansync_api::RunRecord>),
     UpdateAvailable(ReleaseOffer),
+    InstallingUpdate(UpdateInstallJob),
     Ignored(scan::Explanation),
     NewProfile(String),
     Message(String, String),
@@ -110,6 +114,21 @@ struct UpdateCheckJob {
     worker: std::thread::JoinHandle<UpdateCheckOutcome>,
 }
 
+struct UpdateInstallJob {
+    pub version: String,
+    pub token: cleansync_api::CancellationToken,
+    pub progress: Arc<std::sync::Mutex<UpdateInstallProgress>>,
+    pub worker: Option<std::thread::JoinHandle<Result<InstallOutcome, InstallError>>>,
+}
+
+impl Drop for UpdateInstallJob {
+    fn drop(&mut self) {
+        if self.worker.is_some() {
+            self.token.cancel();
+        }
+    }
+}
+
 struct Desktop {
     state: Result<PortableState, String>,
     profiles: Vec<Session>,
@@ -126,6 +145,9 @@ struct Desktop {
     dialog: Option<Dialog>,
     settings_draft: dialogs::SettingsDraft,
     update_transport: Arc<dyn ReleaseTransport>,
+    update_verifier: Arc<dyn SignatureVerifier>,
+    update_restart: Arc<dyn RestartRunner>,
+    exe_path_override: Option<std::path::PathBuf>,
     update_endpoint: String,
     update_target: ReleaseTarget,
     installed_version: String,
@@ -200,6 +222,9 @@ impl Desktop {
             dialog: None,
             settings_draft,
             update_transport: Arc::new(HttpReleaseTransport::default()),
+            update_verifier: Arc::new(default_release_verifier()),
+            update_restart: Arc::new(OsRestartRunner),
+            exe_path_override: None,
             update_endpoint: DEFAULT_RELEASES_URL.to_owned(),
             update_target: ReleaseTarget::current(),
             installed_version: cleansync_api::VERSION.to_owned(),
@@ -210,6 +235,112 @@ impl Desktop {
             #[cfg(test)]
             now_override_unix_s: None,
         }
+    }
+
+    fn start_update_install(&mut self, ctx: &egui::Context, offer: ReleaseOffer) {
+        let Ok(state) = &self.state else { return };
+        let data_dir = state.root.clone();
+        let exe_path = match self
+            .exe_path_override
+            .clone()
+            .or_else(|| std::env::current_exe().ok())
+        {
+            Some(p) => p,
+            None => {
+                self.dialog = Some(Dialog::Message(
+                    "Update failed".into(),
+                    "Could not locate current executable path.".into(),
+                ));
+                return;
+            }
+        };
+        let consent = UpdateConsent {
+            consented_version: offer.version.clone(),
+            consented_asset: offer.asset_name.clone(),
+        };
+        let version = offer.version.clone();
+        let target = self.update_target;
+        let transport = self.update_transport.clone();
+        let verifier = self.update_verifier.clone();
+        let restart = self.update_restart.clone();
+        let token = cleansync_api::CancellationToken::default();
+        let cancel = token.clone();
+        let progress = Arc::new(std::sync::Mutex::new(UpdateInstallProgress {
+            phase: UpdateInstallPhase::Downloading,
+            downloaded_bytes: 0,
+            total_bytes: offer.asset_size.max(1),
+        }));
+        let progress_bg = progress.clone();
+        let ctx_bg = ctx.clone();
+        let worker = std::thread::Builder::new()
+            .name("update-install".into())
+            .spawn(move || {
+                let res = install_verified_release(
+                    &data_dir,
+                    &exe_path,
+                    &offer,
+                    &consent,
+                    target,
+                    transport.as_ref(),
+                    verifier.as_ref(),
+                    restart.as_ref(),
+                    None,
+                    None,
+                    &cancel,
+                    |p| {
+                        *progress_bg.lock().unwrap() = p;
+                        ctx_bg.request_repaint();
+                    },
+                );
+                ctx_bg.request_repaint();
+                res
+            });
+        match worker {
+            Ok(w) => {
+                self.dialog = Some(Dialog::InstallingUpdate(UpdateInstallJob {
+                    version,
+                    token,
+                    progress,
+                    worker: Some(w),
+                }));
+            }
+            Err(e) => {
+                self.dialog = Some(Dialog::Message(
+                    "Update failed".into(),
+                    format!("Could not start update worker: {e}"),
+                ));
+            }
+        }
+    }
+
+    fn poll_update_install(&mut self, ctx: &egui::Context) {
+        let Some(Dialog::InstallingUpdate(job)) = &mut self.dialog else {
+            return;
+        };
+        if !job.worker.as_ref().is_some_and(|w| w.is_finished()) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            return;
+        }
+        let result = job.worker.take().unwrap().join().unwrap_or_else(|_| {
+            Err(InstallError::Io(
+                "The update worker stopped unexpectedly.".into(),
+            ))
+        });
+        self.dialog = match result {
+            Ok(outcome) => {
+                self.installed_version = outcome.installed_version.clone();
+                self.update_status = UpdateUiStatus::UpToDate;
+                Some(Dialog::Message(
+                    "Update installed".into(),
+                    format!(
+                        "CleanSync {} was verified and installed. Restart CleanSync to finish.",
+                        outcome.installed_version
+                    ),
+                ))
+            }
+            Err(InstallError::Cancelled) => None,
+            Err(err) => Some(Dialog::Message("Update failed".into(), err.to_string())),
+        };
     }
 
     fn start_update_check(&mut self, ctx: &egui::Context, manual: bool) {
@@ -239,6 +370,13 @@ impl Desktop {
     fn poll_updates(&mut self, ctx: &egui::Context) {
         if !self.startup_update_checked {
             self.startup_update_checked = true;
+            if let Some(dir) = self
+                .exe_path_override
+                .as_deref()
+                .and_then(std::path::Path::parent)
+            {
+                let _ = cleanup_update_artifacts(dir);
+            }
             if let Ok(state) = &self.state
                 && state.settings.check_for_updates_on_startup
             {
@@ -417,6 +555,7 @@ impl Desktop {
         self.poll_scan(ui.ctx());
         self.poll_transfer(ui.ctx());
         self.poll_updates(ui.ctx());
+        self.poll_update_install(ui.ctx());
         self.handle_shortcuts_and_drops(ui.ctx());
         if let Some(view) = &mut self.preview.scan
             && let Err(message) = view.poll(ui.ctx())

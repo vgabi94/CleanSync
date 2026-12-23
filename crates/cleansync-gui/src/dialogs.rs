@@ -167,33 +167,33 @@ impl Desktop {
         let Some(mut view) = self.dialog.take() else {
             return;
         };
-        let title = match &view {
-            Dialog::Settings => "Settings",
-            Dialog::Comparison(_) => "Compare files",
-            Dialog::SyncSettings(_) => "Synchronization",
+        let title: String = match &view {
+            Dialog::Settings => "Settings".into(),
+            Dialog::Comparison(_) => "Compare files".into(),
+            Dialog::SyncSettings(_) => "Synchronization".into(),
             Dialog::ConfirmSync(draft) => match draft.plan.profile.mode {
-                SyncMode::Mirror => "Review Mirror changes",
-                SyncMode::TwoWay => "Review Two-way changes",
-                SyncMode::Custom => "Review Custom changes",
-                SyncMode::Update => "Review Update changes",
+                SyncMode::Mirror => "Review Mirror changes".into(),
+                SyncMode::TwoWay => "Review Two-way changes".into(),
+                SyncMode::Custom => "Review Custom changes".into(),
+                SyncMode::Update => "Review Update changes".into(),
             },
-            Dialog::Conflict(_) => "Both copies changed",
-            Dialog::McpPolicy(_) => "MCP permissions",
-            Dialog::About => "About CleanSync",
-            Dialog::License(index) => theme::LICENSES[*index].0,
-            Dialog::EditPairs(_) => "Edit profile",
-            Dialog::Filters(_) => "Filters",
-            Dialog::Scanning(_) => "Comparing folders",
-            Dialog::Transferring(_) => "Transfer",
-            Dialog::Interrupted(_) => "Interrupted",
-            Dialog::Report(_) => "Report",
-            Dialog::History(_) => "History",
-            Dialog::UpdateAvailable(_) => "Update available",
-            Dialog::Ignored(_) => "Ignored path",
-            Dialog::NewProfile(_) => "New profile",
-            Dialog::Message(name, _) => name.as_str(),
+            Dialog::Conflict(_) => "Both copies changed".into(),
+            Dialog::McpPolicy(_) => "MCP permissions".into(),
+            Dialog::About => "About CleanSync".into(),
+            Dialog::License(index) => theme::LICENSES[*index].0.into(),
+            Dialog::EditPairs(_) => "Edit profile".into(),
+            Dialog::Filters(_) => "Filters".into(),
+            Dialog::Scanning(_) => "Comparing folders".into(),
+            Dialog::Transferring(_) => "Transfer".into(),
+            Dialog::Interrupted(_) => "Interrupted".into(),
+            Dialog::Report(_) => "Report".into(),
+            Dialog::History(_) => "History".into(),
+            Dialog::UpdateAvailable(_) => "Update available".into(),
+            Dialog::InstallingUpdate(job) => format!("Installing CleanSync {}", job.version),
+            Dialog::Ignored(_) => "Ignored path".into(),
+            Dialog::NewProfile(_) => "New profile".into(),
+            Dialog::Message(name, _) => name.clone(),
         };
-        let title = title.to_owned();
         let mut close = false;
         let width: f32 = if matches!(view, Dialog::Transferring(_)) {
             1060.0_f32.min(ctx.content_rect().width() - 32.0).max(440.0)
@@ -417,18 +417,16 @@ impl Desktop {
                                 )
                                 .clicked()
                             {
-                                self.dialog = Some(Dialog::Message(
-                                    "Update verification".into(),
-                                    format!(
-                                        "Ready to install verified CleanSync {} ({}).",
-                                        offer.version, offer.asset_name
-                                    ),
-                                ));
+                                self.start_update_install(ctx, offer.clone());
                                 close = true;
                             }
                             if ui.button("Not now").clicked() {
                                 self.dismissed_update_version = Some(offer.version.clone());
                                 close = true;
+                            }
+                        } else if let Dialog::InstallingUpdate(job) = &view {
+                            if ui.button("Cancel").clicked() {
+                                job.token.cancel();
                             }
                         } else if matches!(view, Dialog::Settings) {
                             if ui.button("Done").clicked() {
@@ -491,6 +489,11 @@ impl Desktop {
             }
             self.dialog = Some(view);
         } else if let Dialog::Transferring(job) = &view {
+            if dismissed {
+                job.token.cancel();
+            }
+            self.dialog = Some(view);
+        } else if let Dialog::InstallingUpdate(job) = &view {
             if dismissed {
                 job.token.cancel();
             }
@@ -1001,6 +1004,28 @@ impl Desktop {
                     ui.add_space(6.);
                 }
                 ui.weak("CleanSync will restart. Your profiles will be preserved.");
+            }
+            Dialog::InstallingUpdate(job) => {
+                let prog = *job.progress.lock().unwrap();
+                let phase_text = match prog.phase {
+                    UpdateInstallPhase::Downloading => "Downloading from GitHub",
+                    UpdateInstallPhase::Verifying => "Verifying download",
+                    UpdateInstallPhase::Staging => "Staging update",
+                    UpdateInstallPhase::Restarting => "Restarting…",
+                };
+                ui.strong(phase_text);
+                ui.add_space(6.);
+                let frac =
+                    (prog.downloaded_bytes as f32 / prog.total_bytes.max(1) as f32).clamp(0.0, 1.0);
+                let pct = (frac * 100.0).round() as u32;
+                ui.add(egui::ProgressBar::new(frac).text(format!("{pct}%")));
+                ui.weak(format!(
+                    "{} of {}",
+                    review::bytes(prog.downloaded_bytes),
+                    review::bytes(prog.total_bytes)
+                ));
+                ui.add_space(6.);
+                ui.weak("CleanSync will verify the download before restarting.");
             }
             Dialog::Ignored(info) => info.show(ui),
             Dialog::NewProfile(name) => {

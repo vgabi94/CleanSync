@@ -419,6 +419,18 @@ checks, explicit opt-out making zero requests, quiet offline startup, Frame 13
 manual inline status, Frame 17 `Not now` dismissal with zero downloads, and no
 CLI or MCP startup update checks.
 
+## N28 Verified release installation and rollback
+
+Run `cargo test --locked -p cleansync-api --test update_install` and
+`cargo test --locked -p cleansync-gui reviewing`. The
+[update install tests](../crates/cleansync-api/tests/update_install.rs) use
+local signed fixtures and injectable restart runners to verify anchored
+cryptographic manifest signatures, manifest expiry, consent version binding,
+BLAKE3 digest and byte-size checks, cancellation with zero staged residue,
+active-job and cross-process write-lock deferral, atomic staging beside the
+executable, automatic rollback on failed restart, orphan `.update-bak` cleanup,
+Frame 18 progress UI, and preservation of portable settings and profiles.
+
 ## Isolated fixtures
 
 The [startup tests](../crates/cleansync-cli/tests/startup.rs) use a shared

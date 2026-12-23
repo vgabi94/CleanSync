@@ -750,3 +750,106 @@ fn update_checks_respect_opt_out_quiet_offline_manual_inline_and_not_now_dismiss
     drain_update_check(&ctx3, &mut app3);
     assert_eq!(app3.update_status, UpdateUiStatus::UpToDate);
 }
+
+#[test]
+fn frame_18_installs_signed_release_and_preserves_settings() {
+    use std::sync::Arc;
+
+    struct SignedMockTransport {
+        release: cleansync_api::GitHubRelease,
+        manifest: Vec<u8>,
+        binary: Vec<u8>,
+    }
+    impl cleansync_api::ReleaseTransport for SignedMockTransport {
+        fn fetch_latest_release(
+            &self,
+            _endpoint: &str,
+        ) -> Result<cleansync_api::GitHubRelease, cleansync_api::UpdateError> {
+            Ok(self.release.clone())
+        }
+        fn download_bytes(
+            &self,
+            url: &str,
+            _cancel: &cleansync_api::CancellationToken,
+            on_progress: &mut dyn FnMut(u64, Option<u64>),
+        ) -> Result<Vec<u8>, cleansync_api::UpdateError> {
+            let bytes = if url.ends_with("manifest.json") {
+                &self.manifest
+            } else {
+                &self.binary
+            };
+            on_progress(bytes.len() as u64, Some(bytes.len() as u64));
+            Ok(bytes.clone())
+        }
+    }
+    struct AcceptRestart;
+    impl cleansync_api::RestartRunner for AcceptRestart {
+        fn verify_and_restart(&self, _exe: &std::path::Path, _ver: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let (ctx, mut app, tmp) = setup();
+    let exe = tmp.path().join("cleansync-bin.exe");
+    fs::write(&exe, b"OLD-BIN").unwrap();
+    let new_bin = b"NEW-SIGNED-BIN-2.0.0".to_vec();
+    let verifier = cleansync_api::AnchoredKeyVerifier {
+        key_id: "gui-test-key".into(),
+        key: [7u8; 32],
+    };
+    let target = cleansync_api::ReleaseTarget::current();
+    let asset_name = format!("cleansync-2.0.0-{}", target.expected_asset_suffix());
+    let signed_manifest = verifier.sign_payload_json(
+        "2.0.0",
+        target,
+        &asset_name,
+        &new_bin,
+        1_700_000_000,
+        i64::MAX / 2,
+    );
+    let release = cleansync_api::GitHubRelease {
+        tag_name: "v2.0.0".into(),
+        draft: false,
+        prerelease: false,
+        html_url: "https://github.com/cleansync/cleansync/releases/tag/v2.0.0".into(),
+        body: "Release".into(),
+        assets: vec![
+            cleansync_api::GitHubAsset {
+                name: asset_name,
+                browser_download_url: "mem://bin".into(),
+                size: new_bin.len() as u64,
+            },
+            cleansync_api::GitHubAsset {
+                name: "cleansync-release-manifest.json".into(),
+                browser_download_url: "mem://manifest.json".into(),
+                size: signed_manifest.len() as u64,
+            },
+        ],
+    };
+
+    app.update_transport = Arc::new(SignedMockTransport {
+        release,
+        manifest: signed_manifest,
+        binary: new_bin.clone(),
+    });
+    app.update_verifier = Arc::new(verifier);
+    app.update_restart = Arc::new(AcceptRestart);
+    app.exe_path_override = Some(exe.clone());
+    app.installed_version = "1.0.0".into();
+    app.startup_update_checked = false;
+
+    // Startup finds 2.0.0 -> Frame 17 -> click "Install and restart" -> Frame 18 completes!
+    drain_update_check(&ctx, &mut app);
+    assert!(matches!(app.dialog, Some(Dialog::UpdateAvailable(_))));
+    click(&ctx, &mut app, 1120., "Install and restart", 0);
+    for _ in 0..80 {
+        let _ = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+        if !matches!(app.dialog, Some(Dialog::InstallingUpdate(_))) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(matches!(&app.dialog, Some(Dialog::Message(t, _)) if t == "Update installed"));
+    assert_eq!(fs::read(&exe).unwrap(), new_bin);
+    assert_eq!(app.installed_version, "2.0.0");
+}

@@ -13,6 +13,7 @@ pub mod plan_store;
 pub mod policy;
 mod portable;
 pub mod profiles_store;
+pub mod update_install;
 pub mod updates;
 pub use adaptive_store::{AdaptiveHintStore, current_machine_id};
 pub use baseline_store::BaselineStore;
@@ -35,6 +36,12 @@ pub use portable::{
     parse_copy_concurrency_str,
 };
 pub use profiles_store::{ProfileStore, SavedProfile};
+pub use update_install::{
+    AnchoredKeyVerifier, InstallError, InstallOutcome, OsRestartRunner, ReleaseManifest,
+    RestartRunner, SignatureVerifier, SignedManifest, UPDATE_STAGING_PREFIX, UpdateConsent,
+    UpdateInstallPhase, UpdateInstallProgress, cleanup_update_artifacts, default_release_verifier,
+    install_verified_release,
+};
 pub use updates::{
     DEFAULT_RELEASES_URL, GitHubAsset, GitHubRelease, HttpReleaseTransport, ReleaseOffer,
     ReleaseTarget, ReleaseTransport, SemVer, UpdateCheckOutcome, UpdateError, check_for_updates,
