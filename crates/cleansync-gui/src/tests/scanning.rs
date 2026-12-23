@@ -67,11 +67,11 @@ fn edit_pairs_browse_reorder_cancel_and_remove_preserve_ids() {
     press(&ctx, &mut app, "Browse for Source");
     assert_eq!(app.preview.pairs[0].source, "source");
     app.picker = |name| Some(format!("new-{name}").into());
-    press(&ctx, &mut app, "Edit pairs");
+    press(&ctx, &mut app, "Edit profile");
     press(&ctx, &mut app, "Add folder pair");
     press(&ctx, &mut app, "Cancel");
     assert_eq!(app.preview.pairs.len(), 1);
-    press(&ctx, &mut app, "Edit pairs");
+    press(&ctx, &mut app, "Edit profile");
     press(&ctx, &mut app, "Add folder pair");
     press(&ctx, &mut app, "Browse for Destination for pair 2");
     press(&ctx, &mut app, "Move up pair 2");
@@ -85,7 +85,7 @@ fn edit_pairs_browse_reorder_cancel_and_remove_preserve_ids() {
     let new_id = app.preview.pairs[0].id;
     assert_ne!(id, new_id);
     press(&ctx, &mut app, "Exclude pair 1 for this run");
-    press(&ctx, &mut app, "Edit pairs");
+    press(&ctx, &mut app, "Edit profile");
     press(&ctx, &mut app, "Move down pair 1");
     press(&ctx, &mut app, "Remove pair 1");
     press(&ctx, &mut app, "Save profile");

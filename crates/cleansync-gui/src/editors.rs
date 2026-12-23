@@ -7,6 +7,8 @@ use sample::Pair;
 pub(super) struct Pairs {
     name: String,
     pairs: Vec<Pair>,
+    respect_gitignore: bool,
+    respect_changed: bool,
 }
 
 impl Pairs {
@@ -14,6 +16,8 @@ impl Pairs {
         Self {
             name: app.profiles[app.selected].name.clone(),
             pairs: app.preview.pairs.clone(),
+            respect_gitignore: app.preview.filters.respect_gitignore.unwrap_or(true),
+            respect_changed: false,
         }
     }
 
@@ -94,6 +98,13 @@ impl Pairs {
             self.pairs.push(Pair::default());
             ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
         }
+        ui.add_space(4.);
+        if ui
+            .checkbox(&mut self.respect_gitignore, "Respect .gitignore")
+            .changed()
+        {
+            self.respect_changed = true;
+        }
     }
 
     pub fn save(&mut self, ui: &mut Ui, app: &mut Desktop) -> bool {
@@ -102,9 +113,17 @@ impl Pairs {
             .clicked()
         {
             let name = self.name.trim();
-            if name != app.profiles[app.selected].name || self.pairs != app.preview.pairs {
+            let respect_diff = self.respect_changed
+                && app.preview.filters.respect_gitignore != Some(self.respect_gitignore);
+            if name != app.profiles[app.selected].name
+                || self.pairs != app.preview.pairs
+                || respect_diff
+            {
                 app.profiles[app.selected].name = name.to_owned();
                 app.preview.pairs = std::mem::take(&mut self.pairs);
+                if self.respect_changed {
+                    app.preview.filters.respect_gitignore = Some(self.respect_gitignore);
+                }
                 app.preview.invalidate();
                 app.table.reset_scroll();
             }

@@ -422,10 +422,29 @@ fn review_controls_share_tree_and_invalidate_stale_results() {
     }
     click(&ctx, &mut app, 1120., "Collapse src", 1);
     indexed(&ctx, &mut app);
-    assert_eq!(app.preview.scan.as_ref().unwrap().query.folded.len(), 1);
+    assert_eq!(
+        app.preview
+            .scan
+            .as_ref()
+            .unwrap()
+            .query
+            .folds
+            .exceptions
+            .len(),
+        1
+    );
     click(&ctx, &mut app, 1120., "Expand src", 0);
     indexed(&ctx, &mut app);
-    assert!(app.preview.scan.as_ref().unwrap().query.folded.is_empty());
+    assert!(
+        app.preview
+            .scan
+            .as_ref()
+            .unwrap()
+            .query
+            .folds
+            .exceptions
+            .is_empty()
+    );
     click(&ctx, &mut app, 1120., "Exclude pair 1 for this run", 0);
     assert_eq!(app.preview.included(), 0);
     assert!(!app.preview.ready);

@@ -564,7 +564,11 @@ impl Desktop {
                     (SyncMode::Custom, "Custom", "Edit actions"),
                 ] {
                     ui.horizontal(|ui| {
-                        ui.radio_value(&mut draft.mode, choice, label);
+                        ui.radio_value(
+                            &mut draft.mode,
+                            choice,
+                            (workspace::mode_icon(choice).atom(), label),
+                        );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.weak(subtitle);
                         });

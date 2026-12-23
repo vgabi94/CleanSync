@@ -11,6 +11,9 @@ pub(super) struct Table {
     pub visible: Range<usize>,
     pub jump: Option<f32>,
     focused: Option<(Tab, usize, egui::Id)>,
+    focused_item: Option<(Tab, Index)>,
+    last_generation: u64,
+    pending_focus_restore: bool,
     // Keep an anchor in rows, since compact and desktop rows have different heights.
     anchors: [Option<(f32, f32)>; 4],
 }
@@ -20,6 +23,12 @@ impl Table {
         self.anchors = [None; 4];
         self.jump = None;
         self.focused = None;
+        self.focused_item = None;
+        self.pending_focus_restore = false;
+    }
+
+    pub fn note_tree_change(&mut self) {
+        self.pending_focus_restore = true;
     }
 
     pub fn show(
@@ -173,7 +182,58 @@ impl Table {
             }
         }
         let mut focus_at = None;
-        if let Some((previous, index, id)) = self.focused
+        if let Some(view) = &preview.scan {
+            let generation = view.generation();
+            if (self.pending_focus_restore || generation != self.last_generation) && !view.busy() {
+                self.last_generation = generation;
+                let restoring = self.pending_focus_restore;
+                self.pending_focus_restore = false;
+                if restoring
+                    && let Some((ftab, fitem)) = self.focused_item
+                    && ftab == tab
+                {
+                    let rows = view.rows(tab);
+                    let already_focused_same_row = self.focused.is_some_and(|(pt, idx, id)| {
+                        pt == tab && ui.memory(|m| m.has_focus(id)) && rows.get(idx) == Some(&fitem)
+                    });
+                    if !already_focused_same_row {
+                        let mut target_item = Some(fitem);
+                        let mut found_pos = rows.iter().position(|r| *r == fitem);
+                        if found_pos.is_none()
+                            && let Index::Entry(pair_idx, mut entry_idx) = fitem
+                            && let Some(pair_nodes) = view.data.nodes.get(pair_idx)
+                        {
+                            while entry_idx < pair_nodes.len() {
+                                let parent = pair_nodes[entry_idx].parent;
+                                if parent >= pair_nodes.len() {
+                                    break;
+                                }
+                                let candidate = Index::Entry(pair_idx, parent);
+                                if let Some(pos) = rows.iter().position(|r| *r == candidate) {
+                                    found_pos = Some(pos);
+                                    target_item = Some(candidate);
+                                    break;
+                                }
+                                entry_idx = parent;
+                            }
+                        }
+                        if let Some(pos) = found_pos {
+                            focus_at = Some(pos);
+                            self.focused_item = target_item.map(|it| (tab, it));
+                            let top = anchor.map_or(0., |a| a.0 * height);
+                            let y = pos as f32 * height;
+                            if y < top || y + height > top + body.height() {
+                                self.jump = Some(
+                                    (y + height - body.height()).max(0.).min(y).max(top.min(y)),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if focus_at.is_none()
+            && let Some((previous, index, id)) = self.focused
             && previous == tab
             && ui.memory(|m| m.has_focus(id))
             && dialog.is_none()
@@ -234,12 +294,24 @@ impl Table {
                     continue;
                 };
                 let item = view.rows(tab)[index];
-                let Some(response) = scanned_row(&mut row_ui, cells, view, item, tab, dialog)
-                else {
+                let mut tree_toggled = false;
+                let Some(response) = scanned_row(
+                    &mut row_ui,
+                    cells,
+                    view,
+                    item,
+                    tab,
+                    dialog,
+                    &mut tree_toggled,
+                ) else {
                     continue;
                 };
+                if tree_toggled {
+                    self.pending_focus_restore = true;
+                }
                 if focus_at == Some(index) || response.clicked() {
                     response.request_focus();
+                    self.focused_item = Some((tab, item));
                     ui.ctx().request_repaint();
                 }
                 if response.has_focus() {
@@ -247,6 +319,7 @@ impl Table {
                         ui.ctx().request_repaint();
                     }
                     self.focused = Some((tab, index, response.id));
+                    self.focused_item = Some((tab, item));
                     ui.memory_mut(|m| {
                         m.set_focus_lock_filter(
                             response.id,
@@ -279,6 +352,7 @@ fn scanned_row(
     index: Index,
     tab: Tab,
     dialog: &mut Option<Dialog>,
+    tree_toggled: &mut bool,
 ) -> Option<egui::Response> {
     let row = ui.max_rect();
     let report = view.data.report.scan();
@@ -392,16 +466,14 @@ fn scanned_row(
             resolved,
         ));
     }
-    let folded = view.query.folded.contains(&(i, j));
+    let folded = view.query.folds.is_folded((i, j));
     let skipped = view.skipped.contains(&(i, j));
     let policy = report.profile().safety.deletion_policy;
     let (response, toggle_fold, toggle_skip) =
         file(ui, cells, entry, node, folded, skipped, policy);
     if toggle_fold {
-        if !view.query.folded.remove(&(i, j)) {
-            view.query.folded.insert((i, j));
-        }
-        view.refresh();
+        view.toggle_folder(i, j);
+        *tree_toggled = true;
         ui.ctx().request_repaint();
     }
     if toggle_skip {

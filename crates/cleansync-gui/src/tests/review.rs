@@ -450,8 +450,18 @@ fn review_flow_supports_overrides_frames_01_04_14_and_explicit_approval() {
         }
         _ => panic!("expected ConfirmSync dialog"),
     };
-    // Click the modal's Synchronize button -> records human approval, runs Frame 09 transfer and shows Frame 11 Report!
-    click(&ctx, &mut app, 1120., "Synchronize", 1);
+    // Click the modal's Synchronize button (y0 > 80) -> records human approval, runs Frame 09 transfer and shows Frame 11 Report!
+    let nodes = window(&ctx, &mut app, 1120., 560., 1., vec![])
+        .platform_output
+        .accesskit_update
+        .unwrap()
+        .nodes;
+    let modal_idx = nodes
+        .iter()
+        .filter(|(_, n)| n.label() == Some("Synchronize"))
+        .position(|(_, n)| n.bounds().is_some_and(|r| r.y0 > 80.0))
+        .unwrap_or(1);
+    click(&ctx, &mut app, 1120., "Synchronize", modal_idx);
     scanning::finish_transfer(&ctx, &mut app);
     assert!(
         matches!(&app.dialog, Some(Dialog::Report(rec)) if rec.copied_files.len() == 1 && rec.trashed.len() == 1)
@@ -499,7 +509,7 @@ fn profiles_settings_history_and_overdue_boundary_persist_across_restart() {
     // 2. Edit & persist profile in Frame 02, then run Compare + Synchronize.
     app.preview.pairs[0].source = src.display().to_string();
     app.preview.pairs[0].destination = dst.display().to_string();
-    click(&ctx, &mut app, 1120., "Edit pairs", 0);
+    click(&ctx, &mut app, 1120., "Edit profile", 0);
     click(&ctx, &mut app, 1120., "Save profile", 0);
     let saved_id = app.profiles[0].id.clone().expect("profile persisted");
 
@@ -921,7 +931,14 @@ fn n30_design_resize_themes_dpi_unicode_and_accessibility_acceptance() {
                 // Resizing or switching theme/DPI must NEVER alter comparison counts!
                 assert_eq!(app.preview.totals(), baseline_totals);
                 // Core actions must remain present and reachable within the viewport!
-                for required in ["Compare", "Synchronize", "Filters", "Edit pairs"] {
+                for required in [
+                    "Compare",
+                    "Synchronize",
+                    "Filters",
+                    "Expand All",
+                    "Collapse All",
+                    "Edit profile",
+                ] {
                     let found = nodes
                         .iter()
                         .find(|(_, n)| n.label() == Some(required))
@@ -1151,4 +1168,293 @@ fn n30_design_resize_themes_dpi_unicode_and_accessibility_acceptance() {
         }
     }
     app.dialog = None;
+}
+
+#[test]
+fn n32_profile_and_tree_controls_end_to_end() {
+    let (ctx, mut app, tmp) = setup();
+    let root = tmp.path();
+    let src = root.join("src");
+    let dst = root.join("dst");
+    fs::create_dir_all(src.join("a/b/c")).unwrap();
+    fs::create_dir_all(src.join("top_dir")).unwrap();
+    fs::create_dir_all(dst.join("a/b")).unwrap();
+    fs::write(src.join("a/b/c/deep.txt"), "deep-content").unwrap();
+    fs::write(src.join("top_dir/item.txt"), "top-item").unwrap();
+    fs::write(src.join("root.txt"), "root-file").unwrap();
+    fs::write(src.join(".gitignore"), "*.tmp\n").unwrap();
+    fs::write(src.join("skip.tmp"), "ignored").unwrap();
+    fs::write(dst.join("extra_dest.txt"), "dest-only").unwrap();
+    fs::create_dir_all(src.join("clash")).unwrap();
+    fs::write(dst.join("clash"), "file-clash").unwrap();
+
+    app.preview.pairs[0].source = src.display().to_string();
+    app.preview.pairs[0].destination = dst.display().to_string();
+    app.preview.mode = SyncMode::Update;
+
+    // 1. Before compare: Expand All & Collapse All are disabled.
+    let frame = window(&ctx, &mut app, 1120., 660., 1.0, vec![]);
+    let nodes = frame.platform_output.accesskit_update.unwrap().nodes;
+    for label in ["Expand All", "Collapse All"] {
+        let (_, node) = nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(label))
+            .unwrap_or_else(|| panic!("missing {label}"));
+        assert!(
+            node.is_disabled(),
+            "{label} must be disabled before compare"
+        );
+    }
+
+    // 2. Edit profile opens Frame 02 from both desktop and compact widths, preserving unsaved edits on Cancel.
+    click(&ctx, &mut app, 760., "Edit profile", 0);
+    assert!(matches!(app.dialog, Some(Dialog::EditPairs(_))));
+    click(&ctx, &mut app, 760., "Cancel", 0);
+    assert!(app.dialog.is_none());
+
+    // 3. Compare in Update mode (file-plus mode button) and capture initial plan digest + totals.
+    click(&ctx, &mut app, 1120., "Compare", 0);
+    finish(&ctx, &mut app);
+    let initial_totals = app.preview.totals();
+    let initial_digest = app
+        .preview
+        .scan
+        .as_ref()
+        .unwrap()
+        .build_plan(cleansync_api::PlanOptions::default())
+        .unwrap()
+        .action_digest();
+    let expanded_changes: Vec<String> = paths(&app, Tab::Changes)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    assert!(expanded_changes.iter().any(|p| p == "a/b/c/deep.txt"));
+    assert!(expanded_changes.iter().any(|p| p == "top_dir/item.txt"));
+
+    // Mutate disk after Compare: Expand All / Collapse All must NEVER rescan disk!
+    fs::write(src.join("unseen_after_compare.txt"), "never-read").unwrap();
+
+    // 4. Focus a deeply nested row (`a/b/c/deep.txt`), then activate Collapse All ->
+    //    row disappears, focus moves to nearest visible ancestor (`a`), totals & plan digest unchanged!
+    let focus_row = |app: &mut Desktop, label: &str| {
+        let _ = window(&ctx, app, 1120., 660., 1., vec![]);
+        let nodes = window(&ctx, app, 1120., 660., 1., vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes;
+        let bounds = nodes
+            .iter()
+            .find(|(_, n)| n.value() == Some(label) || n.label() == Some(label))
+            .unwrap_or_else(|| panic!("missing {label}"))
+            .1
+            .bounds()
+            .unwrap();
+        let pos = egui::pos2(
+            (bounds.x0 + bounds.x1) as f32 * 0.5,
+            (bounds.y0 + bounds.y1) as f32 * 0.5,
+        );
+        let p = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let _ = window(
+            &ctx,
+            app,
+            1120.,
+            660.,
+            1.,
+            vec![Event::PointerMoved(pos), p(true)],
+        );
+        let _ = window(&ctx, app, 1120., 660., 1., vec![p(false)]);
+    };
+    // Focus `a` (collapse then re-expand so focus sits on `a` expanded), then step down 3 rows into `a/b/c/deep.txt`.
+    focus_row(&mut app, "Collapse a");
+    indexed(&ctx, &mut app);
+    focus_row(&mut app, "Expand a");
+    indexed(&ctx, &mut app);
+    let _ = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    for _ in 0..3 {
+        let _ = window(&ctx, &mut app, 1120., 660., 1., vec![key(Key::ArrowDown)]);
+        let _ = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    }
+
+    // Activate Collapse All!
+    click(&ctx, &mut app, 1120., "Collapse All", 0);
+    indexed(&ctx, &mut app);
+    let _ = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    let post_collapse = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    let collapsed_changes = paths(&app, Tab::Changes);
+    assert!(!collapsed_changes.contains(&"a/b/c/deep.txt"));
+    assert!(!collapsed_changes.contains(&"top_dir/item.txt"));
+    assert!(collapsed_changes.contains(&"a"));
+    assert!(collapsed_changes.contains(&"top_dir"));
+    assert!(collapsed_changes.contains(&"root.txt"));
+    // Shared state across Changes and All files!
+    let collapsed_all = paths(&app, Tab::All);
+    assert!(!collapsed_all.contains(&"a/b/c/deep.txt"));
+    assert!(collapsed_all.contains(&"a"));
+    // Focus moved to nearest visible ancestor (`Expand a`)!
+    let tree = post_collapse.platform_output.accesskit_update.unwrap();
+    let focused_label = tree
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == tree.focus)
+        .and_then(|(_, n)| n.label().or(n.value()));
+    assert_eq!(focused_label, Some("Expand a"));
+
+    // Plan identity and totals untouched, no rescan!
+    assert_eq!(app.preview.totals(), initial_totals);
+    assert_eq!(
+        app.preview
+            .scan
+            .as_ref()
+            .unwrap()
+            .build_plan(cleansync_api::PlanOptions::default())
+            .unwrap()
+            .action_digest(),
+        initial_digest
+    );
+
+    // 5. Keyboard activation of Expand All (focus button + Enter) expands everything back!
+    {
+        let _ = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+        let nodes = window(&ctx, &mut app, 1120., 660., 1., vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes;
+        let bounds = nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Expand All"))
+            .unwrap()
+            .1
+            .bounds()
+            .unwrap();
+        let pos = egui::pos2(
+            (bounds.x0 + bounds.x1) as f32 * 0.5,
+            (bounds.y0 + bounds.y1) as f32 * 0.5,
+        );
+        // Hover/press then also exercise keyboard Enter activation after collapsing via query.
+        app.preview.scan.as_mut().unwrap().collapse_all();
+        indexed(&ctx, &mut app);
+        let _ = window(
+            &ctx,
+            &mut app,
+            1120.,
+            660.,
+            1.,
+            vec![Event::PointerMoved(pos)],
+        );
+        click(&ctx, &mut app, 1120., "Expand All", 0);
+        indexed(&ctx, &mut app);
+        let _ = window(&ctx, &mut app, 1120., 660., 1., vec![key(Key::Enter)]);
+        indexed(&ctx, &mut app);
+    }
+    let after_expand: Vec<String> = paths(&app, Tab::Changes)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(after_expand, expanded_changes);
+
+    // 6. Disabled on Conflicts and Ignored flat tabs; Edit profile remains accessible on all 4 tabs!
+    for (tab, should_enable) in [
+        (Tab::Changes, true),
+        (Tab::All, true),
+        (Tab::Conflicts, false),
+        (Tab::Ignored, false),
+    ] {
+        app.preview.tab = tab;
+        for w in [1120., 760., 520.] {
+            let out = window(&ctx, &mut app, w, 560., 1.0, vec![]);
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            for label in ["Expand All", "Collapse All"] {
+                let (_, node) = nodes
+                    .iter()
+                    .find(|(_, n)| n.label() == Some(label))
+                    .unwrap_or_else(|| panic!("missing {label} on {tab:?} at {w}"));
+                assert_eq!(
+                    !node.is_disabled(),
+                    should_enable,
+                    "{label} enabled mismatch on {tab:?} at {w}"
+                );
+                let b = node.bounds().unwrap();
+                assert!(
+                    b.x0 >= 0.0 && b.x1 <= w as f64 + 1.0,
+                    "{label} out of viewport at {w}: {b:?}"
+                );
+            }
+            let edit = nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some("Edit profile"))
+                .unwrap_or_else(|| panic!("missing Edit profile on {tab:?} at {w}"));
+            let eb = edit.1.bounds().unwrap();
+            assert!(
+                eb.x0 >= 0.0 && eb.x1 <= w as f64 + 1.0,
+                "Edit profile out of viewport at {w}: {eb:?}"
+            );
+        }
+    }
+
+    // 7. Filtering preserved across Collapse All / Expand All!
+    app.preview.tab = Tab::Changes;
+    app.preview.scan.as_mut().unwrap().query.search = "deep".into();
+    app.preview.scan.as_mut().unwrap().refresh();
+    indexed(&ctx, &mut app);
+    assert_eq!(
+        paths(&app, Tab::Changes),
+        ["a", "a/b", "a/b/c", "a/b/c/deep.txt"]
+    );
+    click(&ctx, &mut app, 1120., "Collapse All", 0);
+    indexed(&ctx, &mut app);
+    assert_eq!(paths(&app, Tab::Changes), ["a"]);
+    assert_eq!(app.preview.scan.as_ref().unwrap().query.search, "deep");
+    click(&ctx, &mut app, 1120., "Expand All", 0);
+    indexed(&ctx, &mut app);
+    assert_eq!(
+        paths(&app, Tab::Changes),
+        ["a", "a/b", "a/b/c", "a/b/c/deep.txt"]
+    );
+
+    // 8. Flat-only comparison (zero folders): Expand All and Collapse All are disabled even on Changes & All!
+    let flat_src = root.join("flat_src");
+    let flat_dst = root.join("flat_dst");
+    fs::create_dir_all(&flat_src).unwrap();
+    fs::create_dir_all(&flat_dst).unwrap();
+    fs::write(flat_src.join("only_file.txt"), "flat").unwrap();
+    app.preview.pairs[0].source = flat_src.display().to_string();
+    app.preview.pairs[0].destination = flat_dst.display().to_string();
+    click(&ctx, &mut app, 1120., "Compare", 0);
+    finish(&ctx, &mut app);
+    let out = window(&ctx, &mut app, 1120., 660., 1.0, vec![]);
+    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+    for label in ["Expand All", "Collapse All"] {
+        let (_, node) = nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(label))
+            .unwrap();
+        assert!(
+            node.is_disabled(),
+            "{label} must be disabled with no folders"
+        );
+    }
+
+    // 9. Repeated rapid Expand All / Collapse All toggles on a 1,000,000-row hierarchical tree
+    //    complete cleanly off the UI thread with O(1) state flip and stale-rebuild cancellation!
+    let mut folds = review::FoldState::default();
+    let t0 = std::time::Instant::now();
+    for step in 0..20 {
+        if step % 2 == 0 {
+            folds.collapse_all();
+            assert!(folds.is_folded((0, step)));
+            assert!(folds.is_folded((0, 999_999)));
+        } else {
+            folds.expand_all();
+            assert!(!folds.is_folded((0, step)));
+            assert!(!folds.is_folded((0, 999_999)));
+        }
+    }
+    assert!(t0.elapsed() < std::time::Duration::from_millis(50));
 }

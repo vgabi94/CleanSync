@@ -313,20 +313,54 @@ pub enum Sort {
     DestinationSize,
 }
 
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct FoldState {
+    pub default_folded: bool,
+    pub exceptions: HashSet<(usize, usize)>,
+}
+
+impl FoldState {
+    pub fn is_folded(&self, key: (usize, usize)) -> bool {
+        self.default_folded ^ self.exceptions.contains(&key)
+    }
+
+    pub fn toggle(&mut self, key: (usize, usize)) {
+        if !self.exceptions.remove(&key) {
+            self.exceptions.insert(key);
+        }
+    }
+
+    pub fn expand_all(&mut self) {
+        self.default_folded = false;
+        self.exceptions.clear();
+    }
+
+    pub fn collapse_all(&mut self) {
+        self.default_folded = true;
+        self.exceptions.clear();
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Query {
     pub search: String,
     pub filter: Option<Kind>,
     pub sort: Sort,
     pub descending: bool,
-    pub folded: HashSet<(usize, usize)>,
+    pub folds: FoldState,
 }
 
 type Pages = [Vec<Index>; 4];
 
+struct BuiltPages {
+    pages: Pages,
+    has_branches: [bool; 2],
+}
+
 impl Query {
-    fn build(&self, data: &Review, token: &CancellationToken) -> Result<Pages, SyncError> {
+    fn build(&self, data: &Review, token: &CancellationToken) -> Result<BuiltPages, SyncError> {
         let mut pages = Pages::default();
+        let mut has_branches = [false; 2];
         let search = self.search.trim().to_lowercase();
         let pairs = data.report.scan().pairs();
         for (i, pair) in pairs.iter().enumerate() {
@@ -401,12 +435,16 @@ impl Query {
             while let Some(j) = stack.pop() {
                 token.check()?;
                 if j != n {
+                    let is_branch = nodes[j].kind == Kind::Folder && nodes[j].branch;
                     for (tab, mask) in [(Tab::Changes, CHANGE), (Tab::All, ALL)] {
                         if masks[j] & mask != 0 {
                             pages[tab as usize].push(Index::Entry(i, j));
+                            if is_branch {
+                                has_branches[tab as usize] = true;
+                            }
                         }
                     }
-                    if self.folded.contains(&(i, j)) {
+                    if self.folds.is_folded((i, j)) {
                         continue;
                     }
                 }
@@ -431,13 +469,16 @@ impl Query {
                 }
             }
         }
-        Ok(pages)
+        Ok(BuiltPages {
+            pages,
+            has_branches,
+        })
     }
 }
 
 struct Rebuild {
     token: CancellationToken,
-    worker: JoinHandle<Result<Pages, SyncError>>,
+    worker: JoinHandle<Result<BuiltPages, SyncError>>,
 }
 
 impl Drop for ScanView {
@@ -455,6 +496,8 @@ pub struct ScanView {
     pub resolutions: HashMap<(usize, usize), Action>,
     baselines: HashMap<PairId, PairBaseline>,
     pages: Pages,
+    has_branches: [bool; 2],
+    generation: u64,
     dirty: bool,
     task: Option<Rebuild>,
 }
@@ -468,17 +511,46 @@ impl ScanView {
     ) -> Result<Self, SyncError> {
         let data = Arc::new(Review::new(report, numbers, &baselines, token)?);
         let query = Query::default();
-        let pages = query.build(&data, token)?;
+        let built = query.build(&data, token)?;
         Ok(Self {
             data,
             query,
             skipped: HashSet::new(),
             resolutions: HashMap::new(),
             baselines,
-            pages,
+            pages: built.pages,
+            has_branches: built.has_branches,
+            generation: 0,
             task: None,
             dirty: false,
         })
+    }
+
+    pub fn has_folders(&self, tab: Tab) -> bool {
+        match tab {
+            Tab::Changes => self.has_branches[0],
+            Tab::All => self.has_branches[1],
+            Tab::Conflicts | Tab::Ignored => false,
+        }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn expand_all(&mut self) {
+        self.query.folds.expand_all();
+        self.refresh();
+    }
+
+    pub fn collapse_all(&mut self) {
+        self.query.folds.collapse_all();
+        self.refresh();
+    }
+
+    pub fn toggle_folder(&mut self, pair_idx: usize, entry_idx: usize) {
+        self.query.folds.toggle((pair_idx, entry_idx));
+        self.refresh();
     }
 
     pub fn effective_totals(&self) -> Totals {
@@ -596,7 +668,10 @@ impl ScanView {
                 .join()
                 .map_err(|_| "Result worker stopped")?;
             if !self.dirty {
-                self.pages = result.map_err(|e| e.to_string())?;
+                let built = result.map_err(|e| e.to_string())?;
+                self.pages = built.pages;
+                self.has_branches = built.has_branches;
+                self.generation = self.generation.wrapping_add(1);
             }
         }
         if self.dirty && self.task.is_none() {

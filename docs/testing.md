@@ -162,6 +162,7 @@ the paths it describes.
 | N23 | `profiles_settings_history_and_overdue_boundary_persist_across_restart` | Covers GUI Frame 13 Copies per device persistence across restart, Frame 02 portable profile saving, Frame 12 History from Report, exact 168-hour overdue boundary and opening real persisted reports from the sidebar Log icon. | Windows, Linux, macOS |
 | N24 | `external_scheduling_from_unrelated_dir_with_closed_stdin` | Exercises unattended CLI sync from an unrelated directory with stdin closed across success, missing drive (exit 4), blocked unapproved Mirror deletion (exit 7) and concurrent write contention (exit 7). | Windows, Linux, macOS |
 | N24 | `all_fifteen_mcp_tools_validated_through_live_stdio_and_disconnect` | Drives all 15 Section 8 MCP tools through a live stdio client and verifies clean server exit with zero hang on abrupt stdin disconnect. | Windows, Linux, macOS |
+| N32 | `n32_profile_and_tree_controls_end_to_end` | Covers Edit profile across all tabs and narrow widths, Update file-plus / Mirror / Two-way / Custom mode icons, Expand All / Collapse All shared tree controls, disabled flat-tab and zero-folder states, search filter preservation, nearest-ancestor focus recovery after collapse, zero rescans, unchanged plan digest and O(1) FoldState million-row toggles. | Windows, Linux, macOS |
 
 ## N03 desktop smoke test
 
@@ -489,6 +490,18 @@ and verify `--version`, `--help`, `doctor --json` (`.usrdata` creation), `.gitig
 clean EOF shutdown). Full verification results, artifact metadata and remaining
 pre-publish release risks are recorded in
 [`docs/release-readiness.md`](release-readiness.md).
+
+## N32 Profile and tree controls
+
+Run `cargo test --locked -p cleansync-gui --lib`. The
+`n32_profile_and_tree_controls_end_to_end` test verifies **Edit profile** on
+desktop, compact and narrow widths across all four tabs, the Update file-plus /
+Mirror / Two-way / Custom mode icons in the toolbar and frame 04, **Expand All**
+and **Collapse All** (including icon-only collapse at narrow widths, disabled
+states on flat tabs or zero-folder comparisons, keyboard activation, shared
+expansion across Changes and All files, preserved search filter and plan digest
+with zero disk rescans, nearest visible ancestor focus restoration on collapse,
+and O(1) `FoldState` repeated toggles).
 
 ## Isolated fixtures
 

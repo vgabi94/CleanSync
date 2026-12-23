@@ -47,6 +47,15 @@ fn toolbar_button(
     response.clicked()
 }
 
+pub(super) fn mode_icon(mode: SyncMode) -> Icon {
+    match mode {
+        SyncMode::Update => Icon::FilePlus,
+        SyncMode::Mirror => Icon::Right,
+        SyncMode::TwoWay => Icon::TwoWay,
+        SyncMode::Custom => Icon::Sliders,
+    }
+}
+
 fn mode_name(mode: SyncMode) -> &'static str {
     match mode {
         SyncMode::Mirror => "Mirror",
@@ -54,6 +63,59 @@ fn mode_name(mode: SyncMode) -> &'static str {
         SyncMode::TwoWay => "Two-way",
         SyncMode::Custom => "Custom",
     }
+}
+
+fn tree_control_button(
+    ui: &mut Ui,
+    r: Rect,
+    icon: Icon,
+    label: &str,
+    icon_only: bool,
+    enabled: bool,
+) -> bool {
+    let mut btn_ui = child(ui, r);
+    if !enabled {
+        btn_ui.disable();
+    }
+    let response = hit(&mut btn_ui, r, Role::Button, label);
+    tip(&response, label);
+    let fill = if !enabled {
+        color(ui, 0xf2f5f9, 0x162436)
+    } else if response.hovered() || response.has_focus() {
+        ui.visuals().selection.bg_fill
+    } else {
+        tint(ui)
+    };
+    let fg = if enabled { accent(ui) } else { muted(ui) };
+    let paint = btn_ui.painter();
+    paint.rect_filled(r.shrink(1.), 5, fill);
+    if response.has_focus() && enabled {
+        paint.rect_stroke(
+            r.shrink(1.),
+            5,
+            Stroke::new(1.5, accent(ui)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if icon_only {
+        icon.draw(&btn_ui, r.center(), fg);
+    } else {
+        let font = theme::bold(13.);
+        let tw = paint
+            .layout_no_wrap(label.into(), font.clone(), fg)
+            .size()
+            .x;
+        let x = r.center().x - (tw + 20.) * 0.5;
+        icon.draw(&btn_ui, egui::pos2(x + 8., r.center().y), fg);
+        title(
+            &btn_ui,
+            rect(x + 20., r.top(), tw + 2., r.height()),
+            label,
+            13.,
+            fg,
+        );
+    }
+    enabled && response.clicked()
 }
 
 impl Desktop {
@@ -122,15 +184,11 @@ impl Desktop {
         mode_ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
         mode_ui.visuals_mut().widgets.inactive.fg_stroke.color = accent(ui);
         let mode = self.preview.mode;
-        let arrow = if mode == SyncMode::TwoWay {
-            Icon::TwoWay
-        } else {
-            Icon::Right
-        };
+        let arrow = mode_icon(mode);
         let mode_button = ComboBox::from_id_salt("sync mode")
             .width(BUTTON)
             .selected_text((
-                egui::Atom::paint(vec2(24., 16.), move |ui, args| {
+                egui::Atom::paint(vec2(20., 16.), move |ui, args| {
                     arrow.draw(ui, args.rect.center(), args.fallback_text_color);
                 }),
                 RichText::new(mode_name(mode))
@@ -144,7 +202,11 @@ impl Desktop {
                     SyncMode::TwoWay,
                     SyncMode::Custom,
                 ] {
-                    ui.selectable_value(&mut self.preview.mode, choice, mode_name(choice));
+                    ui.selectable_value(
+                        &mut self.preview.mode,
+                        choice,
+                        (mode_icon(choice).atom(), mode_name(choice)),
+                    );
                 }
                 ui.separator();
                 if ui.button("Synchronization settings…").clicked() {
@@ -222,10 +284,52 @@ impl Desktop {
                 self.pairs_height = (height + delta).clamp(stride - 6., max_height);
             }
         }
-        let tools = band(r, area.bottom() + 6., 32.);
+        let method = match self.preview.comparison {
+            cleansync_api::Comparison::TimeAndSize => "Time and size",
+            cleansync_api::Comparison::SizeOnly => "File size only",
+            cleansync_api::Comparison::Blake3 => "Content hash",
+            cleansync_api::Comparison::ByteByByte => "Byte by byte",
+        };
+        let count = format!(
+            "{} of {} {} included",
+            self.preview.included(),
+            self.preview.pairs.len(),
+            if self.preview.pairs.len() == 1 {
+                "pair"
+            } else {
+                "pairs"
+            }
+        );
+        let filters_w = 78.;
+        let method_w = ui
+            .painter()
+            .layout_no_wrap(method.into(), FontId::proportional(14.), accent(ui))
+            .size()
+            .x
+            + 52.;
+        let expand_full_w = 104.;
+        let collapse_full_w = 112.;
+        let tree_icon_w = 32.;
+        let count_w = ui
+            .painter()
+            .layout_no_wrap(count.clone(), FontId::proportional(13.), muted(ui))
+            .size()
+            .x
+            + 8.;
+        let edit_w = 84.;
+        let right_w = count_w + 10. + edit_w;
+        let left_full_w = filters_w + 6. + method_w + 8. + expand_full_w + 6. + collapse_full_w;
+        let left_compact_w = filters_w + 6. + method_w + 8. + tree_icon_w + 6. + tree_icon_w;
+        let icon_only_tree = left_full_w + 12. + right_w > r.width();
+        let wrap_tools = icon_only_tree && left_compact_w + 10. + right_w > r.width();
+        let tools_h = if wrap_tools { 64. } else { 32. };
+        let tools = band(r, area.bottom() + 6., tools_h);
+        let row1_top = tools.top();
+
+        let mut x = r.left() - 6.;
         if ui
             .place(
-                rect(r.left() - 6., tools.top(), 94., 32.),
+                rect(x, row1_top, filters_w, 32.),
                 Button::new((
                     Icon::Filter.atom(),
                     RichText::new("Filters")
@@ -240,14 +344,9 @@ impl Desktop {
                 &self.preview.filters,
             )));
         }
-        let method = match self.preview.comparison {
-            cleansync_api::Comparison::TimeAndSize => "Time and size",
-            cleansync_api::Comparison::SizeOnly => "File size only",
-            cleansync_api::Comparison::Blake3 => "Content hash",
-            cleansync_api::Comparison::ByteByByte => "Byte by byte",
-        };
+        x += filters_w + 6.;
         let response = ui.place(
-            rect(r.left() + 92., tools.top(), 146., 32.),
+            rect(x, row1_top, method_w, 32.),
             Button::new((
                 Icon::Compare.atom(),
                 RichText::new(method).color(accent(ui)),
@@ -259,19 +358,55 @@ impl Desktop {
         if response.clicked() {
             self.dialog = Some(Dialog::Comparison(self.preview.comparison));
         }
-        let count = format!(
-            "{} of {} {} included",
-            self.preview.included(),
-            self.preview.pairs.len(),
-            if self.preview.pairs.len() == 1 {
-                "pair"
-            } else {
-                "pairs"
-            }
-        );
+        x += method_w + 8.;
+
+        let can_toggle_tree = self
+            .preview
+            .scan
+            .as_ref()
+            .is_some_and(|v| v.has_folders(self.preview.tab));
+        let exp_w = if icon_only_tree {
+            tree_icon_w
+        } else {
+            expand_full_w
+        };
+        let col_w = if icon_only_tree {
+            tree_icon_w
+        } else {
+            collapse_full_w
+        };
+        if tree_control_button(
+            ui,
+            rect(x, row1_top + 2., exp_w, 28.),
+            Icon::ExpandAll,
+            "Expand All",
+            icon_only_tree,
+            can_toggle_tree,
+        ) && let Some(view) = &mut self.preview.scan
+        {
+            view.expand_all();
+            self.table.note_tree_change();
+            ui.ctx().request_repaint();
+        }
+        x += exp_w + 6.;
+        if tree_control_button(
+            ui,
+            rect(x, row1_top + 2., col_w, 28.),
+            Icon::CollapseAll,
+            "Collapse All",
+            icon_only_tree,
+            can_toggle_tree,
+        ) && let Some(view) = &mut self.preview.scan
+        {
+            view.collapse_all();
+            self.table.note_tree_change();
+            ui.ctx().request_repaint();
+        }
+
+        let right_top = if wrap_tools { row1_top + 32. } else { row1_top };
         text(
             ui,
-            rect(tools.right() - 240., tools.top(), 148., 32.),
+            rect(r.right() - edit_w - 10. - count_w, right_top, count_w, 32.),
             Align2::RIGHT_CENTER,
             &count,
             FontId::proportional(13.),
@@ -279,8 +414,8 @@ impl Desktop {
         );
         if ui
             .place(
-                rect(r.right() - 78., tools.top(), 78., 32.),
-                Button::new(RichText::new("Edit pairs").color(accent(ui))).frame(false),
+                rect(r.right() - edit_w, right_top, edit_w, 32.),
+                Button::new(RichText::new("Edit profile").color(accent(ui))).frame(false),
             )
             .clicked()
         {
