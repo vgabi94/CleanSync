@@ -527,6 +527,19 @@ pub fn execute_validated_plan(
         }
     }
     let _reg_guard = RegistryGuard(registry.map(|r| (r, job_id.clone())));
+    let action_labels: BTreeMap<_, &'static str> = plan
+        .items
+        .iter()
+        .map(|i| {
+            let label = match i.action {
+                cleansync_core::Action::Create { .. } => "Created",
+                cleansync_core::Action::Update { .. } => "Updated",
+                cleansync_core::Action::Delete { .. } => "Deleted",
+                _ => "Copied",
+            };
+            (i.expected.key.clone(), label)
+        })
+        .collect();
     let expected_sizes: BTreeMap<_, u64> = plan
         .items
         .iter()
@@ -572,7 +585,8 @@ pub fn execute_validated_plan(
                 .get(&id)
                 .is_some_and(|a| a.total_bytes > 0 && a.bytes_copied >= a.total_bytes);
             if reached_end && streamed_done.lock().unwrap().insert(key.clone()) {
-                t.finish_item(key, "copy", false, None, now);
+                let label = action_labels.get(key).copied().unwrap_or("Copied");
+                t.finish_item(key, label, false, None, now);
             }
             let mut snap = t.snapshot(now);
             snap.effective_copy_limit = initial_limit;
@@ -592,17 +606,18 @@ pub fn execute_validated_plan(
             let mut t = tracker.lock().unwrap();
             let done_set = streamed_done.lock().unwrap();
             for key in &copy_report.created_dirs {
-                t.finish_item(key, "create_dir", false, None, clock.now_ms());
+                t.finish_item(key, "Created", false, None, clock.now_ms());
             }
             for key in &copy_report.copied_files {
                 if !done_set.contains(key) {
-                    t.finish_item(key, "copy", false, None, clock.now_ms());
+                    let label = action_labels.get(key).copied().unwrap_or("Copied");
+                    t.finish_item(key, label, false, None, clock.now_ms());
                 }
             }
             for (key, err) in &copy_report.failed {
                 t.finish_item(
                     key,
-                    "copy",
+                    "Failed",
                     false,
                     Some(err.message.clone()),
                     clock.now_ms(),

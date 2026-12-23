@@ -1,8 +1,15 @@
 # CleanSync project plan
 
-**Status** Design and implementation backlog. Neon agents start with [section 13](#13-neon-implementation-tasks).
+**Status** The [Neon backlog](#13-neon-implementation-tasks) continues at N32. The V1 revisions and V2 frames 26–34 describe the next desktop changes. The README gallery shows the current build.
 
 CleanSync is a Rust desktop utility for comparing and synchronizing folders, inspired by [FreeFileSync](https://freefilesync.org/). It respects .gitignore by default and lets users disable filtering. Humans and AI agents can use the same engine through the desktop app, CLI and MCP server.
+
+| Design review | [Editable FigCraft file](CleanSync.figcraft) and frame exports |
+|---|---|
+| Main view | [Mirror](review.png) · [Compact](compact.png) · [02 Edit profile](dialog2.png) · [04 Sync methods](sync-methods.png) · [26 Update](update-mode.png) · [27 Collapsed](collapsed-tree.png) |
+| Ignore rules | [22 Ignored](review-ignored.png) · [28 Bypass once](bypass-once.png) · [29 Save bypass](bypass-save.png) · [30 Saved bypasses](filters-bypasses.png) |
+| Transfers | [09 Transfer](transfer.png) · [31 Full path](activity-tooltip.png) · [32 Warnings](report-warnings.png) · [33 Errors and warnings](report-issues.png) |
+| Licensing | [34 About](about.png) · [GPL text](../LICENSE) |
 
 ## 1. Priorities and scope
 
@@ -16,7 +23,7 @@ Ship one self-contained executable per supported OS and architecture (Windows, L
 
 ### Implementation instructions for agents
 
-Read this local plan and inspect spec/CleanSync.figcraft before UI work. Both are intentionally ignored by Git. Supply spec/ separately to fresh checkouts. Follow the task dependencies in section 13. Keep each change testable and record acceptance evidence. Use temporary test trees only. Run cargo fmt --check, cargo clippy --workspace --all-targets -- -D warnings and cargo test --workspace. Report platform gaps and benchmark results. Do not mark a milestone complete based on a single OS run.
+Read this plan and inspect [CleanSync.figcraft](CleanSync.figcraft) before UI work. Both are tracked in Git. Keep private captures under the ignored `spec/verification/` directory. Follow the task dependencies in section 13. Keep each change testable and record acceptance evidence. Use temporary test trees only. Run the checks in [AGENTS.md](../AGENTS.md). Report platform gaps and benchmark results. Do not mark a milestone complete based on a single OS run.
 
 ## 2. Architecture
 
@@ -65,6 +72,14 @@ The main workflow is to choose a profile with one or more folder pairs, compare 
 - Show progress, throughput, ETA, pause, cancellation and a final report with actionable errors.
 - Virtualize rows and run scanning, sorting, hashing and file transfers off the UI thread.
 
+### Review controls and profile editing
+
+- On every desktop and compact tab, **Edit profile** opens frame 02 with the selected profile name and all folder pairs. Preserve unsaved edits until Save or Cancel. Keep the included-pair count beside the link.
+- In the mode button and [frame 04](sync-methods.png), use a file with a plus for [Update](update-mode.png), a right arrow for Mirror, opposing arrows for Two-way and sliders for Custom. Keep the dropdown chevron separate and retain the mode name and button width. Update copies new or changed files and keeps destination extras. Row actions retain the pencil for replacements.
+- Order the controls below the pairs as **Filters**, **Time and size** (or the current comparison method), **Expand All**, **Collapse All**. Use outward and inward chevrons with text, focus states and accessible names. Keep the group together when wrapping. At narrow widths collapse the two tree buttons to labeled tooltips and icons before wrapping. Keep the click targets usable.
+- **Expand All** opens every level of the current comparison tree across included pairs. **Collapse All** returns to top-level folders and files as in [frame 27](collapsed-tree.png). Keep pair headers visible. Share folder state between both columns, Changes and All files. Keep search and action filters, highlight and scroll anchor where possible. Move focus to the nearest visible ancestor when a selected row disappears. Disable both on flat tabs and when there are no folders.
+- Use the comparison already in memory. An expand/collapse operation must preserve approvals, totals and selected actions, avoid filesystem reads and keep row rendering virtualized. Rebuild large indexes off the UI thread and discard stale results after a newer action or comparison.
+
 ### Comparison tabs
 
 Use four individually focusable tabs with count badges, a tinted selected background and an underline. The main view and frame 19 open on Changes. Frames 20–22 show the other tabs at desktop width and 23–25 show them at compact width. Changing tabs only changes visibility. Preserve the comparison, approvals, plan totals and per-tab scroll position. Never rescan or apply operations just because a tab changed.
@@ -72,7 +87,7 @@ Use four individually focusable tabs with count badges, a tinted selected backgr
 - **Changes** lists the eight planned actions in the example. Exclude unresolved conflicts from the action total.
 - **All files** includes eight changes, four identical entries with a gray equals icon and two conflicts. Count compared paths once across the pair. Structural folder rows and ignored paths do not inflate this count.
 - **Conflicts** shows the problem, source and destination types and a Resolve action per path. The mock illustrates both directions of a file/folder collision. Protect unresolved paths and descendants. Show an empty state for zero conflicts.
-- **Ignored** lists six excluded paths with the matching rule and its origin. Open the explanation from a row. A pruned directory counts once. Do not enumerate its contents to populate the badge.
+- **Ignored** lists six excluded paths with the matching rule and its origin. Show **Bypass rule** on eligible files in [desktop](review-ignored.png) and [compact](compact-ignored.png) layouts. Activating a row opens its explanation and any applicable bypass controls. A pruned directory counts once and opens [frame 07](ignored-folder.png). Do not enumerate its contents to populate the badge.
 
 ### Profile sidebar and last run log
 
@@ -109,12 +124,19 @@ Use a controlled clock to test one second before, at and one second after the th
 - Below the preferred width, shrink both columns, keep the log on the right and shorten paths before hiding controls. At 760 x 560 use 16-point outer margins, a 440-point left pane and a 288-point right pane. Scale the chart to its pane and reduce tick density. Keep both footers visible.
 - Verify at 1120 x 660 and 760 x 560. Clamp to available space on smaller displays. Test rates with a simulated clock, including parallel copies, zero-byte files, retries, pause and resume, stalls and short transfers.
 
+### Activity paths and final reports
+
+- In [frame 31](activity-tooltip.png), hovering or focusing any **File** cell in Recent activity shows the full absolute path, even when the filename fits. Use the actual affected side for that operation, including reverse copies, deletions and failed writes. Resolve the pair and side from the run snapshot. Keep the path available after a delete or disconnect. Wrap long paths within the viewport, include the failure reason when present and expose the same information to assistive technology.
+- Keep frame 10 for interrupted transfers and frame 11 for clean completion. After handling interruptions, show the final Report. [Frame 32](report-warnings.png) shows a completed copy with a warning. [Frame 33](report-issues.png) shows a failed update and a successful copy with a warning. Errors take precedence in the heading and sidebar icon. Preserve cancellation as a separate outcome with any recorded issues still visible.
+- Include counts by severity and a scrollable **Files needing attention** list. Show errors first, then warnings. Each entry has a severity icon and label, operation, affected path, explanation and recovery advice when known. Distinguish a failed transfer from a completed copy with a metadata warning. Only claim the original is intact when the executor confirms it. Use a separate run-level section for issues without a file. Show counts from final outcomes and avoid double counting retries.
+- Save structured issue data with the run, including pair ID, relative path, side, operation, severity, code and message where known. Retain the original roots or resolved paths. Reopening from History or the sidebar Log must reproduce the report even after profile edits. Read older records with missing fields gracefully. Keep the final issue list independent of the bounded Recent activity buffer. Pin Close and View history outside the scroll area.
+
 ### Responsive desktop layout
 
 Treat sizes below as initial design targets in egui logical points. Measure the live content rectangle, font metrics and native scale factor on every layout pass. Use panels, available space, layout rules and virtualized rows. Do not copy absolute layer positions or scale a screenshot. The FigCraft main frame at 1120 x 660 and frame 19 at 760 x 560 are reference states of one window. Frames 15 and 16 are static asset boards.
 
 - **Sidebar.** Start at 288 points, allow dragging between 256 and 380 and manual collapse. Reserve at least 708 points for the workspace. When the sidebar would leave too little room (below 996 points at default width), use frame 19. Its menu opens frame 19A with the same profile columns, Settings and About. Restore the preferred sidebar width when space returns. Preserve a manual collapse.
-- **Toolbar.** Keep Compare, mode and Synchronize together on the right. Let the title use remaining width. Move the actions to a second line when their measured widths no longer fit. Keep the included-pair count beside Edit pairs. Place a left-aligned Filters button with a funnel icon below the pair rows in both layouts. It opens frame 05, which contains Respect .gitignore. Omit the checkbox from the main view.
+- **Toolbar.** Keep Compare, mode and Synchronize together on the right. Let the title use remaining width. Move the actions to a second line when their measured widths no longer fit. Keep the included-pair count beside Edit profile. Place a left-aligned Filters button with a funnel icon below the pair rows in both layouts. It opens frame 05, which contains Respect .gitignore and Saved bypasses. Omit the checkbox from the main view.
 - **Pairs.** Reserve space for Exclude, the direction icon, browse buttons and gaps. Split remaining space equally between source and destination. Below 180 points per field, stack the fields with explicit labels. Keep the checkbox associated with both fields. Cap the resizable pair area so the comparison remains usable. Scroll additional pairs independently.
 - **Paths.** In display mode shorten long paths in the middle, retaining the root and final name where possible. Show the complete path on hover and keyboard focus. Editing, copying, accessible names and filesystem operations always use the full path.
 - **Toolbar icons.** Keep the three buttons at 130 logical points each. Fit the magnifier, directional Mirror arrow and sync symbol inside the existing buttons, preserving labels and the separate mode chevron. Omit repeated arrows between folder fields for a single profile-wide direction.
@@ -151,6 +173,15 @@ Treat sizes below as initial design targets in egui logical points. Measure the 
 - Default to path-based matching even for tracked files. Consider a Git-index-aware option later.
 - Explain exclusions with the matching pattern, rule file and line number. Skip excluded trees during normal scans. Expand ignored details on demand.
 - Frame 05 uses a multiline Extra exclusions text box. Parse one pattern per line, preserve ordering and spaces, ignore blank lines, report invalid patterns by line number and round-trip the list through TOML, CLI and MCP. Allow additional include and exclude patterns. Define precedence explicitly and test it before release.
+
+### Bypass one ignore rule for a file
+
+1. From **Ignored**, open **Bypass rule**. [Frame 28](bypass-once.png) shows the pair, exact relative file path, matched pattern and source. **Save bypass in this profile’s filters** starts unchecked. **Bypass and compare** applies to this run. Cancel leaves the comparison and profile untouched. Never edit a Git rule file.
+2. With the box checked, [frame 29](bypass-save.png) offers **Save and compare**. Persist the exception atomically in that profile's filters. Prompt to name an unsaved profile first. A failed save keeps the dialog open with the error. Show the empty state in [frame 05](filters.png) and each saved pair, path, rule and **Remove** action in [frame 30](filters-bypasses.png). Stage removals until Apply filters. Cancel discards them.
+3. Store the stable pair ID, normalized relative path, rule origin, side and matching pattern. Use exact file identity within the pair, never a new glob. For example, bypassing `*.log` for `preview.log` leaves `server.log` and every other pair untouched. Carry the rule through pair reordering. Invalidate it on root replacement, pair removal or a changed rule. Profiles with no bypass list keep existing behavior.
+4. Skip only the explicitly matched Git or extra-exclusion rule for this file, then evaluate the remaining rules normally. Keep any independent exclusion, include restriction or opposite-side protection in force and explain the remaining reason. Never bypass excluded pairs, directories, pruned parents, Git metadata protection, unsafe paths, links, unreadable paths or conflicts. If the source disappears, the bypass cannot authorize deletion of the protected counterpart. Recheck the live file and rule before execution.
+5. Any effective change invalidates the old comparison, plan and approval. Compare again and require normal review before execution. Show the bypass in the explanation and plan. Keep a temporary bypass across this comparison and tab switches, then clear it on cancellation, completion, profile change or a new independent run. Include the effective bypass set in plan identity and stale-plan validation.
+6. Route saved and temporary rules through the shared engine. Keep CLI and MCP schemas, profile inspection, dry runs and explanations consistent. An agent must have explicit filter-override permission to introduce or use a bypass and profile-write permission to persist one. Apply the existing MCP policy at plan creation and execution, fail closed with a clear reason and retain human approval for restricted operations. A saved profile must never elevate agent permissions.
 
 **Filter precedence**
 
@@ -416,7 +447,7 @@ Build tests alongside each feature, starting at N01. Use Rust unit tests for dec
 - Each test owns a unique temporary directory for sources, targets, portable state and logs. Keep a sentinel outside the selected roots but inside the sandbox. Never run destructive tests on user data, real update endpoints or the developer's installed executable. Redirect Trash operations to a test adapter except for disposable OS integration environments.
 - Define expected paths, operations, file contents and untouched entries independently of the implementation. Compare pre-run and post-run manifests, including empty directories, protected descendants, expected metadata tolerances, portable state and leftover staging files. Check outcomes as well as messages and exit codes.
 - Use small deterministic fixtures, seeded generated trees and an injectable clock. Inject filesystem errors at specific stages instead of filling a real disk or unplugging hardware. Retain the seed, action trace and minimal failing case. Keep large benchmarks separate and bounded.
-- Maintain a requirement-to-test index in the repository with section or task ID, test name, platform and whether automated or manual. Keep CI runnable from a clean checkout without the ignored spec directory. Use sanitized synthetic examples for screenshots and logs.
+- Maintain a requirement-to-test index in the repository with section or task ID, test name, platform and whether automated or manual. Keep CI runnable without private verification files. Use sanitized synthetic examples for screenshots and logs.
 
 #### Coverage by subsystem
 
@@ -472,18 +503,20 @@ Build tests alongside each feature, starting at N01. Use Rust unit tests for dec
 - [x] Confirm source-controlled ignore rules for one-way sync and protection from either side for two-way sync.
 - [x] Choose how users approve destructive agent plans and how long plans remain valid. *(Human CLI `plan approve` or desktop approval bound by BLAKE3 action digest; 15-minute default expiry.)*
 - [x] Define how active MCP jobs cancel safely when the client disconnects. *(Cooperative cancellation on stdin EOF or `notifications/cancelled`, clean worker exit at file boundaries, lock release, no detached processes.)*
-- [ ] Select the project license and minimum supported OS versions.
+- [x] Use [GNU GPL v3.0 or later](../LICENSE) (`GPL-3.0-or-later`) and `Copyright (C) 2026 Gabriel-Eugen Vaduva.` Keep the standard GPL text intact. All five Rust packages inherit the author and license from the workspace. Keep bundled font notices separate.
+- [x] Present five native screenshots in the [README gallery](../README.md#screenshots) with a large review view and two pairs of linked images. Use real builds with synthetic folders and update captures as the UI ships.
+- [ ] Select minimum supported OS versions.
 - [ ] Configure the official GitHub owner/repository and release signing process before shipping updates.
 
 ## 13. Neon implementation tasks
 
 ### How to use this backlog
 
-1. Start with **N01**. Pick an unchecked task whose listed dependencies are complete. Sections 1–10 define behavior, section 11 groups releases and section 12 tracks decisions. Task numbers identify work across handoffs.
+1. Pick an unchecked task whose listed dependencies are complete. Sections 1–10 define behavior, section 11 groups releases and section 12 tracks decisions. Task numbers identify work across handoffs.
 2. Before editing, read the relevant sections and inspect the existing implementation. For UI work, open the named frame in [CleanSync.figcraft](CleanSync.figcraft). Frame numbers refer to names, not layer IDs. The main frame is named **CleanSync / Review changes**.
 3. Every feature task includes automated tests for normal and failure paths from section 10. Keep each task independently testable. Implement common behavior once in core or API. GUI, CLI and MCP adapters must not independently decide which files to modify. Never test destructive operations on real user folders.
 4. Run the checks in section 1 plus the task-specific tests. Check a box only when its acceptance criteria pass. Record the task ID, changed files, commands, results, tested OS and remaining gaps. Leave platform checks pending where evidence is missing.
-5. The spec directory is ignored. For a separate checkout, provide this plan and the FigCraft file as inputs. Return completion evidence to the coordinating agent for consolidation in the original plan. Never rely on a Git commit to transfer these checkboxes.
+5. Track the plan, editable design and public frame exports together. Keep only private verification files under `spec/verification/`. Record completion evidence in the task handoff below.
 
 **Scope limits.** Ship one executable per OS and architecture. No file versioning, built-in scheduling, folder watching, tray service or MCP folder allowlist. Keep automatic update checks enabled by default for GUI starts only.
 
@@ -550,9 +583,20 @@ Build tests alongside each feature, starting at N01. Use Rust unit tests for dec
 - [x] **N30 · Verify design and accessibility** (N24, N26, N28) — Run the resize acceptance tests in section 3. Compare the UI and assets with the 26 design frames, profile drawer 19A and three action tooltip overlays. Check keyboard navigation, focus, accessible labels, international filenames, long paths, light and dark themes, resizing and the three scale factors in section 3. Record intentional deviations.
 - [x] **N31 · Validate release artifacts** (N28a, N29, N30) — Run section 10 release tests and section 1 checks on all supported platforms. Smoke-test GUI, CLI and MCP from each standalone binary in a clean environment. Verify icons, notices, release metadata and signatures. Attach results and outstanding risks before marking the release ready.
 
+### V2 follow-up tasks
+
+Use the revised V1 frames for the main windows and standard dialogs. The **V2 · Review and reports** page adds nine states. N30 and N31 document the earlier build. Verify these changes separately.
+
+- [ ] **N32 · Profile and tree controls** (N13, N23) — Implement section 3 and frames 02, 04, 19–27 plus the main review. Test all tabs, keyboard activation, disabled states, filtering, shared expansion, focus after collapse, narrow widths and repeated toggles during a million-row comparison. Assert unchanged plan identity and no rescans.
+- [ ] **N33 · File bypass model and policy** (N08, N16, N21, N23, N26) — Implement section 4 in core, API, profile storage, CLI and MCP. Update schemas and agent docs. Test old profiles, saving and removal, duplicate names across pairs, nested rules, exclusion precedence, missing sources in Mirror, traversal attempts, stale approvals and policy revocation. Verify every untouched sibling on disk.
+- [ ] **N34 · Ignored and Filters workflow** (N32, N33) — Implement frames 05, 07, 22, 25 and 28–30. Exercise one-time and saved runs end to end, including restart, failed saves, cancelled removal, profile switching and a new comparison with no writes until approval. Verify the original ignore files remain byte-identical.
+- [ ] **N35 · Transfer paths and issue history** (N22, N23, N26) — Implement frames 09–11 and 31–33. Inject failed writes, metadata warnings, mixed outcomes and cancellation. Check both directions, duplicate filenames in different pairs, keyboard tooltips, long Unicode paths, old history records, changed profile roots and more issues than the activity buffer holds. Verify GUI, CLI and MCP agree on final outcomes.
+- [ ] **N36 · About and license notices** (N04, N31) — Implement [frame 34](about.png). Display the actual version, platform, copyright and GPL designation. Embed the project license for offline viewing in the single executable and keep third-party notices accessible. Test from an empty directory on each supported platform.
+- [ ] **N37 · Visual and release checks** (N32–N36) — Repeat the N30 matrix for the changed screens. Check keyboard navigation and tooltips, refresh the README gallery from the new build, inspect each image for private data and verify relative links. Record build, test and platform evidence before marking these tasks complete.
+
 ### Decisions that affect implementation
 
-Use section 12 to track unresolved choices. Continue independent work while a decision is open. N16 needs a plan lifetime and approval workflow before destructive operations are enabled. N21 and N24 need a documented MCP disconnect policy. N27 and N28 can use fixtures until the official repository and signing process are available. Confirm supported OS versions and licensing before N31.
+Use section 12 to track unresolved choices. Continue independent work while a decision is open. N27 and N28 can use fixtures until the official repository and signing process are available. Confirm supported OS versions before publishing.
 
 ### Task handoff record
 

@@ -1111,6 +1111,44 @@ fn n30_design_resize_themes_dpi_unicode_and_accessibility_acceptance() {
             ba.x1 <= w as f64 && bb.x1 <= w as f64,
             "active files must stay inside viewport {w}: a={ba:?} b={bb:?}"
         );
+        // Verify the footer ("88 files remaining") stays at the exact same Y coordinate
+        // even when active_files transitions from 2 items to 0 items (zero layout bounce)
+        // and no "Preparing next file" placeholder appears.
+        let rem_with_files = nodes
+            .iter()
+            .find(|(_, n)| n.value() == Some("88 files remaining"))
+            .expect("remaining label visible")
+            .1
+            .bounds()
+            .unwrap();
+        let snap_arc = match &app.dialog {
+            Some(Dialog::Transferring(job)) => Some(std::sync::Arc::clone(&job.snapshot)),
+            _ => None,
+        };
+        if let Some(snap_arc) = snap_arc {
+            let saved = std::mem::take(&mut snap_arc.lock().unwrap().active_files);
+            let _ = window(&ctx, &mut app, w, h, 1.0, vec![]);
+            let out_empty = window(&ctx, &mut app, w, h, 1.0, vec![]);
+            let nodes_empty = out_empty.platform_output.accesskit_update.unwrap().nodes;
+            assert!(
+                !nodes_empty
+                    .iter()
+                    .any(|(_, n)| n.value().is_some_and(|v| v.contains("Preparing"))),
+                "no Preparing placeholder allowed"
+            );
+            let rem_empty = nodes_empty
+                .iter()
+                .find(|(_, n)| n.value() == Some("88 files remaining"))
+                .expect("remaining label still visible")
+                .1
+                .bounds()
+                .unwrap();
+            assert!(
+                (rem_with_files.y0 - rem_empty.y0).abs() < 1.0,
+                "footer moved vertically when active_files cleared: {rem_with_files:?} vs {rem_empty:?}"
+            );
+            snap_arc.lock().unwrap().active_files = saved;
+        }
     }
     app.dialog = None;
 }

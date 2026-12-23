@@ -1,12 +1,35 @@
 # CleanSync
 
-CleanSync is a single-executable Rust file and folder synchronization utility
-with a native desktop GUI (`egui`), headless CLI (`clap`), and embedded MCP
-stdio server (`rmcp`). It respects `.gitignore` automatically by default while
-allowing global, profile, and per-run overrides.
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](#license)
+[![Windows, macOS and Linux](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-555555)](#build-and-run)
+
+**CleanSync** compares and synchronizes folders, respects `.gitignore` by
+default and shows you which files will change before you sync.
+
+One portable Rust executable includes a native desktop app (`egui`), a
+headless CLI (`clap`) for scripts and an MCP stdio server (`rmcp`) for AI
+agents. All three use the same sync engine and filter rules.
 
 - **Guides:** [Agent Guide (`AGENTS.md`)](AGENTS.md) · [CLI & Scheduling Guide](docs/cli-guide.md) · [MCP Server Guide](docs/mcp-guide.md) · [Test Index](docs/testing.md)
 - **Schemas:** [`schemas/cli-v1.json`](schemas/cli-v1.json) and all 15 MCP tool definitions in [`schemas/`](schemas/).
+
+---
+
+## Screenshots
+
+<p align="center">
+  <a href="docs/screenshots/review.png"><img src="docs/screenshots/review.png" alt="Mirror preview showing nested folders, new files, updates and two proposed deletions" width="880" /></a>
+</p>
+
+| All files in dark mode | Ignored files and matching rules |
+| :---: | :---: |
+| <a href="docs/screenshots/all-files.png"><img src="docs/screenshots/all-files.png" alt="Compact comparison with matching files and proposed actions" width="420" /></a> | <a href="docs/screenshots/ignored.png"><img src="docs/screenshots/ignored.png" alt="Ignored entries with the matching pattern and its source" width="420" /></a> |
+
+| Profile filters | Comparison methods |
+| :---: | :---: |
+| <a href="docs/screenshots/filters.png"><img src="docs/screenshots/filters.png" alt="Nested Git rules and extra exclusions for a project backup" width="420" /></a> | <a href="docs/screenshots/comparison.png"><img src="docs/screenshots/comparison.png" alt="Choose modification time and size, size only, content hash or byte comparison" width="420" /></a> |
+
+---
 
 ## Build and run
 
@@ -356,8 +379,7 @@ digests in the returned file states after successful reads.
    re-running the comparison. Select a conflict's **Resolve** button or an
    ignored row for details.
 6. Editing paths, mode, comparison method, selection or filters clears the
-   previous comparison. **Synchronize** stays disabled until planning and
-   execution are implemented.
+   previous comparison. Compare again before choosing **Synchronize**.
 
 ## Desktop layout
 
@@ -440,3 +462,10 @@ Relative paths currently use slash-separated UTF-8. Conversion rejects
 unsupported names, including non-UTF-8 names and literal backslashes on Unix,
 to avoid conflating different files. The scanner reports these errors and
 marks coverage incomplete.
+
+## License
+
+Copyright (C) 2026 Gabriel-Eugen Vaduva.
+
+CleanSync is licensed under the [GNU General Public License v3.0 or later](LICENSE)
+(`GPL-3.0-or-later`). See [Desktop assets](#desktop-assets) for bundled font licenses.

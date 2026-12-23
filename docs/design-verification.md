@@ -1,8 +1,9 @@
 # CleanSync Design & Accessibility Verification (N30)
 
-This report documents the verification of CleanSync's desktop GUI (`cleansync-gui`)
-against all 26 design frames in `CleanSync.figcraft`, profile drawer `19A`, the three
-action tooltip overlays, and the Section 3 responsive layout and accessibility rules.
+This report covers the original N30 desktop design, including the 26 frames,
+profile drawer `19A`, three action tooltips and responsive layout checks.
+The [implementation backlog](../spec/PLAN.md#13-neon-implementation-tasks) tracks
+later edits to V1 and the new V2 frames 26–34. Those changes need fresh UI verification.
 
 ## Automated Acceptance Matrix
 

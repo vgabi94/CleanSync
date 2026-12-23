@@ -39,4 +39,4 @@
 ### Outstanding Release Blockers / Platform Gaps Before Public v1.0 Tag
 1. **Native Linux & macOS CI runs:** All tests, release builds, and standalone binary smoke checks have been verified on Windows x64; native Linux (`x86_64`) and macOS (`aarch64`/`x86_64`) CI validation and desktop window/picker smoke checks remain pending CI runner execution.
 2. **Untested hardware matrix:** Rotational HDD, SATA SSD, removable USB storage, mounted SMB/NFS network shares, cold-cache transfers, and FreeFileSync side-by-side benchmarks remain documented as untested in [`benchmarks/RESULTS.md`](../benchmarks/RESULTS.md).
-3. **Project governance decisions:** Confirm final open-source license file, minimum supported OS version matrix, official GitHub `owner/repo` release URL, and production release signing key/HSM before publishing live binaries.
+3. Confirm minimum supported OS versions, the official GitHub `owner/repo` release URL and the production release signing key/HSM before publishing live binaries. The project uses [GPL-3.0-or-later](../LICENSE).

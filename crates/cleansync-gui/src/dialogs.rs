@@ -167,6 +167,18 @@ impl Desktop {
         let Some(mut view) = self.dialog.take() else {
             return;
         };
+        if let Dialog::Transferring(job) = &view {
+            let modal = egui::Modal::new(egui::Id::unique("Transfer monitor"))
+                .frame(Frame::window(&ctx.global_style()).inner_margin(0))
+                .show(ctx, |ui| {
+                    job.show_modal(ui);
+                });
+            if modal.should_close() {
+                job.token.cancel();
+            }
+            self.dialog = Some(view);
+            return;
+        }
         let title: String = match &view {
             Dialog::Settings => "Settings".into(),
             Dialog::Comparison(_) => "Compare files".into(),
