@@ -17,13 +17,12 @@ use std::{
 };
 
 use cleansync_api::{
-    AdaptiveConfig, AdmissionEvent, ApprovalActor, CancellationToken, CompareOptions, Comparison,
-    CopyBackend, CopyConcurrency, CopyOptions, DeletionPolicy, DeviceBudget, DeviceClass, DeviceId,
-    EndpointDevice, EndpointResolver, ErrorCode, ExecuteOptions, FilterOptions, Filters,
-    FolderPair, HistoryStore, JobState, OsCopyBackend, Performance, PlanOptions, PlanStore,
-    Profile, ResourceLimits, RunOutcome, RunRequest, STAGING_PREFIX, Safety, StagedFile, SyncError,
-    SyncMode, SystemClock, TrashAdapter, VolumeIdentity, cleanup_staging_files, execute_copies,
-    execute_plan,
+    AUTO_SSD_COPIES, AdmissionEvent, ApprovalActor, CancellationToken, CompareOptions, Comparison,
+    CopyBackend, CopyConcurrency, CopyOptions, DeletionPolicy, DeviceBudget, DeviceClass,
+    ErrorCode, ExecuteOptions, FilterOptions, Filters, FolderPair, HistoryStore, JobState,
+    OsCopyBackend, Performance, PlanOptions, PlanStore, Profile, ResourceLimits, RunOutcome,
+    RunRequest, STAGING_PREFIX, Safety, StagedFile, SyncError, SyncMode, SystemClock, TrashAdapter,
+    VolumeIdentity, cleanup_staging_files, execute_copies, execute_plan,
 };
 
 struct Rng(u64);
@@ -43,35 +42,15 @@ impl Rng {
 
 struct SandboxedTrash(PathBuf);
 impl TrashAdapter for SandboxedTrash {
-    fn move_to_trash(&self, path: &Path) -> Result<(), SyncError> {
+    fn move_to_trash(&self, path: &Path) -> Result<cleansync_api::TrashOutcome, SyncError> {
         fs::create_dir_all(&self.0).unwrap();
         let n = fs::read_dir(&self.0).unwrap().count();
         let dest = self.0.join(format!(
             "{n}_{}",
             path.file_name().unwrap().to_string_lossy()
         ));
-        fs::rename(path, dest).map_err(|e| SyncError::new(ErrorCode::Unexpected, e.to_string()))
-    }
-}
-
-/// Maps left roots to an SSD source device and right roots to an SSD target
-/// device so Auto mode actively exercises multi-worker probing in tests.
-struct SplitSsdResolver {
-    left_prefix: PathBuf,
-}
-impl EndpointResolver for SplitSsdResolver {
-    fn resolve(&self, path: &Path) -> EndpointDevice {
-        if path.starts_with(&self.left_prefix) {
-            EndpointDevice {
-                id: DeviceId::Resolved("sim-ssd-src".into()),
-                class: DeviceClass::Ssd,
-            }
-        } else {
-            EndpointDevice {
-                id: DeviceId::Resolved("sim-ssd-dst".into()),
-                class: DeviceClass::Ssd,
-            }
-        }
+        fs::rename(path, dest).map_err(|e| SyncError::new(ErrorCode::Unexpected, e.to_string()))?;
+        Ok(cleansync_api::TrashOutcome::Recycled)
     }
 }
 
@@ -269,6 +248,9 @@ impl CopyBackend for RecordingBackend {
     fn volume_identity(&self, root: &Path) -> Result<VolumeIdentity, SyncError> {
         self.inner.volume_identity(root)
     }
+    fn device_class(&self, _: &Path) -> DeviceClass {
+        DeviceClass::Ssd
+    }
     fn available_space(&self, dir: &Path) -> Result<Option<u64>, SyncError> {
         self.inner.available_space(dir)
     }
@@ -328,6 +310,10 @@ impl CopyBackend for RecordingBackend {
     }
     fn remove_staged(&self, staged_path: &Path) -> io::Result<()> {
         self.inner.remove_staged(staged_path)
+    }
+
+    fn sync_names(&self, dir: &Path, entries: &[&Path]) -> std::io::Result<()> {
+        self.inner.sync_names(dir, entries)
     }
 }
 
@@ -517,9 +503,6 @@ fn fault_injection_cancellation_and_recovery_preserve_data_and_reclaim_resources
 
     // 1. Hard failure during Auto copy on shared.txt preserves original target and leaves budget clean.
     let budget = DeviceBudget::new(4, ResourceLimits::default());
-    let resolver = Arc::new(SplitSsdResolver {
-        left_prefix: tmp.path().join("src_"),
-    });
     let mut hard_backend = RecordingBackend::new();
     hard_backend.hard_fail_on = Some("shared.txt".into());
     let copy_report = execute_copies(
@@ -528,19 +511,14 @@ fn fault_injection_cancellation_and_recovery_preserve_data_and_reclaim_resources
         &CopyOptions {
             concurrency: Some(CopyConcurrency::Auto),
             budget: Some(Arc::clone(&budget)),
-            resolver: Some(resolver.clone()),
-            adaptive_config: AdaptiveConfig {
-                window_ms: 1,
-                warmup_ms: 0,
-                ..AdaptiveConfig::default()
-            },
             ..CopyOptions::default()
         },
         &cancel,
-        |_, _| {},
+        |_| {},
     )
     .unwrap();
     assert!(!copy_report.failed.is_empty());
+    assert_eq!(copy_report.effective_limit, AUTO_SSD_COPIES);
     assert!(copy_report.halted_pairs.contains(&profile.folders[1].id));
     assert_eq!(fs::read(dst2.join("shared.txt")).unwrap(), orig_shared);
     assert_eq!(budget.global_active(), 0);
@@ -570,6 +548,8 @@ fn fault_injection_cancellation_and_recovery_preserve_data_and_reclaim_resources
             copied_files: vec![],
             created_dirs: vec![],
             trashed: vec![],
+            recycling_confirmed: true,
+            timings: Default::default(),
             permanently_deleted: vec![],
             skipped: vec![],
             failed: vec![],
@@ -685,7 +665,7 @@ fn multi_pair_soak_pause_resume_cancel_and_competing_destinations() {
                 ..CopyOptions::default()
             },
             &cancel,
-            move |_, _| {
+            move |_| {
                 let n = seen_cb.fetch_add(1, Ordering::AcqRel);
                 if n == 1 && cycle < 2 {
                     // Exercise pause -> resume -> cancel cleanly without deadlock!

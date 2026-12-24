@@ -27,14 +27,15 @@ use support::Sandbox;
 struct SandboxTrash(PathBuf);
 
 impl TrashAdapter for SandboxTrash {
-    fn move_to_trash(&self, path: &Path) -> Result<(), SyncError> {
+    fn move_to_trash(&self, path: &Path) -> Result<cleansync_api::TrashOutcome, SyncError> {
         fs::create_dir_all(&self.0).unwrap();
         let n = fs::read_dir(&self.0).unwrap().count();
         let dest = self.0.join(format!(
             "{n}_{}",
             path.file_name().unwrap().to_string_lossy()
         ));
-        fs::rename(path, dest).map_err(|e| SyncError::new(ErrorCode::Unexpected, e.to_string()))
+        fs::rename(path, dest).map_err(|e| SyncError::new(ErrorCode::Unexpected, e.to_string()))?;
+        Ok(cleansync_api::TrashOutcome::Recycled)
     }
 }
 
@@ -511,6 +512,8 @@ fn scenario_4_interrupted_transfer_recovery_and_reconciliation() {
         copied_files: Vec::new(),
         created_dirs: Vec::new(),
         trashed: Vec::new(),
+        recycling_confirmed: true,
+        timings: Default::default(),
         permanently_deleted: Vec::new(),
         skipped: Vec::new(),
         failed: Vec::new(),

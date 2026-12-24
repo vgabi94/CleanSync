@@ -55,13 +55,13 @@ impl Desktop {
         }
 
         let head = rect(x + 19., y + 62., w - 36., 35.);
-        title(ui, head, "Profiles", 12., muted(ui));
+        title(ui, head, "Profiles", 13., muted(ui));
         text(
             ui,
             rect(age_right - 75., head.top(), 75., 35.),
             Align2::RIGHT_CENTER,
             "Last sync",
-            theme::bold(12.),
+            theme::bold(13.),
             muted(ui),
         );
         text(
@@ -69,19 +69,40 @@ impl Desktop {
             rect(log_x - 20., head.top(), 40., 35.),
             Align2::CENTER_CENTER,
             "Log",
-            theme::bold(12.),
+            theme::bold(13.),
             muted(ui),
         );
         rule(ui, head);
 
         let now_s = self.current_unix_s();
-        let summaries = self
+        let history = self
             .state
             .as_ref()
             .ok()
-            .and_then(|s| HistoryStore::open(&s.root).ok())
+            .and_then(|s| HistoryStore::open(&s.root).ok());
+        let mut summaries = history
+            .as_ref()
             .and_then(|h| h.all_profile_summaries().ok())
             .unwrap_or_default();
+        // A legacy index can count a deletion approval prompt as a warning.
+        // Resolve each immutable warning log once, without rewriting user history.
+        if let Some(history) = &history {
+            for summary in summaries.values_mut() {
+                if summary.latest_log_outcome == Some(cleansync_api::RunOutcome::Warning)
+                    && let Some(id) = &summary.latest_log_job_id
+                {
+                    let key = egui::Id::unique(("report_outcome", id));
+                    let outcome = ui.data(|d| d.get_temp(key)).unwrap_or_else(|| {
+                        let outcome = history
+                            .load_run(id)
+                            .map_or(cleansync_api::RunOutcome::Warning, |run| run.outcome);
+                        ui.data_mut(|d| d.insert_temp(key, outcome));
+                        outcome
+                    });
+                    summary.latest_log_outcome = Some(outcome);
+                }
+            }
+        }
 
         let list = rect(x + 9., y + 103., w - 18., bounds.height() - 198.);
         let mut list_ui = child(ui, list);

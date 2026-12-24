@@ -85,7 +85,7 @@ the paths it describes.
 | N09 | `directory_links_and_loops_are_skipped_even_with_filtering_off` | Junctions or symlinks to an ancestor and outside folder stop traversal. A linked scan root is rejected. | Windows, Linux, macOS |
 | N09 | `locked_rule_file_prevents_destructive_planning` | An exclusive lock on a nested rule file prevents complete coverage. | Windows |
 | N09 | `unrepresentable_names_and_special_files_fail_closed` | Invalid UTF-8, a literal backslash and a socket produce errors and block completion. | Linux, macOS |
-| N10 | `edit_pairs_browse_reorder_cancel_and_remove_preserve_ids` | Picker acceptance and cancellation, staged edits, reordering and removal keep pair IDs and temporary selection intact. Excluding every pair disables both actions. | Windows, Linux, macOS |
+| N10 | `edit_pairs_browse_cancel_and_remove_preserve_ids` | Picker acceptance and cancellation, staged edits and removal keep pair IDs and temporary selection intact. Excluding every pair disables both actions. | Windows, Linux, macOS |
 | N10 | `filters_validate_multiline_input_and_cancel_without_changing_results` | A malformed third line reports its number. Cancel preserves the original settings. Valid edits keep blank lines and negations. | Windows, Linux, macOS |
 | N10 | `nested_rule_switch_preserves_rules_at_the_selected_root` | Turning off nested rules survives TOML round trips and keeps the selected root's rules active. | Windows, Linux, macOS |
 | N10 | `compare_real_pairs_explain_ignored_paths_and_reset_selection` | The desktop scans real trees, skips an excluded pair, explains protection on the destination and refreshes counts after a filter change. Switching profiles resets exclusions. | Windows, Linux, macOS |
@@ -114,7 +114,7 @@ the paths it describes.
 | N13 | `all_review_tabs_preserve_preview_and_expose_real_details_in_both_layouts` | All four tabs work in desktop and compact layouts without changing totals, expose action icon accessibility details and open conflict and ignored dialogs. | Windows, Linux, macOS |
 | N13 | `sorting_search_and_action_filter_leave_the_comparison_intact` | Column sorting, case-insensitive path search with preserved ancestors and action filtering rebuild views off the UI thread without altering comparison totals. | Windows, Linux, macOS |
 | N13 | `deep_trees_share_keyboard_expansion_across_columns_and_tabs` | A 26-level tree caps indentation, shares expansion across both columns and tabs and responds to keyboard navigation. | Windows, Linux, macOS |
-| N13 | `multi_pair_grouping_hides_ignored_only_folders_and_supports_keyboard_tooltips` | Multiple pairs group per tab with per-pair and combined counts, omit ignored-only parent folders from All files, sort by destination size and action, and step keyboard focus across icons and pair headers. | Windows, Linux, macOS |
+| N13 | `multi_pair_grouping_hides_ignored_only_folders_and_supports_keyboard_steps` | Multiple pairs group per tab with per-pair and combined counts, omit ignored-only parent folders from All files, sort by destination size and action, and step keyboard focus across icons and pair headers. Rows open no tooltips in any tab. | Windows, Linux, macOS |
 | N14 | `compare_byte_budget_splits_pages_without_dropping_long_paths` | Large comparison items split pages under the 128 KiB JSON budget without gaps or truncation. | Windows, Linux, macOS |
 | N14 | `cli_and_mcp_compare_match_gui_fixture_and_all_four_methods` | CLI and MCP compare outputs agree on the GUI review fixture totals, category filters and all four comparison methods without modifying files. | Windows, Linux, macOS |
 | N14 | `verify_detects_mismatched_contents_missing_destination_and_preserves_ignored` | Verify passes with exit 0 when protected files exist, fails with exit 9 and identical structured payloads on same-size content corruption or missing destinations, and honors text and quiet modes. | Windows, Linux, macOS |
@@ -139,19 +139,30 @@ the paths it describes.
 | N19 | `real_safe_copy_preserves_timestamps_verifies_and_plans_zero_writes_on_rerun` | Staged copy creates directories top-down, preserves modification times, verifies BLAKE3 on disk, leaves no staging files and makes the next plan a no-op. | Windows, Linux, macOS |
 | N19 | `injected_write_flush_verify_rename_and_cancel_failures_preserve_original_target` | Disk-full, quota, flush, verification, locked-rename and mid-write cancellation faults clean up staged files and leave the original destination intact; transient I/O retries succeed. | Windows, Linux, macOS |
 | N19 | `preflight_rejects_volume_change_and_low_space_and_bounds_concurrency_per_device` | Volume-identity mismatch and insufficient free space fail preflight before writing, per-device concurrency stays within its ceiling and staging recovery removes only CleanSync temp files. | Windows, Linux, macOS |
+| N19 | `groups_are_flushed_before_any_rename_on_every_filesystem` | With or without a shared device flush, every file in a group is flushed before the first rename, and the folder is flushed after the last. | Windows, Linux, macOS |
+| N19 | `batch_size_is_configurable_and_bounded` | The batch size setting controls how many files are saved together and rejects values outside 1–1024. | Windows, Linux, macOS |
+| N19 | `group_failures_only_report_files_that_are_not_safely_saved` | A failed shared flush renames nothing, one bad file does not affect its group, and an unconfirmed rename is never reported as copied. | Windows, Linux, macOS |
+| N19 | `cancelling_keeps_finished_files_and_leaves_the_rest_alone` | Files finished before cancellation are saved and reported; the others keep their original contents. | Windows, Linux, macOS |
+| N19 | `small_files_are_read_ahead_only_from_another_drive` | Read-ahead reads each file once and stays off when source and destination share a drive. | Windows, Linux, macOS |
+| N20 | `recycling_works_in_batches_and_accounts_for_every_entry` | Without whole-folder support, files recycle in batches of 100 before folders, deepest first; a refusal or cancellation stops there and every entry is accounted for. | Windows, Linux, macOS |
+| N32 | `edit_pairs_fit_on_one_row_and_say_whether_saving_keeps_them` | Frame 02 keeps the fields, browse and remove buttons of each pair on one row at 1120 and 520 px, and says when a missing folder stops the profile from being kept. | Windows, Linux, macOS |
+| N42 | `folders_go_whole_only_when_everything_inside_is_approved_and_unchanged` | A folder moves as one item and every entry is counted. Ignored, new, edited, oversized and in-use folders fall back to smaller folders or single entries. | Windows, Linux, macOS |
+| N43 | `asks_the_volume_and_treats_silence_as_unknown` | Resolves the volume behind a path and reports a missing path as unknown. | Windows |
+| N20 | `rechecks_each_entry_just_before_windows_recycles_it` | Entries edited, folders filled or runs cancelled while a batch is waiting are left alone. | Windows |
 | N20 | `trash_removes_bottom_up_preserves_protected_descendants_and_creates_no_archive` | Sandboxed Trash adapter removes files before empty directories, keeps protected descendants and ancestor directories intact and creates no archive folder. | Windows, Linux, macOS |
 | N20 | `unavailable_trash_blocks_pair_and_never_falls_back_to_permanent_deletion` | Trash failure halts the affected pair with safety_check_failed and leaves all remaining destination files intact with zero fallback to permanent deletion. | Windows, Linux, macOS |
 | N20 | `permanent_deletion_requires_explicit_permission_and_stale_or_nonempty_targets_are_protected` | Permanent deletions require allow_permanent, halted pairs skip deletions, modified targets fail with stale_plan and non-empty directories refuse removal. | Windows, Linux, macOS |
+| N20 | `drives_without_a_bin_block_the_run_before_any_file_changes` | Recycling preflight fails real and dry runs with safety_check_failed before copying; explicit permanent deletion and runs without deletions proceed. | Windows, Linux, macOS |
+| N20 | `an_unexpected_permanent_deletion_is_reported_and_stops_the_pair` | A lost item is reported as permanently deleted and as an error, counted once, and later deletions in the pair are skipped. | Windows, Linux, macOS |
+| N20 | `approval_is_blocked_with_a_way_out_when_deletions_cannot_be_recycled` | Frame 01 disables Synchronize, explains why and links to deletion settings; choosing permanent deletion requires a new comparison. | Windows, Linux, macOS |
+| N21 | `cancelled_runs_still_report_finished_copies_and_removals` | Cancelling during copying or deletion preserves every outcome that already happened. | Windows, Linux, macOS |
+| N21 | `older_windows_records_are_not_presented_as_recycled` | Records without confirmation report removed_unverified instead of trashed and stay unchanged on disk. | Windows, Linux, macOS |
 | N21 | `transfer_tracker_excludes_paused_time_detects_stalls_and_computes_eta` | Frame 09 telemetry tracks parallel workers and 60s throughput buckets, excludes paused time, clears ETA during stalls and records newest-first activity. | Windows, Linux, macOS |
 | N21 | `history_tracks_last_sync_and_log_independently_overdue_boundary_and_recovery` | Enforces Error > Warning > Cancelled > Success precedence, 168-hour overdue boundary, dry-run non-interference, cancelled-run independence and interrupted-job recovery. | Windows, Linux, macOS |
 | N21 | `execute_plan_handles_dry_run_overlap_rejection_and_partial_failure_reporting` | Executes approved plans under write locks, skips mutations on dry-run, rejects overlapping runs and reports exact copied vs failed files on partial failure. | Windows, Linux, macOS |
-| N21a | `copy_concurrency_override_precedence_and_bounds_are_enforced` | Validates job > profile > app override precedence and enforces 1..=64 fixed copy ceiling. | Windows, Linux, macOS |
+| N21a | `copy_concurrency_override_precedence_and_bounds_are_enforced` | Validates job > profile > app precedence, the Auto limit per drive type and the 1..=64 fixed copy ceiling. | Windows, Linux, macOS |
 | N21a | `shared_device_charges_once_opposite_directions_never_deadlock_and_decreases_gate_new_work` | Same-device copies charge one slot, limit decreases gate new work without aborting active copies, opposite-direction copies never deadlock and every admission stays within ceilings. | Windows, Linux, macOS |
-| N21a | `endpoint_resolver_groups_unc_shares_and_shares_conservative_unknown_budget` | Resolves case-folded UNC shares to one device ID, shares one conservative budget for unknown endpoints and enforces global open-file ceilings with full cleanup on drop. | Windows, Linux, macOS |
-| N21b | `trace_matrix_stable_plateau_gain_boundaries_and_cooldown` | Replays 320/485/540/545 MiB/s rates to reach 3, probe 4, revert to 3 and enforce the 15s cooldown and exact 5% gain boundaries. | Windows, Linux, macOS |
-| N21b | `trace_matrix_noisy_falling_and_stall_backoff_then_recovery` | Noisy/alternating windows stay conservative; stalls and pressure back off toward 1 and resume exploration only after cooldown and stable demand. | Windows, Linux, macOS |
-| N21b | `trace_matrix_edge_jobs_mixed_workloads_and_distorted_windows` | Empty/single-file/zero-duration jobs never divide by zero or pollute hints; TinyFiles uses files/s; distorted, workload-changed and draining windows reset safely. | Windows, Linux, macOS |
-| N21b | `trace_matrix_shared_endpoints_manual_isolation_and_hint_cache_validation` | Serializes probes sharing endpoints, caps HDD/unknown devices at 1, keeps manual/cancelled/failed runs out of Auto hints and rejects expired, cross-host, swapped-device or corrupt hints. | Windows, Linux, macOS |
+| N21a | `unknown_drives_share_one_slot_and_open_files_are_capped` | Shares one conservative budget for unknown endpoints and enforces global open-file ceilings with full cleanup on drop. | Windows, Linux, macOS |
 | N21c | `seeded_randomized_trees_agree_across_serial_fixed_and_auto` | Runs identical seeded multi-pair fixtures in Update and Mirror across Fixed(1), Fixed(4) and Auto, proving zero data divergence, at-most-once commits with retries, protected-file survival and zero-write reruns. | Windows, Linux, macOS |
 | N21c | `fault_injection_cancellation_and_recovery_preserve_data_and_reclaim_resources` | Injects hard copy failures and simulated crash artifacts under Auto, proving original targets survive, budgets stay bounded and zero-leak, interrupted records and staging files recover cleanly and follow-up sync converges. | Windows, Linux, macOS |
 | N21c | `multi_pair_soak_pause_resume_cancel_and_competing_destinations` | Runs multi-pair pause/resume/cancel soak cycles and competing destination lock contention, verifying zero deadlocks, zero leaked permits and clean convergence after lock release. | Windows, Linux, macOS |
@@ -159,7 +170,7 @@ the paths it describes.
 | N22 | `mcp_apply_sync_plan_policy_status_cancel_and_competing_jobs` | Verifies read-only MCP denies apply_sync_plan, live Update policy allows dry-run and real Auto execution, competing write locks fail with safety_check_failed and get_job_status/cancel_job report job state accurately. | Windows, Linux, macOS |
 | N23 | `cli_profile_lifecycle_config_copy_concurrency_and_history` | Covers CLI profile create/update/rename/duplicate/export/delete/import, saved-name sync, config get/set copy_concurrency persistence and validation, and history list/show. | Windows, Linux, macOS |
 | N23 | `mcp_profile_and_history_tools_enforce_policy` | Covers MCP list_profiles, get_profile, get_sync_history and save_profile enforcement against mcp.allow_profile_changes with CLI interoperability. | Windows, Linux, macOS |
-| N23 | `profiles_settings_history_and_overdue_boundary_persist_across_restart` | Covers GUI Frame 13 Copies per device persistence across restart, Frame 02 portable profile saving, Frame 12 History from Report, exact 168-hour overdue boundary and opening real persisted reports from the sidebar Log icon. | Windows, Linux, macOS |
+| N23 | `profiles_settings_history_and_overdue_boundary_persist_across_restart` | Covers GUI Frame 13 saving across restart without touching copy tuning set elsewhere, Frame 02 portable profile saving, Frame 12 History from Report, exact 168-hour overdue boundary and opening real persisted reports from the sidebar Log icon. | Windows, Linux, macOS |
 | N24 | `external_scheduling_from_unrelated_dir_with_closed_stdin` | Exercises unattended CLI sync from an unrelated directory with stdin closed across success, missing drive (exit 4), blocked unapproved Mirror deletion (exit 7) and concurrent write contention (exit 7). | Windows, Linux, macOS |
 | N24 | `all_fifteen_mcp_tools_validated_through_live_stdio_and_disconnect` | Drives all 15 Section 8 MCP tools through a live stdio client and verifies clean server exit with zero hang on abrupt stdin disconnect. | Windows, Linux, macOS |
 | N32 | `n32_profile_and_tree_controls_end_to_end` | Covers Edit profile across all tabs and narrow widths, Update file-plus / Mirror / Two-way / Custom mode icons, Expand All / Collapse All shared tree controls, disabled flat-tab and zero-folder states, search filter preservation, nearest-ancestor focus recovery after collapse, zero rescans, unchanged plan digest and O(1) FoldState million-row toggles. | Windows, Linux, macOS |
@@ -258,7 +269,7 @@ through their accessibility bounds. They inject folder picker responses and
 use a real background scanner on temporary trees.
 
 For native checks, use an isolated portable directory. Select two temporary
-folder pairs with the native pickers, reorder them and exclude one offline
+folder pairs with the native pickers and exclude one offline
 pair. Put a rule in the included source for a destination-only file. Check
 that Compare reports the correct counts and Ignored shows the matching
 pattern, file and line. Try pausing and cancelling a larger scan. Check
@@ -362,7 +373,14 @@ replacement with timestamp preservation and BLAKE3 verification plus a
 fault-injecting `CopyBackend` covering disk-full, quota, flush, verification,
 locked-rename, transient retry, mid-write cancellation, destination volume
 identity and free-space preflight, per-device concurrency ceilings and orphan
-staging cleanup.
+staging cleanup. They also cover grouped saving and read-ahead.
+
+Every filesystem uses the same steps: stage up to 128 files (16 on Unix), flush
+them, rename them, then flush their folders. If the filesystem has no shared
+flush, the files are flushed in parallel instead. CleanSync tries it and never
+checks the format. Real exFAT and FAT32 drives remain untested. Run records in `<data-dir>/history` include `timings`, which split a run
+into copying and deleting, and copying into reading, writing, flushing and
+renaming. The last four are summed over workers.
 
 ## N20 Guarded removal
 
@@ -372,6 +390,19 @@ operations to an isolated sandbox adapter and verify bottom-up deletion,
 protected-descendant preservation, hard pair halting when Trash fails (never
 falling back to permanent deletion), explicit permission for permanent removal,
 stale-target rejection and non-empty directory protection.
+
+Run `cargo test --locked -p cleansync-api --test truthful_deletions` for the
+[reporting tests](../crates/cleansync-api/tests/truthful_deletions.rs). They
+check that a drive without a Recycle Bin blocks the run before any copy, that
+cancelled runs keep finished copies and removals on record, that an unexpected
+permanent deletion is reported once and stops the pair, and that older Windows
+records are labelled unverified.
+
+Automated tests never touch the real Recycle Bin, so repeat this manual check
+after changing `remove/windows_bin.rs`: Mirror an empty change over a throwaway
+folder on a fixed drive, confirm the run reports `recycled` and find each item
+in the Recycle Bin. Repeat against a USB stick or network share and confirm
+`apply` exits with code 7 and changes nothing.
 
 ## N21 Job coordination, telemetry and history
 
@@ -407,11 +438,20 @@ Run `cargo test --locked -p cleansync-api --test conflicts_and_custom` and
 `cargo test --locked -p cleansync-gui reviewing`. The
 [conflict and custom tests](../crates/cleansync-api/tests/conflicts_and_custom.rs)
 and GUI tests verify Custom mode per-category rules and TOML round-trips,
-unambiguous 1:1 BLAKE3 rename/move detection, ambiguous multi-candidate rename
-escalation to Conflict, disconnected share rejection (`PathUnavailable`),
+unambiguous 1:1 BLAKE3 rename/move detection, ambiguous rename conflicts in
+Two-way and Custom, disconnected share rejection (`PathUnavailable`),
 explicit conflict resolution across GUI Frame 08, CLI `plan resolve` and MCP
 `create_sync_plan` `resolutions`, and proof that unresolved conflicts never
 overwrite or delete data.
+
+- `mirror_copies_duplicate_moves_and_removes_only_the_old_paths` checks two
+  identical copies moving together alongside a unique same-size file. It
+  compares direct and desktop plans, runs an approved Mirror in temporary
+  folders, checks protected siblings and verifies a zero-change second pass.
+- `duplicate_moves_and_type_conflicts_match_the_approval_plan` compares the
+  Conflicts tab paths and counts with the confirmation plan in Mirror and
+  Custom. `custom_folder_conflicts_include_all_blocked_descendants` checks
+  that conflicted parent folders and blocked children stay visible.
 
 ## N27 GitHub release checking
 
@@ -461,7 +501,7 @@ MCP stdio server, and portable storage:
 | Comparison, planning & approval | `cleansync-api/tests/{comparison,planning,plan_store}.rs`, `cleansync-cli/tests/{comparison,planning}.rs` | Windows x64 | Full schema validation |
 | Execution & recovery | `cleansync-api/tests/{copy,remove,jobs}.rs`, `cleansync-cli/tests/{execution,e2e_scenarios}.rs` | Windows x64 | Fault-injected + sandboxed Trash |
 | Two-way & Custom | `cleansync-api/tests/{two_way_baselines,conflicts_and_custom}.rs` | Windows x64 | Includes rename ambiguity & offline shares |
-| Jobs & adaptive concurrency | `cleansync-api/tests/{budgets,adaptive,adaptive_stress}.rs` | Windows x64 | Full deterministic trace matrix + soak |
+| Jobs & copy limits | `cleansync-api/tests/{budgets,copy_stress}.rs` | Windows x64 | Limits, fault injection and soak |
 | Desktop GUI | `cleansync-gui/src/tests.rs`, `tests/{scanning,review}.rs` | Windows x64 | Headless AccessKit + visual checks |
 | CLI & unattended scheduling | `cleansync-cli/tests/{startup,inspection,comparison,planning,execution,profiles_workflow,unattended,e2e_scenarios}.rs` | Windows x64 | Closed stdin from unrelated CWD |
 | MCP stdio & policy | `cleansync-api/tests/mcp_policy.rs`, `cleansync-cli/tests/{startup,inspection,comparison,planning,execution,profiles_workflow,unattended,e2e_scenarios}.rs` | Windows x64 | All 15 Section 8 tools live-tested |
@@ -469,7 +509,7 @@ MCP stdio server, and portable storage:
 
 ## N29 Performance benchmarks and advanced-mode parity
 
-Run `cargo test --locked -p cleansync-api --test adaptive_stress` for randomized
+Run `cargo test --locked -p cleansync-api --test copy_stress` for randomized
 `Update`, `Mirror`, `TwoWay` and `Custom` parity across `Fixed(1)`, `Fixed(4)`
 and `Auto`. Run `pwsh -NoProfile -File benchmarks/run_benchmarks.ps1 -Repeats 5`
 against a release build to reproduce local startup, cancellation, scan, memory
@@ -564,6 +604,15 @@ for the complete V2 frame audit and README gallery privacy inspection, and
 [`docs/release-readiness.md`](release-readiness.md) for the standalone V2
 release artifact smoke test (`20.94 MB`, 181 tests on Windows x64; native
 Linux and macOS CI runs remain pending).
+
+## N38–N41 Transfer progress
+
+Run `cargo test --locked -p cleansync-api --test live_progress` and
+`cargo test --locked -p cleansync-gui monitor`.
+
+- [Progress tests](../crates/cleansync-api/tests/live_progress.rs) check that every action ends exactly once, and that a copy is never reported before its target holds the new contents. They cover delayed and failed replacement, skipped pairs, pausing and cancelling between deletions, simulated clocks, rates, time estimates, failed finalization and agreement with the saved record.
+- [Monitor tests](../crates/cleansync-gui/src/tests/monitor.rs) check both layouts in light and dark, every state, keyboard focus, long names, fixed footers and the move to the report.
+- Automated tests never touch the real Recycle Bin. Before a release, recycle a few throwaway files on Windows, pause partway and confirm the rest continue after resuming.
 
 ## Isolated fixtures
 

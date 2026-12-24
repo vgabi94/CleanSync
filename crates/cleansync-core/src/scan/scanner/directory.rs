@@ -170,6 +170,14 @@ impl Walker<'_, '_> {
             &mut applied_bypasses,
         ) && !conflict
         {
+            if !applied_bypasses.is_empty() {
+                self.finish(
+                    Vec::new(),
+                    Vec::new(),
+                    ScanProgress::default(),
+                    applied_bypasses,
+                );
+            }
             self.directory(scope, child, Some(row));
             return;
         }
@@ -227,7 +235,10 @@ fn apply(
         Ok((FilterDecision::Include, applied)) => {
             applied_bypasses.extend(applied);
         }
-        Ok((FilterDecision::Descend(child), _)) => return Some(child),
+        Ok((FilterDecision::Descend(child), applied)) => {
+            applied_bypasses.extend(applied);
+            return Some(child);
+        }
         Ok((FilterDecision::Exclude(exclusion), _)) => {
             for outcome in [&mut row.left, &mut row.right] {
                 if let ScanOutcome::Present { state } = outcome {

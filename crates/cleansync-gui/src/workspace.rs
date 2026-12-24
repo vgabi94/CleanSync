@@ -33,7 +33,7 @@ fn toolbar_button(
     let fg = if primary { Color32::WHITE } else { accent(ui) };
     let paint = button_ui.painter();
     paint.rect_filled(r.shrink(1.), 5, fill);
-    let font = theme::bold(14.);
+    let font = theme::bold(15.);
     let width = paint.layout_no_wrap(name.into(), font.clone(), fg).size().x;
     let x = r.center().x - (width + 24.) * 0.5;
     icon.draw(&button_ui, egui::pos2(x + 8., r.center().y), fg);
@@ -41,7 +41,7 @@ fn toolbar_button(
         &button_ui,
         rect(x + 24., r.top(), width + 2., r.height()),
         name,
-        14.,
+        15.,
         fg,
     );
     response.clicked()
@@ -100,7 +100,7 @@ fn tree_control_button(
     if icon_only {
         icon.draw(&btn_ui, r.center(), fg);
     } else {
-        let font = theme::bold(13.);
+        let font = theme::bold(14.);
         let tw = paint
             .layout_no_wrap(label.into(), font.clone(), fg)
             .size()
@@ -111,7 +111,7 @@ fn tree_control_button(
             &btn_ui,
             rect(x + 20., r.top(), tw + 2., r.height()),
             label,
-            13.,
+            14.,
             fg,
         );
     }
@@ -192,7 +192,7 @@ impl Desktop {
                     arrow.draw(ui, args.rect.center(), args.fallback_text_color);
                 }),
                 RichText::new(mode_name(mode))
-                    .font(theme::bold(14.))
+                    .font(theme::bold(15.))
                     .color(accent(ui)),
             ))
             .show_ui(&mut mode_ui, |ui| {
@@ -210,11 +210,7 @@ impl Desktop {
                 }
                 ui.separator();
                 if ui.button("Synchronization settings…").clicked() {
-                    self.dialog = Some(Dialog::SyncSettings(dialogs::SyncDraft {
-                        mode: self.preview.mode,
-                        custom_rules: self.preview.custom_rules,
-                        safety: self.preview.safety.clone(),
-                    }));
+                    self.open_sync_settings();
                     ui.close();
                 }
             })
@@ -307,8 +303,8 @@ impl Desktop {
             .size()
             .x
             + 52.;
-        let expand_full_w = 104.;
-        let collapse_full_w = 112.;
+        let expand_full_w = 109.;
+        let collapse_full_w = 118.;
         let tree_icon_w = 32.;
         let count_w = ui
             .painter()

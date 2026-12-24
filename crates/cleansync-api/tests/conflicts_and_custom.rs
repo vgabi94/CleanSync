@@ -21,14 +21,15 @@ use cleansync_api::{
 struct SandboxTrash(PathBuf);
 
 impl TrashAdapter for SandboxTrash {
-    fn move_to_trash(&self, path: &Path) -> Result<(), SyncError> {
+    fn move_to_trash(&self, path: &Path) -> Result<cleansync_api::TrashOutcome, SyncError> {
         fs::create_dir_all(&self.0).unwrap();
         let n = fs::read_dir(&self.0).unwrap().count();
         let dest = self.0.join(format!(
             "{n}_{}",
             path.file_name().unwrap().to_string_lossy()
         ));
-        fs::rename(path, dest).map_err(|e| SyncError::new(ErrorCode::Unexpected, e.to_string()))
+        fs::rename(path, dest).map_err(|e| SyncError::new(ErrorCode::Unexpected, e.to_string()))?;
+        Ok(cleansync_api::TrashOutcome::Recycled)
     }
 }
 
@@ -193,6 +194,108 @@ fn custom_rules_respect_configured_directions_and_leave_unresolved_conflicts_unt
     .unwrap();
     assert_eq!(rec2.outcome, RunOutcome::Success);
     assert_eq!(fs::read(left.join("tie.txt")).unwrap(), b"right-tie-diff");
+}
+
+#[test]
+fn mirror_copies_duplicate_moves_and_removes_only_the_old_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let left = dir.path().join("left");
+    let right = dir.path().join("right");
+    let trash = SandboxTrash(dir.path().join("trash"));
+    let cancel = CancellationToken::default();
+    // Two old and two new paths have identical contents. A unique move in
+    // the same size bucket must still be detected independently.
+    let files = [("a.txt", "same"), ("b.txt", "same"), ("c.txt", "diff")];
+    for (name, contents) in files {
+        write_at(
+            &left.join("new").join(name),
+            contents.as_bytes(),
+            1_700_000_000,
+        );
+        write_at(
+            &right.join("old").join(name),
+            contents.as_bytes(),
+            1_700_000_000,
+        );
+    }
+    write_at(&right.join("old/keep.tmp"), b"same", 1_700_000_000);
+    let profile = Profile {
+        name: "Duplicate moves".into(),
+        folders: vec![FolderPair::new(&left, &right)],
+        mode: SyncMode::Mirror,
+        comparison: Comparison::TimeAndSize,
+        filters: Filters {
+            exclude: vec!["*.tmp".into()],
+            ..Default::default()
+        },
+        safety: Safety::default(),
+        performance: Performance::default(),
+        custom_rules: None,
+    };
+    let compare = || {
+        RunRequest {
+            profile: profile.clone(),
+            excluded_pairs: BTreeSet::new(),
+        }
+        .scan(dir.path(), &FilterOptions::default(), &cancel, |_| {})
+        .unwrap()
+        .compare(CompareOptions::default(), &cancel, |_| {})
+        .unwrap()
+    };
+    let report = compare();
+    let options = PlanOptions::default();
+    let plan = report.plan(options).unwrap();
+    let reviewed = report.review(&Default::default(), &cancel).unwrap();
+    let desktop = reviewed.plan(options).unwrap();
+    assert_eq!(desktop.items, plan.items);
+    assert_eq!(desktop.warnings, plan.warnings);
+    assert_eq!(plan.counts().conflict, 0);
+    assert_eq!(plan.counts().delete, 3);
+    assert_eq!(plan.transfer_bytes, 12);
+    assert!(plan.requires_approval);
+    assert!(plan.warnings.iter().all(|w| w.code != ErrorCode::Conflict));
+    assert_eq!(plan.detected_renames.len(), 1);
+    assert_eq!(
+        plan.detected_renames[0].from.as_path(),
+        Path::new("old/c.txt")
+    );
+    assert_eq!(
+        plan.detected_renames[0].to.as_path(),
+        Path::new("new/c.txt")
+    );
+    let store = PlanStore::open(&data).unwrap();
+    let saved = store.save(&plan).unwrap();
+    store
+        .approve(
+            &plan.plan_id,
+            &saved.action_digest,
+            ApprovalActor::CliUser,
+            options.now_unix_s,
+        )
+        .unwrap();
+    let result = execute_plan(
+        &data,
+        &plan.plan_id,
+        &ExecuteOptions::default(),
+        &OsCopyBackend,
+        &trash,
+        &SystemClock::default(),
+        &cancel,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(result.outcome, RunOutcome::Success);
+    assert_eq!(result.trashed.len(), 3);
+    for (name, contents) in files {
+        assert_eq!(
+            fs::read_to_string(right.join("new").join(name)).unwrap(),
+            contents
+        );
+        assert!(!right.join("old").join(name).exists());
+    }
+    assert_eq!(fs::read(right.join("old/keep.tmp")).unwrap(), b"same");
+    assert_eq!(compare().plan(options).unwrap().counts().total_changes(), 0);
 }
 
 #[test]

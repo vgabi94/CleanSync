@@ -175,14 +175,14 @@ impl GitTree {
             return None;
         }
         let path = self.dir.join(name);
-        if is_dir || bypasses.is_empty() {
+        if bypasses.is_empty() {
             return self.exclusion(&path, is_dir);
         }
         for layer in self.layers.iter().rev() {
             let relative = path
                 .strip_prefix(&layer.base)
                 .expect("rule scope is an ancestor");
-            match layer.rules.matched(relative, false) {
+            match layer.rules.matched(relative, is_dir) {
                 Match::Ignore(reason) => {
                     if let Exclusion::Rule { ref pattern, .. } = reason {
                         let source_id =
@@ -209,7 +209,7 @@ impl GitTree {
                                 .collect();
                             match layer
                                 .rules
-                                .matched_skipping(relative, false, &skip_patterns)
+                                .matched_skipping(relative, is_dir, &skip_patterns)
                             {
                                 Match::Ignore(rem) => return Some(rem),
                                 Match::Whitelist(_) => return None,

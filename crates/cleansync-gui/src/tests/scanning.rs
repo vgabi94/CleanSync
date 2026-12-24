@@ -7,7 +7,10 @@ use std::{
 
 struct SandboxedTrash(std::path::PathBuf);
 impl cleansync_api::TrashAdapter for SandboxedTrash {
-    fn move_to_trash(&self, path: &std::path::Path) -> Result<(), cleansync_api::SyncError> {
+    fn move_to_trash(
+        &self,
+        path: &std::path::Path,
+    ) -> Result<cleansync_api::TrashOutcome, cleansync_api::SyncError> {
         fs::create_dir_all(&self.0).unwrap();
         let n = fs::read_dir(&self.0).unwrap().count();
         let dst = self.0.join(format!(
@@ -16,7 +19,8 @@ impl cleansync_api::TrashAdapter for SandboxedTrash {
         ));
         fs::rename(path, dst).map_err(|e| {
             cleansync_api::SyncError::new(cleansync_api::ErrorCode::Unexpected, e.to_string())
-        })
+        })?;
+        Ok(cleansync_api::TrashOutcome::Recycled)
     }
 }
 
@@ -58,7 +62,72 @@ fn press(ctx: &Context, app: &mut Desktop, label: &str) {
 }
 
 #[test]
-fn edit_pairs_browse_reorder_cancel_and_remove_preserve_ids() {
+fn edit_pairs_fit_on_one_row_and_say_whether_saving_keeps_them() {
+    let (ctx, mut app, _dir) = setup();
+    press(&ctx, &mut app, "Edit profile");
+    press(&ctx, &mut app, "Add folder pair");
+    for width in [1120., 520.] {
+        let _ = window(&ctx, &mut app, width, 560., 1., vec![]);
+        let out = window(&ctx, &mut app, width, 560., 1., vec![]);
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        // The main view behind the dialog has path fields of the same name.
+        let find = |label: &str, below: f64| {
+            nodes.iter().find_map(|(_, n)| {
+                let bounds = n.bounds().filter(|b| b.y0 >= below)?;
+                (n.label() == Some(label)).then_some((bounds, n.is_disabled()))
+            })
+        };
+        assert!(find("Pair 1 of 2", 0.).is_none());
+        assert!(find("Move up pair 2", 0.).is_none());
+        let close = find("Close dialog", 0.).unwrap().0;
+        let mut above = close.y1;
+        for pair in [1, 2] {
+            // Only the dialog has a Remove button.
+            let top = find(&format!("Remove pair {pair}"), above).unwrap().0.y0 - 1.;
+            let row = [
+                "Source for",
+                "Browse for Source for",
+                "Destination for",
+                "Browse for Destination for",
+                "Remove",
+            ]
+            .map(|name| find(&format!("{name} pair {pair}"), top).unwrap());
+            for (left, right) in row.iter().zip(&row[1..]) {
+                assert!(left.0.x1 <= right.0.x0, "{width}: {left:?} {right:?}");
+                assert!((left.0.y0 - right.0.y0).abs() < 1.);
+            }
+            assert!(row[0].0.x1 - row[0].0.x0 > 100., "{width}: {row:?}");
+            assert!((row[4].0.x1 - close.x1).abs() < 1.5, "{width}: {row:?}");
+            assert!(!row[4].1);
+            above = row[0].0.y1;
+        }
+    }
+    let says = |app: &mut Desktop, start: &str| {
+        let _ = window(&ctx, app, 1120., 560., 1., vec![]);
+        let out = window(&ctx, app, 1120., 560., 1., vec![]);
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        nodes.iter().any(|(_, n)| {
+            n.value()
+                .or(n.label())
+                .is_some_and(|t| t.starts_with(start))
+        })
+    };
+    assert!(says(&mut app, "Choose both folders in every pair,"));
+    app.picker = |name| Some(name.into());
+    for pair in [1, 2] {
+        for side in ["Source", "Destination"] {
+            press(
+                &ctx,
+                &mut app,
+                &format!("Browse for {side} for pair {pair}"),
+            );
+        }
+    }
+    assert!(says(&mut app, "Save profile keeps these changes"));
+}
+
+#[test]
+fn edit_pairs_browse_cancel_and_remove_preserve_ids() {
     let (ctx, mut app, _dir) = setup();
     let id = app.preview.pairs[0].id;
     press(&ctx, &mut app, "Browse for Source");
@@ -74,19 +143,17 @@ fn edit_pairs_browse_reorder_cancel_and_remove_preserve_ids() {
     press(&ctx, &mut app, "Edit profile");
     press(&ctx, &mut app, "Add folder pair");
     press(&ctx, &mut app, "Browse for Destination for pair 2");
-    press(&ctx, &mut app, "Move up pair 2");
     press(&ctx, &mut app, "Save profile");
     assert_eq!(app.preview.pairs.len(), 2);
-    assert_eq!(app.preview.pairs[1].id, id);
+    assert_eq!(app.preview.pairs[0].id, id);
     assert_eq!(
-        app.preview.pairs[0].destination,
+        app.preview.pairs[1].destination,
         "new-Destination for pair 2"
     );
-    let new_id = app.preview.pairs[0].id;
+    let new_id = app.preview.pairs[1].id;
     assert_ne!(id, new_id);
-    press(&ctx, &mut app, "Exclude pair 1 for this run");
+    press(&ctx, &mut app, "Exclude pair 2 for this run");
     press(&ctx, &mut app, "Edit profile");
-    press(&ctx, &mut app, "Move down pair 1");
     press(&ctx, &mut app, "Remove pair 1");
     press(&ctx, &mut app, "Save profile");
     assert_eq!(app.preview.pairs.len(), 1);

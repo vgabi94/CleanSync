@@ -110,6 +110,11 @@ fn cli_apply_sync_dry_run_non_interactive_approval_and_zero_action_rerun() -> io
     assert_eq!(dry["effective_copy_limit"], 4);
     assert!(!s.destination.join("a.txt").exists());
     assert_eq!(fs::read(s.destination.join("b.txt"))?, b"beta-v1");
+
+    // Without a value for the run or the profile, the app setting applies.
+    cli(&s, &["config", "set", "copy_concurrency", "3"], 0)?;
+    let dry = cli(&s, &["sync", "source", "destination", "--dry-run"], 0)?;
+    assert_eq!(dry["effective_copy_limit"], 3);
     let jobs_after_dry = cli(&s, &["jobs", "list"], 0)?;
     assert_eq!(jobs_after_dry["jobs"].as_array().unwrap().len(), 0);
 
@@ -151,6 +156,16 @@ fn cli_apply_sync_dry_run_non_interactive_approval_and_zero_action_rerun() -> io
     let job_id = applied["job_id"].as_str().unwrap().to_owned();
     assert_eq!(applied["state"], "completed");
     assert_eq!(applied["outcome"], "warning"); // Permanent deletion warning preserved
+    assert!(
+        applied["warnings"][0]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Permanent deletion bypassed")
+    );
+    assert_eq!(
+        applied["issues"][0]["message"],
+        applied["warnings"][0]["message"]
+    );
     assert_eq!(applied["copied_files"], 3); // .gitignore, a.txt, b.txt
     assert_eq!(applied["permanently_deleted"], 1); // extra.txt
     assert_eq!(applied["failed_count"], 0);

@@ -4,7 +4,6 @@ use std::{collections::BTreeSet, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-pub mod adaptive_store;
 pub mod baseline_store;
 pub mod history;
 pub mod inspection;
@@ -13,17 +12,17 @@ pub mod plan_store;
 pub mod policy;
 mod portable;
 pub mod profiles_store;
+mod progress;
 pub mod update_install;
 pub mod updates;
-pub use adaptive_store::{AdaptiveHintStore, current_machine_id};
 pub use baseline_store::BaselineStore;
 pub use history::{
-    HistoryStore, IssueSeverity, JobState, OVERDUE_THRESHOLD_SECS, ProfileRunSummary, RunIssue,
-    RunOutcome, RunRecord,
+    HistoryStore, IssueSeverity, JobState, OVERDUE_THRESHOLD_SECS, PhaseTimings, ProfileRunSummary,
+    RunIssue, RunOutcome, RunRecord,
 };
 pub use jobs::{
-    ActiveJobRegistry, ActivityItem, ExecuteOptions, MonotonicClock, SystemClock, TransferSnapshot,
-    TransferTracker, execute_plan, execute_validated_plan,
+    ActiveJobRegistry, ExecuteOptions, MonotonicClock, SystemClock, execute_plan,
+    execute_validated_plan,
 };
 pub use plan_store::{
     ApprovalActor, PlanApproval, PlanStore, StoredPlan, ValidatedPlan, WriteLockGuard,
@@ -34,9 +33,13 @@ pub use policy::{
 };
 pub use portable::{
     DesktopLayout, PortableState, SETTINGS_VERSION, Settings, format_copy_concurrency,
-    parse_copy_concurrency_str,
+    parse_batch_files_str, parse_copy_concurrency_str,
 };
 pub use profiles_store::{ProfileStore, SavedProfile};
+pub use progress::{
+    ActivityItem, CurrentOperation, OperationKind, OutcomeTotals, StageProgress, StageStatus,
+    TransferSnapshot, TransferStage, TransferTracker,
+};
 pub use update_install::{
     AnchoredKeyVerifier, InstallError, InstallOutcome, OsRestartRunner, ReleaseManifest,
     RestartRunner, SignatureVerifier, SignedManifest, UPDATE_STAGING_PREFIX, UpdateConsent,
@@ -53,26 +56,23 @@ pub const SCHEMA_VERSION: u8 = 1;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use cleansync_core::{
-    ADAPTIVE_CONTROLLER_VERSION, Action, AdaptiveConfig, AdaptiveCoordinator,
-    AdaptiveDecisionEvent, AdaptiveReason, AdmissionEvent, AdmissionPermit, BaselineEntry,
-    COPY_BUFFER_RESERVATION_BYTES, CachedHint, CancellationToken, CompareOptions, CompareProgress,
-    Comparison, ComparisonReport, CompleteScan, ConflictReason, CopyBackend, CopyConcurrency,
-    CopyOptions, CopyReport, CustomAction, CustomRules, DEFAULT_AUTO_MAX_LIMIT,
-    DEFAULT_BACKOFF_DROP_RATIO, DEFAULT_CACHE_TTL_SECS, DEFAULT_COOLDOWN_MS,
-    DEFAULT_GLOBAL_WORKERS, DEFAULT_MAX_BUFFER_BYTES, DEFAULT_MAX_OPEN_FILES,
-    DEFAULT_MIN_GAIN_RATIO, DEFAULT_NOISE_SPREAD_RATIO, DEFAULT_PLAN_LIFETIME_S, DEFAULT_WARMUP_MS,
-    DEFAULT_WINDOW_MS, DeletionPolicy, DetectedRename, DeviceBudget, DeviceClass, DeviceId,
-    Difference, DirectedPair, DirectoryFilter, EndpointDevice, EndpointResolver, EntryKey,
-    EntryKind, ErrorCode, ErrorLocation, Exclusion, ExplainDetails, FileBypass, FileState,
-    FilterDecision, FilterOptions, Filters, FolderPair, HintKey, LARGE_DELETE_WARNING_THRESHOLD,
-    LARGE_FILE_MIN_BYTES, MAX_FIXED_COPY_CONCURRENCY, OperationCounts, OsCopyBackend,
-    OsEndpointResolver, OsTrashAdapter, PairBaseline, PairController, PairId, PairScan,
-    Performance, Plan, PlanItem, PlanOptions, Profile, RelativePath, RemoveOptions, RemoveReport,
-    ResourceLimits, STAGING_PREFIX, Safety, ScanEntry, ScanOutcome, ScanProgress, ScanReport, Side,
-    StagedFile, SyncError, SyncMode, TINY_FILE_MAX_BYTES, TrashAdapter, VolumeIdentity,
-    WindowObservation, WorkloadClass, canonical_rule_source, classify_two_way,
+    AUTO_SSD_COPIES, Action, ActionEvent, ActionOutcome, AdmissionEvent, AdmissionPermit,
+    BaselineEntry, BypassScope, COPY_BUFFER_RESERVATION_BYTES, CancellationToken, CompareOptions,
+    CompareProgress, Comparison, ComparisonReport, CompleteScan, ConflictOrigin, ConflictReason,
+    CopyBackend, CopyConcurrency, CopyOptions, CopyReport, CopyTimings, CustomAction, CustomRules,
+    DEFAULT_BATCH_FILES, DEFAULT_GLOBAL_WORKERS, DEFAULT_MAX_BUFFER_BYTES, DEFAULT_MAX_OPEN_FILES,
+    DEFAULT_PLAN_LIFETIME_S, DeletionPolicy, DetectedRename, DeviceBudget, DeviceClass, DeviceId,
+    Difference, DirectoryFilter, EndpointDevice, EntryKey, EntryKind, ErrorCode, ErrorLocation,
+    Exclusion, ExplainDetails, FileBypass, FileState, FilterDecision, FilterOptions, Filters,
+    FolderPair, LARGE_DELETE_WARNING_THRESHOLD, MAX_BATCH_FILES, MAX_FIXED_COPY_CONCURRENCY,
+    OperationCounts, OsCopyBackend, OsTrashAdapter, PairBaseline, PairId, PairScan, Performance,
+    Plan, PlanItem, PlanOptions, Profile, RecycleItem, RecycleStep, RelativePath, RemoveOptions,
+    RemoveReport, ResourceLimits, ReviewedAction, ReviewedComparison, STAGING_PREFIX, Safety,
+    ScanEntry, ScanOutcome, ScanProgress, ScanReport, Side, StagedFile, SyncError, SyncMode,
+    TrashAdapter, TrashOutcome, VolumeIdentity, canonical_rule_source, classify_two_way,
     cleanup_staging_files, execute_copies, execute_deletions, explain_path_detailed,
-    preflight_destinations, resolve_copy_concurrency, validate_copy_concurrency,
+    format_local_hms, planned_copy_limit, preflight_destinations, resolve_copy_concurrency,
+    validate_batch_files, validate_copy_concurrency,
 };
 
 /// Temporary selections belong to one invocation and never change the saved profile.
@@ -146,6 +146,9 @@ pub struct ActiveTransfer {
     pub target: Side,
     pub bytes_copied: u64,
     pub total_bytes: u64,
+    /// Recent speed of this file. Absent until it has run long enough to tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_per_second: Option<u64>,
 }
 
 /// Totals and ETA may be unknown, especially during discovery.

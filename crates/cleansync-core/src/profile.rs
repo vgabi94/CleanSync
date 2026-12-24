@@ -277,7 +277,41 @@ pub enum Comparison {
     ByteByByte,
 }
 
-/// Exact single-file exception skipping one matched ignore rule within one pair.
+/// Scope of an ignore-rule bypass within one folder pair.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum BypassScope {
+    /// Bypass the matched rule for `path` only (for a file, only that file;
+    /// for a folder, that folder and its descendants while other rules still apply).
+    #[default]
+    Path = 0,
+    /// Bypass the matched `(rule_source, side, pattern)` rule for every matching
+    /// file and folder in the pair.
+    Rule = 1,
+}
+
+impl BypassScope {
+    pub fn is_default(&self) -> bool {
+        *self == Self::Path
+    }
+}
+
+/// Exception skipping one matched ignore rule within one pair (either for one
+/// file/folder path or for all paths matching that rule in the pair).
 #[derive(
     Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize, schemars::JsonSchema,
 )]
@@ -289,6 +323,26 @@ pub struct FileBypass {
     #[serde(default = "default_bypass_side")]
     pub side: Side,
     pub pattern: String,
+    #[serde(default, skip_serializing_if = "BypassScope::is_default")]
+    pub scope: BypassScope,
+}
+
+impl FileBypass {
+    /// Whether two bypass entries target the exact same rule/path exception.
+    pub fn same_target(&self, other: &Self) -> bool {
+        if self.pair_id != other.pair_id
+            || self.rule_source != other.rule_source
+            || self.side != other.side
+            || self.pattern != other.pattern
+            || self.scope != other.scope
+        {
+            return false;
+        }
+        match self.scope {
+            BypassScope::Rule => true,
+            BypassScope::Path => self.path == other.path,
+        }
+    }
 }
 
 fn default_bypass_side() -> Side {

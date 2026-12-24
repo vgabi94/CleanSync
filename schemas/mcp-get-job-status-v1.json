@@ -24,6 +24,15 @@
             "minimum": 0,
             "type": "integer"
           },
+          "bytes_per_second": {
+            "description": "Recent speed of this file. Absent until it has run long enough to tell.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "key": {
             "$ref": "#/$defs/EntryKey"
           },
@@ -47,6 +56,7 @@
       "ActivityItem": {
         "properties": {
           "action": {
+            "description": "`Created`, `Updated`, `Recycled`, `Permanently deleted`, `Skipped` or `Failed`.",
             "type": "string"
           },
           "elapsed_ms": {
@@ -79,6 +89,13 @@
           "path": {
             "type": "string"
           },
+          "recorded_at_unix_s": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "side": {
             "anyOf": [
               {
@@ -95,6 +112,59 @@
           "path",
           "action",
           "error"
+        ],
+        "type": "object"
+      },
+      "CurrentOperation": {
+        "description": "What the run is doing now, apart from the files in `active_files`. While\npaused during deletion, this is the entry that comes next.",
+        "properties": {
+          "files": {
+            "description": "Files in the group being saved.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "full_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/$defs/OperationKind"
+          },
+          "pair_id": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "side": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Side"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "kind"
         ],
         "type": "object"
       },
@@ -178,6 +248,63 @@
           "interrupted"
         ],
         "type": "string"
+      },
+      "OperationKind": {
+        "oneOf": [
+          {
+            "enum": [
+              "verifying",
+              "recycling",
+              "deleting_permanently",
+              "saving_history",
+              "updating_baseline"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "saving",
+            "description": "Flushing finished files to the drive before they replace their targets.",
+            "type": "string"
+          }
+        ]
+      },
+      "OutcomeTotals": {
+        "description": "Confirmed results so far.",
+        "properties": {
+          "files_created": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "files_updated": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "folders_created": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "permanently_deleted": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "recycled": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "files_created",
+          "files_updated",
+          "folders_created",
+          "recycled",
+          "permanently_deleted"
+        ],
+        "type": "object"
       },
       "PairId": {
         "description": "Generated once when a pair is added. Reordering or editing its roots keeps this ID.",
@@ -292,6 +419,51 @@
         ],
         "type": "string"
       },
+      "StageProgress": {
+        "description": "Entry totals for one stage. Finalizing has no entries of its own.",
+        "properties": {
+          "entries_processed": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "entries_total": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stage": {
+            "$ref": "#/$defs/TransferStage"
+          },
+          "status": {
+            "$ref": "#/$defs/StageStatus"
+          }
+        },
+        "required": [
+          "stage",
+          "status",
+          "entries_processed",
+          "entries_total"
+        ],
+        "type": "object"
+      },
+      "StageStatus": {
+        "oneOf": [
+          {
+            "enum": [
+              "pending",
+              "current",
+              "finished"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "stopped",
+            "description": "The run moved on before every entry had an outcome.",
+            "type": "string"
+          }
+        ]
+      },
       "SyncError": {
         "properties": {
           "code": {
@@ -319,7 +491,7 @@
         "type": "object"
       },
       "TransferSnapshot": {
-        "description": "Snapshot consumed by frame 09 (Transfer monitor), CLI JSONL and MCP job status.",
+        "description": "Snapshot consumed by the transfer monitor, the CLI and MCP job status.",
         "properties": {
           "active_files": {
             "items": {
@@ -337,6 +509,21 @@
             "minimum": 0,
             "type": "integer"
           },
+          "completed": {
+            "default": false,
+            "description": "Every entry has an outcome and the run is saved.",
+            "type": "boolean"
+          },
+          "current": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CurrentOperation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "current_bytes_per_sec": {
             "format": "uint64",
             "minimum": 0,
@@ -349,9 +536,33 @@
             "type": "integer"
           },
           "elapsed_active_ms": {
+            "description": "Excludes paused time.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "entries_per_sec": {
+            "default": 0.0,
+            "description": "Entries deleted per second. Zero outside the deleting stage.",
+            "format": "double",
+            "type": "number"
+          },
+          "entries_processed": {
+            "default": 0,
+            "description": "Entries that succeeded, failed or were skipped.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "entry_samples_60s": {
+            "default": [],
+            "description": "Files copied or entries deleted per second in the current stage, for the\nlast 60 active seconds, newest last.",
+            "items": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
           },
           "error_count": {
             "format": "uint64",
@@ -359,6 +570,7 @@
             "type": "integer"
           },
           "eta_seconds": {
+            "description": "Based on bytes alone. Prefer `stage_eta_seconds`.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -366,7 +578,14 @@
               "null"
             ]
           },
+          "files_per_sec": {
+            "default": 0.0,
+            "description": "Files copied per second. Zero outside the copying stage.",
+            "format": "double",
+            "type": "number"
+          },
           "items_completed": {
+            "description": "Successful entries only. See `entries_processed` for overall progress.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -380,10 +599,20 @@
             "type": "string"
           },
           "paused": {
+            "description": "All work has stopped at a safe point.",
             "type": "boolean"
           },
+          "percent": {
+            "default": 0,
+            "description": "Stays at 99 or below until the run is finished and saved.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
           "phase": {
-            "$ref": "#/$defs/Phase"
+            "$ref": "#/$defs/Phase",
+            "description": "Coarse state kept for older clients. Prefer `stage`."
           },
           "recent_activity": {
             "items": {
@@ -397,7 +626,7 @@
             "type": "integer"
           },
           "samples_60s": {
-            "description": "Bounded 60-second aggregate throughput history (bytes/sec per second, newest last).",
+            "description": "Bytes per second for the last 60 active seconds, newest last.",
             "items": {
               "format": "uint64",
               "minimum": 0,
@@ -409,6 +638,38 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "stage": {
+            "$ref": "#/$defs/TransferStage",
+            "default": "copying"
+          },
+          "stage_eta_seconds": {
+            "default": null,
+            "description": "Time left in the current stage. Absent while there is too little to go on.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "stages": {
+            "default": [],
+            "description": "Stages with work, in order. Finalizing is always last.",
+            "items": {
+              "$ref": "#/$defs/StageProgress"
+            },
+            "type": "array"
+          },
+          "totals": {
+            "$ref": "#/$defs/OutcomeTotals",
+            "default": {
+              "files_created": 0,
+              "files_updated": 0,
+              "folders_created": 0,
+              "permanently_deleted": 0,
+              "recycled": 0
+            }
           }
         },
         "required": [
@@ -428,9 +689,27 @@
           "effective_copy_limit",
           "samples_60s",
           "active_files",
-          "recent_activity"
+          "recent_activity",
+          "stage",
+          "stages",
+          "entries_processed",
+          "percent",
+          "completed",
+          "totals",
+          "files_per_sec",
+          "entries_per_sec",
+          "entry_samples_60s",
+          "stage_eta_seconds"
         ],
         "type": "object"
+      },
+      "TransferStage": {
+        "enum": [
+          "copying",
+          "deleting",
+          "finalizing"
+        ],
+        "type": "string"
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -500,6 +779,12 @@
           }
         ]
       },
+      "removed_unverified": {
+        "description": "Entries an older version removed without confirming they were recycled.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
       "schema_version": {
         "const": 1,
         "format": "uint8",
@@ -520,6 +805,7 @@
         "$ref": "#/$defs/JobState"
       },
       "trashed": {
+        "description": "Entries confirmed in the Recycle Bin or Trash.",
         "format": "uint",
         "minimum": 0,
         "type": "integer"
@@ -545,6 +831,7 @@
       "copied_files",
       "trashed",
       "permanently_deleted",
+      "removed_unverified",
       "skipped",
       "failed_count",
       "bytes_copied",

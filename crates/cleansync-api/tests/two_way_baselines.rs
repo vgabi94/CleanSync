@@ -21,14 +21,15 @@ use cleansync_api::{
 struct SandboxTrash(PathBuf);
 
 impl TrashAdapter for SandboxTrash {
-    fn move_to_trash(&self, path: &Path) -> Result<(), SyncError> {
+    fn move_to_trash(&self, path: &Path) -> Result<cleansync_api::TrashOutcome, SyncError> {
         fs::create_dir_all(&self.0).unwrap();
         let n = fs::read_dir(&self.0).unwrap().count();
         let dest = self.0.join(format!(
             "{n}_{}",
             path.file_name().unwrap().to_string_lossy()
         ));
-        fs::rename(path, dest).map_err(|e| SyncError::new(ErrorCode::Unexpected, e.to_string()))
+        fs::rename(path, dest).map_err(|e| SyncError::new(ErrorCode::Unexpected, e.to_string()))?;
+        Ok(cleansync_api::TrashOutcome::Recycled)
     }
 }
 
@@ -75,6 +76,10 @@ impl CopyBackend for FailOneCopyBackend {
     }
     fn remove_staged(&self, staged: &Path) -> io::Result<()> {
         self.inner.remove_staged(staged)
+    }
+
+    fn sync_names(&self, dir: &Path, entries: &[&Path]) -> std::io::Result<()> {
+        self.inner.sync_names(dir, entries)
     }
 }
 

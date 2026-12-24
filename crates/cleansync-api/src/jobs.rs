@@ -1,28 +1,26 @@
 //! Job coordinator, transfer monitor telemetry (frame 09) and safe plan execution.
 
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::HashMap,
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
-
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 use crate::{
-    Action, ActiveTransfer, CancellationToken, CopyBackend, CopyConcurrency, CopyOptions,
+    Action, ActionEvent, CancellationToken, CopyBackend, CopyConcurrency, CopyOptions,
     DeletionPolicy, EntryKey, ErrorCode, FilterOptions, HistoryStore, IssueSeverity, JobState,
-    PairId, Phase, PlanStore, RemoveOptions, RunIssue, RunOutcome, RunRecord, ScanOutcome, Side,
-    SyncError, TrashAdapter, ValidatedPlan, execute_copies, execute_deletions,
-    plan_store::now_unix_s, preflight_destinations, validate_copy_concurrency,
+    OperationKind, PairId, Plan, PlanStore, PortableState, RemoveOptions, RunIssue, RunOutcome,
+    RunRecord, Side, SyncError, TransferSnapshot, TransferStage, TransferTracker, TrashAdapter,
+    ValidatedPlan, execute_copies, execute_deletions, plan_store::now_unix_s, planned_copy_limit,
+    preflight_destinations, resolve_copy_concurrency, validate_copy_concurrency,
 };
 
-const MAX_ACTIVITY_ENTRIES: usize = 200;
-const GRAPH_WINDOW_SECS: usize = 60;
+/// Snapshots copy the whole activity list, which costs more than a tiny file.
+const PROGRESS_INTERVAL_MS: u64 = 100;
 
 /// Monotonic millisecond clock, injectable for deterministic transfer rate tests.
 pub trait MonotonicClock: Send + Sync {
@@ -45,44 +43,6 @@ impl MonotonicClock for SystemClock {
     fn now_ms(&self) -> u64 {
         self.origin.elapsed().as_millis() as u64
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct ActivityItem {
-    pub elapsed_ms: u64,
-    pub path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub full_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pair_id: Option<PairId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub side: Option<Side>,
-    pub action: String,
-    pub error: Option<String>,
-}
-
-/// Snapshot consumed by frame 09 (Transfer monitor), CLI JSONL and MCP job status.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct TransferSnapshot {
-    pub job_id: String,
-    pub phase: Phase,
-    pub paused: bool,
-    pub items_completed: u64,
-    pub items_total: u64,
-    pub bytes_completed: u64,
-    pub bytes_total: u64,
-    pub remaining_items: u64,
-    pub skipped_items: u64,
-    pub error_count: u64,
-    pub elapsed_active_ms: u64,
-    pub current_bytes_per_sec: u64,
-    pub eta_seconds: Option<u64>,
-    #[serde(default)]
-    pub effective_copy_limit: usize,
-    /// Bounded 60-second aggregate throughput history (bytes/sec per second, newest last).
-    pub samples_60s: Vec<u64>,
-    pub active_files: Vec<ActiveTransfer>,
-    pub recent_activity: Vec<ActivityItem>,
 }
 
 /// Thread-safe registry tracking live jobs within a server or desktop process
@@ -159,200 +119,102 @@ impl ActiveJobRegistry {
     }
 }
 
-/// Bounded aggregate + per-worker telemetry tracker with pause exclusion and
-/// stall-aware ETA calculation.
-pub struct TransferTracker {
-    job_id: String,
-    phase: Phase,
-    paused: bool,
-    pause_started_ms: Option<u64>,
-    paused_total_ms: u64,
-    start_ms: u64,
-    items_completed: u64,
-    items_total: u64,
-    bytes_completed: u64,
-    bytes_total: u64,
-    skipped_items: u64,
-    error_count: u64,
-    /// Per active-second bucket: (active_second, bytes_in_that_second)
-    buckets: VecDeque<(u64, u64)>,
-    active: BTreeMap<String, ActiveTransfer>,
-    recent: VecDeque<ActivityItem>,
+/// Coalesces ordinary updates and delivers every snapshot in order.
+struct Publisher<'a> {
+    job_id: &'a str,
+    tracker: Mutex<TransferTracker>,
+    clock: &'a dyn MonotonicClock,
+    cancel: &'a CancellationToken,
+    registry: Option<&'a ActiveJobRegistry>,
+    on_progress: &'a (dyn Fn(TransferSnapshot) + Send + Sync),
+    /// Held while delivering, so an older snapshot never follows a newer one.
+    last_ms: Mutex<Option<u64>>,
+    stopped: AtomicBool,
 }
 
-impl TransferTracker {
-    pub fn new(job_id: String, items_total: u64, bytes_total: u64, now_ms: u64) -> Self {
-        Self {
-            job_id,
-            phase: Phase::Transferring,
-            paused: false,
-            pause_started_ms: None,
-            paused_total_ms: 0,
-            start_ms: now_ms,
-            items_completed: 0,
-            items_total,
-            bytes_completed: 0,
-            bytes_total,
-            skipped_items: 0,
-            error_count: 0,
-            buckets: VecDeque::with_capacity(GRAPH_WINDOW_SECS + 1),
-            active: BTreeMap::new(),
-            recent: VecDeque::with_capacity(MAX_ACTIVITY_ENTRIES),
-        }
-    }
-
-    pub fn set_phase(&mut self, phase: Phase) {
-        self.phase = phase;
-    }
-
-    pub fn set_paused(&mut self, paused: bool, now_ms: u64) {
-        if paused && !self.paused {
-            self.paused = true;
-            self.pause_started_ms = Some(now_ms);
-        } else if !paused && self.paused {
-            if let Some(started) = self.pause_started_ms.take() {
-                self.paused_total_ms = self
-                    .paused_total_ms
-                    .saturating_add(now_ms.saturating_sub(started));
-            }
-            self.paused = false;
-        }
-    }
-
-    pub fn active_elapsed_ms(&self, now_ms: u64) -> u64 {
-        let total = now_ms.saturating_sub(self.start_ms);
-        let current_pause = self
-            .pause_started_ms
-            .map_or(0, |s| now_ms.saturating_sub(s));
-        total.saturating_sub(self.paused_total_ms.saturating_add(current_pause))
-    }
-
-    pub fn record_bytes(&mut self, key: &EntryKey, file_total: u64, delta: u64, now_ms: u64) {
-        self.bytes_completed = self.bytes_completed.saturating_add(delta);
-        let active_sec = self.active_elapsed_ms(now_ms) / 1000;
-        if let Some(last) = self.buckets.back_mut()
-            && last.0 == active_sec
-        {
-            last.1 = last.1.saturating_add(delta);
-        } else {
-            self.buckets.push_back((active_sec, delta));
-            while self.buckets.len() > GRAPH_WINDOW_SECS {
-                self.buckets.pop_front();
-            }
-        }
-        let id = format!("{}:{}", key.pair_id, key.relative_path.as_path().display());
-        let entry = self.active.entry(id).or_insert_with(|| ActiveTransfer {
-            key: key.clone(),
-            target: Side::Right,
-            bytes_copied: 0,
-            total_bytes: file_total,
-        });
-        entry.bytes_copied = entry.bytes_copied.saturating_add(delta).min(file_total);
-    }
-
-    pub fn finish_item(
-        &mut self,
-        key: &EntryKey,
-        action: &str,
-        skipped: bool,
-        error: Option<String>,
-        now_ms: u64,
-    ) {
-        self.finish_item_with_path(key, None, None, action, skipped, error, now_ms);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn finish_item_with_path(
-        &mut self,
-        key: &EntryKey,
-        side: Option<Side>,
-        full_path: Option<String>,
-        action: &str,
-        skipped: bool,
-        error: Option<String>,
-        now_ms: u64,
-    ) {
-        let id = format!("{}:{}", key.pair_id, key.relative_path.as_path().display());
-        self.active.remove(&id);
-        if skipped {
-            self.skipped_items += 1;
-        } else if error.is_some() {
-            self.error_count += 1;
-        } else {
-            self.items_completed += 1;
-        }
-        if self.recent.len() == MAX_ACTIVITY_ENTRIES {
-            self.recent.pop_back();
-        }
-        self.recent.push_front(ActivityItem {
-            elapsed_ms: self.active_elapsed_ms(now_ms),
-            path: key.relative_path.as_path().display().to_string(),
-            full_path,
-            pair_id: Some(key.pair_id),
-            side,
-            action: action.to_owned(),
-            error,
-        });
-    }
-
-    pub fn snapshot(&self, now_ms: u64) -> TransferSnapshot {
-        let elapsed_active_ms = self.active_elapsed_ms(now_ms);
-        let active_sec = elapsed_active_ms / 1000;
-        let window_start = active_sec.saturating_sub((GRAPH_WINDOW_SECS - 1) as u64);
-        let mut samples = vec![0u64; GRAPH_WINDOW_SECS];
-        for &(sec, bytes) in &self.buckets {
-            if sec >= window_start && sec <= active_sec {
-                let idx = (GRAPH_WINDOW_SECS - 1) - (active_sec - sec) as usize;
-                samples[idx] = bytes;
-            }
-        }
-
-        // Smooth throughput over the last 5 active seconds; stall (0 bytes in last
-        // 3 active seconds) plots 0 and suppresses misleading ETA.
-        let recent_3s: u64 = samples[GRAPH_WINDOW_SECS - 3..].iter().sum();
-        let current_bytes_per_sec = if self.paused || recent_3s == 0 {
-            0
-        } else {
-            let span = (active_sec + 1).clamp(1, 5);
-            let recent_sum: u64 = samples[GRAPH_WINDOW_SECS - span as usize..].iter().sum();
-            recent_sum / span
+impl Publisher<'_> {
+    fn event(&self, event: ActionEvent) {
+        let changed = {
+            let mut tracker = self.tracker.lock().unwrap();
+            let now = self.clock.now_ms();
+            let changed = self.sync_controls(&mut tracker, now);
+            tracker.apply(event, now);
+            changed
         };
-
-        let remaining_bytes = self.bytes_total.saturating_sub(self.bytes_completed);
-        let eta_seconds = if self.paused
-            || current_bytes_per_sec == 0
-            || elapsed_active_ms < 500
-            || remaining_bytes == 0
-        {
-            None
+        if changed {
+            self.publish_now();
         } else {
-            Some(remaining_bytes.div_ceil(current_bytes_per_sec))
-        };
-
-        let done = self.items_completed + self.skipped_items + self.error_count;
-        TransferSnapshot {
-            job_id: self.job_id.clone(),
-            phase: if self.paused {
-                Phase::Paused
-            } else {
-                self.phase
-            },
-            paused: self.paused,
-            items_completed: self.items_completed,
-            items_total: self.items_total,
-            bytes_completed: self.bytes_completed,
-            bytes_total: self.bytes_total,
-            remaining_items: self.items_total.saturating_sub(done),
-            skipped_items: self.skipped_items,
-            error_count: self.error_count,
-            elapsed_active_ms,
-            current_bytes_per_sec,
-            eta_seconds,
-            effective_copy_limit: 1,
-            samples_60s: samples,
-            active_files: self.active.values().cloned().collect(),
-            recent_activity: self.recent.iter().cloned().collect(),
+            self.publish_soon();
         }
+    }
+
+    fn change(&self, change: impl FnOnce(&mut TransferTracker, u64)) {
+        {
+            let mut tracker = self.tracker.lock().unwrap();
+            let now = self.clock.now_ms();
+            self.sync_controls(&mut tracker, now);
+            change(&mut tracker, now);
+        }
+        self.publish_now();
+    }
+
+    /// Match the user's pause and cancel requests. Returns whether they changed.
+    fn sync_controls(&self, tracker: &mut TransferTracker, now: u64) -> bool {
+        let paused = tracker.set_paused(self.cancel.is_settled(), now);
+        let cancelling = tracker.set_cancelling(self.cancel.is_cancelled());
+        paused || cancelling
+    }
+
+    fn publish_now(&self) {
+        self.deliver(&mut self.last_ms.lock().unwrap());
+    }
+
+    fn publish_soon(&self) {
+        // Another thread is already delivering. The ticker covers the rest.
+        let Ok(mut last) = self.last_ms.try_lock() else {
+            return;
+        };
+        let now = self.clock.now_ms();
+        if last.is_none_or(|at| now.saturating_sub(at) >= PROGRESS_INTERVAL_MS) {
+            self.deliver(&mut last);
+        }
+    }
+
+    fn deliver(&self, last: &mut Option<u64>) {
+        let now = self.clock.now_ms();
+        *last = Some(now);
+        let snapshot = self.tracker.lock().unwrap().snapshot(now);
+        if let Some(registry) = self.registry {
+            registry.update(self.job_id, snapshot.clone());
+        }
+        (self.on_progress)(snapshot);
+    }
+
+    /// Keeps time, stalls and pauses visible while no events arrive.
+    fn tick_until_stopped(&self) {
+        while !self.stopped.load(Ordering::Acquire) {
+            std::thread::park_timeout(Duration::from_millis(PROGRESS_INTERVAL_MS));
+            let (changed, paused) = {
+                let mut tracker = self.tracker.lock().unwrap();
+                let now = self.clock.now_ms();
+                let changed = self.sync_controls(&mut tracker, now);
+                (changed, tracker.is_paused())
+            };
+            if changed {
+                self.publish_now();
+            } else if !paused {
+                self.publish_soon();
+            }
+        }
+    }
+}
+
+struct StopTicker<'a>(&'a Publisher<'a>, std::thread::Thread);
+
+impl Drop for StopTicker<'_> {
+    fn drop(&mut self) {
+        self.0.stopped.store(true, Ordering::Release);
+        self.1.unpark();
     }
 }
 
@@ -366,6 +228,28 @@ pub struct ExecuteOptions {
     pub verify_after_copy: Option<bool>,
     pub now_unix_s: Option<i64>,
     pub filter_options: FilterOptions,
+}
+
+/// Copy settings after combining this run, the profile and the app settings.
+struct Tuning {
+    concurrency: CopyConcurrency,
+    batch_files: Option<usize>,
+}
+
+impl Tuning {
+    fn load(data_dir: &Path, options: &ExecuteOptions, plan: &Plan) -> Result<Self, SyncError> {
+        // These only affect speed, so unreadable settings must not stop a sync.
+        let app = PortableState::load_settings(data_dir).ok();
+        Ok(Self {
+            concurrency: resolve_copy_concurrency(
+                options.concurrency,
+                plan.profile.performance.copy_concurrency,
+                app.as_ref()
+                    .map_or(CopyConcurrency::Auto, |s| s.copy_concurrency),
+            )?,
+            batch_files: app.map(|s| s.batch_files),
+        })
+    }
 }
 
 /// Revalidate and execute an approved immutable plan under cross-process write
@@ -397,7 +281,9 @@ pub fn execute_plan(
                 format!("Plan {plan_id} expired. Run compare and create a new plan."),
             ));
         }
+        plan.check_recycling(trash)?;
         let _ = preflight_destinations(plan, copy_backend, &Default::default())?;
+        let tuning = Tuning::load(data_dir, options, plan)?;
         return Ok(RunRecord {
             schema_version: crate::SCHEMA_VERSION,
             job_id: next_job_id(start_s),
@@ -412,19 +298,14 @@ pub fn execute_plan(
             copied_files: Vec::new(),
             created_dirs: Vec::new(),
             trashed: Vec::new(),
+            recycling_confirmed: true,
             permanently_deleted: Vec::new(),
             skipped: Vec::new(),
             failed: Vec::new(),
             warnings: plan.warnings.clone(),
             bytes_copied: 0,
             dry_run: true,
-            effective_copy_limit: match options
-                .concurrency
-                .unwrap_or(plan.profile.performance.copy_concurrency)
-            {
-                CopyConcurrency::Auto => 1,
-                CopyConcurrency::Fixed(n) => n.get(),
-            },
+            effective_copy_limit: planned_copy_limit(plan, copy_backend, tuning.concurrency),
             created_files_count: 0,
             updated_files_count: 0,
             pair_roots: plan.profile.folders.clone(),
@@ -444,6 +325,7 @@ pub fn execute_plan(
                     original_intact: false,
                 })
                 .collect(),
+            timings: Default::default(),
         });
     }
 
@@ -496,17 +378,13 @@ pub fn execute_validated_plan(
     }
     let start_s = options.now_unix_s.unwrap_or_else(now_unix_s);
     let plan = &validated.plan;
+    // Refuse the whole run while nothing has changed, not after copying.
+    plan.check_recycling(trash)?;
     let job_id = next_job_id(start_s);
 
     let counts = plan.counts();
-    let total_ops = counts.total_changes() as u64;
-    let initial_limit = match options
-        .concurrency
-        .unwrap_or(plan.profile.performance.copy_concurrency)
-    {
-        CopyConcurrency::Auto => 1,
-        CopyConcurrency::Fixed(n) => n.get(),
-    };
+    let tuning = Tuning::load(data_dir, options, plan)?;
+    let initial_limit = planned_copy_limit(plan, copy_backend, tuning.concurrency);
     let mut record = RunRecord {
         schema_version: crate::SCHEMA_VERSION,
         job_id: job_id.clone(),
@@ -521,10 +399,11 @@ pub fn execute_validated_plan(
         copied_files: Vec::new(),
         created_dirs: Vec::new(),
         trashed: Vec::new(),
+        recycling_confirmed: true,
         permanently_deleted: Vec::new(),
         skipped: Vec::new(),
         failed: Vec::new(),
-        warnings: plan.warnings.clone(),
+        warnings: Vec::new(),
         bytes_copied: 0,
         dry_run: options.dry_run,
         effective_copy_limit: initial_limit,
@@ -532,11 +411,13 @@ pub fn execute_validated_plan(
         updated_files_count: 0,
         pair_roots: plan.profile.folders.clone(),
         issues: Vec::new(),
+        timings: Default::default(),
     };
 
     // Dry runs validate, preflight, emit summary and touch zero files or profile history.
     if options.dry_run {
         let _ = preflight_destinations(plan, copy_backend, &Default::default())?;
+        record.warnings.clone_from(&plan.warnings);
         record.state = JobState::Completed;
         record.completed_at_unix_s = Some(options.now_unix_s.unwrap_or_else(now_unix_s));
         record.outcome = RunOutcome::classify(false, 0, record.warnings.len());
@@ -547,21 +428,15 @@ pub fn execute_validated_plan(
     // Persist Running state BEFORE mutating destination files so crash recovery finds it.
     history.save_run(&record)?;
 
-    let tracker = Mutex::new(TransferTracker::new(
-        job_id.clone(),
-        total_ops,
-        plan.transfer_bytes,
-        clock.now_ms(),
-    ));
+    let mut tracker = TransferTracker::for_plan(job_id.clone(), plan, clock.now_ms());
+    tracker.set_copy_limit(initial_limit);
     if let Some(reg) = registry {
-        let mut init = tracker.lock().unwrap().snapshot(clock.now_ms());
-        init.effective_copy_limit = initial_limit;
         reg.register(
             job_id.clone(),
             plan.plan_id.clone(),
             start_s,
             cancel.clone(),
-            init,
+            tracker.snapshot(clock.now_ms()),
         );
     }
     struct RegistryGuard<'a>(Option<(&'a ActiveJobRegistry, String)>);
@@ -590,380 +465,283 @@ pub fn execute_validated_plan(
             key.relative_path.as_path().display().to_string()
         }
     };
-    let action_meta: BTreeMap<_, (Action, &'static str, Side)> = plan
+    let actions: HashMap<&EntryKey, Action> = plan
         .items
         .iter()
-        .map(|i| {
-            let (label, side) = match i.action {
-                cleansync_core::Action::Create { target } => ("Created", target),
-                cleansync_core::Action::Update { target } => ("Updated", target),
-                cleansync_core::Action::Delete { target, .. } => ("Deleted", target),
-                _ => ("Copied", Side::Right),
-            };
-            (i.expected.key.clone(), (i.action, label, side))
-        })
+        .map(|i| (&i.expected.key, i.action))
         .collect();
-    let expected_sizes: BTreeMap<_, u64> = plan
-        .items
-        .iter()
-        .filter_map(|i| {
-            let src = match i.action {
-                cleansync_core::Action::Create { target: Side::Left }
-                | cleansync_core::Action::Update { target: Side::Left } => &i.expected.right,
-                _ => &i.expected.left,
-            };
-            match src {
-                ScanOutcome::Present { state } => Some((i.expected.key.clone(), state.size_bytes)),
-                _ => None,
-            }
+    // Falls back to the planned side when an error does not name one.
+    let failed_side = |key: &EntryKey, err: &SyncError| {
+        let named = err.location.as_ref().and_then(|l| l.side);
+        named.unwrap_or(match actions.get(key) {
+            Some(
+                Action::Create { target }
+                | Action::Update { target }
+                | Action::Delete { target, .. },
+            ) => *target,
+            _ => Side::Right,
         })
-        .collect();
-    let streamed_done = Mutex::new(std::collections::HashSet::<EntryKey>::new());
-
+    };
     let copy_opts = CopyOptions {
         expected_volumes: Default::default(),
-        concurrency: options.concurrency,
+        concurrency: Some(tuning.concurrency),
         verify_after_copy: options.verify_after_copy,
+        batch_files: tuning.batch_files,
         ..CopyOptions::default()
     };
 
-    let expected_volumes = preflight_destinations(plan, copy_backend, &Default::default())?;
-    let copy_res = execute_copies(
-        plan,
-        copy_backend,
-        &CopyOptions {
-            expected_volumes: expected_volumes.clone(),
-            ..copy_opts
-        },
+    let publisher = Publisher {
+        job_id: &job_id,
+        tracker: Mutex::new(tracker),
+        clock,
         cancel,
-        |key, delta| {
-            let now = clock.now_ms();
-            let mut t = tracker.lock().unwrap();
-            t.set_paused(cancel.is_paused(), now);
-            let total = expected_sizes.get(key).copied().unwrap_or(delta);
-            t.record_bytes(key, total, delta, now);
-            let id = format!("{}:{}", key.pair_id, key.relative_path.as_path().display());
-            let reached_end = t
-                .active
-                .get(&id)
-                .is_some_and(|a| a.total_bytes > 0 && a.bytes_copied >= a.total_bytes);
-            if reached_end && streamed_done.lock().unwrap().insert(key.clone()) {
-                let (_, label, side) =
-                    action_meta
-                        .get(key)
-                        .copied()
-                        .unwrap_or((Action::Skip, "Copied", Side::Right));
-                let full = resolve_affected(key, side);
-                t.finish_item_with_path(key, Some(side), Some(full), label, false, None, now);
-            }
-            let mut snap = t.snapshot(now);
-            snap.effective_copy_limit = initial_limit;
-            drop(t);
-            if let Some(reg) = registry {
-                reg.update(&job_id, snap.clone());
-            }
-            on_progress(snap);
-        },
-    );
-
-    let mut cancelled = false;
-    let mut halted_pairs = std::collections::HashSet::new();
-
-    match copy_res {
-        Ok(copy_report) => {
-            let mut t = tracker.lock().unwrap();
-            let done_set = streamed_done.lock().unwrap();
-            for key in &copy_report.created_dirs {
-                let side = action_meta.get(key).map_or(Side::Right, |(_, _, s)| *s);
-                let full = resolve_affected(key, side);
-                t.finish_item_with_path(
-                    key,
-                    Some(side),
-                    Some(full),
-                    "Created",
-                    false,
-                    None,
-                    clock.now_ms(),
-                );
-            }
-            for key in &copy_report.copied_files {
-                let (act, label, side) = action_meta.get(key).copied().unwrap_or((
-                    Action::Create {
-                        target: Side::Right,
-                    },
-                    "Copied",
-                    Side::Right,
-                ));
-                match act {
-                    Action::Create { .. } => record.created_files_count += 1,
-                    Action::Update { .. } => record.updated_files_count += 1,
-                    _ => {}
-                }
-                if !done_set.contains(key) {
-                    let full = resolve_affected(key, side);
-                    t.finish_item_with_path(
-                        key,
-                        Some(side),
-                        Some(full),
-                        label,
-                        false,
-                        None,
-                        clock.now_ms(),
-                    );
-                }
-            }
-            for (key, side, warn) in &copy_report.metadata_warnings {
-                let (_, label, _) = action_meta.get(key).copied().unwrap_or((
-                    Action::Create { target: *side },
-                    "Created",
-                    *side,
-                ));
-                let full = resolve_affected(key, *side);
-                record.warnings.push(warn.clone());
-                record.issues.push(RunIssue {
-                    severity: IssueSeverity::Warning,
-                    operation: label.into(),
-                    pair_id: Some(key.pair_id),
-                    relative_path: Some(key.relative_path.clone()),
-                    side: Some(*side),
-                    resolved_path: Some(full),
-                    code: Some(warn.code),
-                    message: warn.message.clone(),
-                    recovery_hint: None,
-                    original_intact: false,
-                });
-            }
-            for (key, err) in &copy_report.failed {
-                let (act, _, side) = action_meta.get(key).copied().unwrap_or((
-                    Action::Update {
-                        target: Side::Right,
-                    },
-                    "Failed",
-                    Side::Right,
-                ));
-                let side = err.location.as_ref().and_then(|l| l.side).unwrap_or(side);
-                let full = resolve_affected(key, side);
-                let fail_op = match act {
-                    Action::Create { .. } => "Create failed",
-                    Action::Update { .. } => "Update failed",
-                    _ => "Copy failed",
-                };
-                let (hint, intact) = copy_failure_guidance(err);
-                t.finish_item_with_path(
-                    key,
-                    Some(side),
-                    Some(full.clone()),
-                    "Failed",
-                    false,
-                    Some(err.message.clone()),
-                    clock.now_ms(),
-                );
-                record.issues.push(RunIssue {
-                    severity: IssueSeverity::Error,
-                    operation: fail_op.into(),
-                    pair_id: Some(key.pair_id),
-                    relative_path: Some(key.relative_path.clone()),
-                    side: Some(side),
-                    resolved_path: Some(full),
-                    code: Some(err.code),
-                    message: err.message.clone(),
-                    recovery_hint: hint,
-                    original_intact: intact,
-                });
-            }
-            record.created_dirs = copy_report.created_dirs;
-            record.copied_files = copy_report.copied_files;
-            record.bytes_copied = copy_report.bytes_copied;
-            record.effective_copy_limit = copy_report.effective_limit;
-            record.skipped.extend(copy_report.skipped);
-            record.failed.extend(copy_report.failed);
-            halted_pairs = copy_report.halted_pairs;
-            let mut snap = t.snapshot(clock.now_ms());
-            snap.effective_copy_limit = copy_report.effective_limit;
-            drop(t);
-            if let Some(reg) = registry {
-                reg.update(&job_id, snap.clone());
-            }
-            on_progress(snap);
-        }
-        Err(err) if err.code == ErrorCode::Cancelled => {
-            cancelled = true;
-        }
-        Err(err) => {
-            record.state = JobState::Completed;
-            record.completed_at_unix_s = Some(options.now_unix_s.unwrap_or_else(now_unix_s));
-            record.outcome = RunOutcome::Error;
-            record.warnings.push(err.clone());
-            history.save_run(&record)?;
-            return Err(err);
-        }
-    }
-
-    if !cancelled && counts.delete > 0 {
-        let remove_res = execute_deletions(
+        registry,
+        on_progress: &on_progress,
+        last_ms: Mutex::new(None),
+        stopped: AtomicBool::new(false),
+    };
+    std::thread::scope(|scope| {
+        let ticker = scope.spawn(|| publisher.tick_until_stopped());
+        let _stop = StopTicker(&publisher, ticker.thread().clone());
+        publisher.publish_now();
+        let expected_volumes = preflight_destinations(plan, copy_backend, &Default::default())?;
+        let copy_start = Instant::now();
+        let copy_res = execute_copies(
             plan,
             copy_backend,
-            trash,
-            &RemoveOptions {
-                expected_volumes,
-                halted_pairs,
-                allow_permanent: options.allow_permanent
-                    || plan.profile.safety.deletion_policy == DeletionPolicy::Permanent
-                        && validated.approval.is_some(),
+            &CopyOptions {
+                expected_volumes: expected_volumes.clone(),
+                ..copy_opts
             },
             cancel,
+            |event| publisher.event(event),
         );
-        match remove_res {
-            Ok(rem) => {
-                let mut t = tracker.lock().unwrap();
-                for key in &rem.trashed {
-                    let side = action_meta.get(key).map_or(Side::Right, |(_, _, s)| *s);
-                    let full = resolve_affected(key, side);
-                    t.finish_item_with_path(
-                        key,
-                        Some(side),
-                        Some(full),
-                        "Deleted",
-                        false,
-                        None,
-                        clock.now_ms(),
-                    );
+
+        let mut cancelled;
+        let mut halted_pairs = std::collections::HashSet::new();
+
+        record.timings.copy_ms = copy_start.elapsed().as_millis() as u64;
+        match copy_res {
+            Ok(copy_report) => {
+                let steps = copy_report.timings;
+                record.timings.read_ms = steps.read_ms;
+                record.timings.write_ms = steps.write_ms;
+                record.timings.flush_ms = steps.flush_ms;
+                record.timings.rename_ms = steps.rename_ms;
+                for key in &copy_report.copied_files {
+                    match actions.get(key) {
+                        Some(Action::Create { .. }) => record.created_files_count += 1,
+                        Some(Action::Update { .. }) => record.updated_files_count += 1,
+                        _ => {}
+                    }
                 }
-                for key in &rem.permanently_deleted {
-                    let side = action_meta.get(key).map_or(Side::Right, |(_, _, s)| *s);
-                    let full = resolve_affected(key, side);
-                    t.finish_item_with_path(
-                        key,
-                        Some(side),
-                        Some(full),
-                        "Deleted",
-                        false,
-                        None,
-                        clock.now_ms(),
-                    );
+                for (key, side, warn) in &copy_report.metadata_warnings {
+                    let label = match actions.get(key) {
+                        Some(Action::Update { .. }) => "Updated",
+                        _ => "Created",
+                    };
+                    let full = resolve_affected(key, *side);
+                    record.warnings.push(warn.clone());
+                    record.issues.push(RunIssue {
+                        severity: IssueSeverity::Warning,
+                        operation: label.into(),
+                        pair_id: Some(key.pair_id),
+                        relative_path: Some(key.relative_path.clone()),
+                        side: Some(*side),
+                        resolved_path: Some(full),
+                        code: Some(warn.code),
+                        message: warn.message.clone(),
+                        recovery_hint: None,
+                        original_intact: false,
+                    });
                 }
-                for key in &rem.skipped {
-                    let side = action_meta.get(key).map_or(Side::Right, |(_, _, s)| *s);
+                for (key, err) in &copy_report.failed {
+                    let side = failed_side(key, err);
                     let full = resolve_affected(key, side);
-                    t.finish_item_with_path(
-                        key,
-                        Some(side),
-                        Some(full),
-                        "Deleted",
-                        true,
-                        None,
-                        clock.now_ms(),
-                    );
-                }
-                for (key, err) in &rem.failed {
-                    let side = err
-                        .location
-                        .as_ref()
-                        .and_then(|l| l.side)
-                        .or_else(|| action_meta.get(key).map(|(_, _, s)| *s))
-                        .unwrap_or(Side::Right);
-                    let full = resolve_affected(key, side);
-                    t.finish_item_with_path(
-                        key,
-                        Some(side),
-                        Some(full.clone()),
-                        "Failed",
-                        false,
-                        Some(err.message.clone()),
-                        clock.now_ms(),
-                    );
+                    let fail_op = match actions.get(key) {
+                        Some(Action::Create { .. }) => "Create failed",
+                        _ => "Update failed",
+                    };
+                    let (hint, intact) = copy_failure_guidance(err);
                     record.issues.push(RunIssue {
                         severity: IssueSeverity::Error,
-                        operation: "Delete failed".into(),
+                        operation: fail_op.into(),
                         pair_id: Some(key.pair_id),
                         relative_path: Some(key.relative_path.clone()),
                         side: Some(side),
                         resolved_path: Some(full),
                         code: Some(err.code),
                         message: err.message.clone(),
-                        recovery_hint: Some(
-                            "Check file permissions or Trash availability, then compare again."
-                                .into(),
-                        ),
-                        original_intact: false,
+                        recovery_hint: hint,
+                        original_intact: intact,
                     });
                 }
-                record.trashed = rem.trashed;
-                record.permanently_deleted = rem.permanently_deleted;
-                record.skipped.extend(rem.skipped);
-                record.failed.extend(rem.failed);
-                let snap = t.snapshot(clock.now_ms());
-                drop(t);
-                on_progress(snap);
+                record.created_dirs = copy_report.created_dirs;
+                record.copied_files = copy_report.copied_files;
+                record.bytes_copied = copy_report.bytes_copied;
+                record.effective_copy_limit = copy_report.effective_limit;
+                record.skipped.extend(copy_report.skipped);
+                record.failed.extend(copy_report.failed);
+                halted_pairs = copy_report.halted_pairs;
+                cancelled = copy_report.cancelled;
+                publisher
+                    .tracker
+                    .lock()
+                    .unwrap()
+                    .set_copy_limit(copy_report.effective_limit);
             }
             Err(err) if err.code == ErrorCode::Cancelled => {
                 cancelled = true;
             }
             Err(err) => {
-                record.warnings.push(err);
+                record.state = JobState::Completed;
+                record.completed_at_unix_s = Some(options.now_unix_s.unwrap_or_else(now_unix_s));
+                record.outcome = RunOutcome::Error;
+                record.warnings.push(err.clone());
+                history.save_run(&record)?;
+                return Err(err);
             }
         }
-    }
 
-    // Record skipped/conflict plan items for complete reporting.
-    for item in &plan.items {
-        if matches!(item.action, Action::Conflict) {
-            record.skipped.push(item.expected.key.clone());
-        }
-    }
-
-    // Add plan-level warnings (without a specific file) to structured issues.
-    for warn in &plan.warnings {
-        let (pair_id, side, relative_path) = match &warn.location {
-            Some(loc) => (Some(loc.pair_id), loc.side, loc.relative_path.clone()),
-            None => (None, None, None),
-        };
-        let resolved_path = match (pair_id, &relative_path) {
-            (Some(pid), Some(rel)) => Some(resolve_affected(
-                &EntryKey {
-                    pair_id: pid,
-                    relative_path: rel.clone(),
+        if !cancelled && counts.delete > 0 {
+            publisher.change(|t, now| t.set_stage(TransferStage::Deleting, now));
+            let delete_start = Instant::now();
+            let remove_res = execute_deletions(
+                plan,
+                copy_backend,
+                trash,
+                &RemoveOptions {
+                    expected_volumes,
+                    halted_pairs,
+                    allow_permanent: options.allow_permanent
+                        || plan.profile.safety.deletion_policy == DeletionPolicy::Permanent
+                            && validated.approval.is_some(),
                 },
-                side.unwrap_or(Side::Right),
-            )),
-            _ => None,
-        };
-        record.issues.push(RunIssue {
-            severity: IssueSeverity::Warning,
-            operation: if relative_path.is_some() {
-                "Warning".into()
-            } else {
-                "Run".into()
-            },
-            pair_id,
-            relative_path,
-            side,
-            resolved_path,
-            code: Some(warn.code),
-            message: warn.message.clone(),
-            recovery_hint: None,
-            original_intact: false,
-        });
-    }
-    // Sort structured issues with Errors strictly first, then Warnings.
-    record.issues.sort_by_key(|i| i.severity);
+                cancel,
+                |event| publisher.event(event),
+            );
+            record.timings.delete_ms = delete_start.elapsed().as_millis() as u64;
+            match remove_res {
+                Ok(rem) => {
+                    cancelled = rem.cancelled;
+                    // An unexpected permanent deletion is both a removal and a failure.
+                    let removed: std::collections::HashSet<&EntryKey> =
+                        rem.permanently_deleted.iter().collect();
+                    let lost: std::collections::HashSet<&EntryKey> = rem
+                        .failed
+                        .iter()
+                        .map(|(k, _)| k)
+                        .filter(|k| removed.contains(k))
+                        .collect();
+                    for (key, err) in &rem.failed {
+                        let side = failed_side(key, err);
+                        let full = resolve_affected(key, side);
+                        let was_lost = lost.contains(key);
+                        record.issues.push(RunIssue {
+                            severity: IssueSeverity::Error,
+                            operation: if was_lost {
+                                "Permanently deleted"
+                            } else {
+                                "Delete failed"
+                            }
+                            .into(),
+                            pair_id: Some(key.pair_id),
+                            relative_path: Some(key.relative_path.clone()),
+                            side: Some(side),
+                            resolved_path: Some(full),
+                            code: Some(err.code),
+                            message: err.message.clone(),
+                            recovery_hint: (!was_lost).then(|| {
+                                "Check file permissions or Trash availability, then compare again."
+                                    .into()
+                            }),
+                            original_intact: false,
+                        });
+                    }
+                    record.trashed = rem.trashed;
+                    record.permanently_deleted = rem.permanently_deleted;
+                    record.skipped.extend(rem.skipped);
+                    record.failed.extend(rem.failed);
+                }
+                Err(err) if err.code == ErrorCode::Cancelled => {
+                    cancelled = true;
+                }
+                Err(err) => {
+                    record.warnings.push(err);
+                }
+            }
+        }
 
-    let finish_s = options.now_unix_s.unwrap_or_else(now_unix_s);
-    record.completed_at_unix_s = Some(finish_s);
-    record.state = if cancelled {
-        JobState::Cancelled
-    } else {
-        JobState::Completed
-    };
-    let error_total = record.failed.len().max(record.error_issue_count());
-    let warning_total = record.warnings.len().max(record.warning_issue_count());
-    record.outcome = RunOutcome::classify(cancelled, error_total, warning_total);
-    history.save_run(&record)?;
-    if plan.profile.mode == crate::SyncMode::TwoWay && !record.dry_run {
-        let baselines = crate::BaselineStore::open(data_dir)?;
-        baselines.advance_from_execution(plan, &record, finish_s)?;
-    }
-    Ok(record)
+        // Everything below finishes quickly and must not be cut short.
+        publisher.change(|t, now| {
+            t.set_stage(TransferStage::Finalizing, now);
+            t.set_step(OperationKind::SavingHistory);
+        });
+
+        // Record skipped/conflict plan items for complete reporting.
+        for item in &plan.items {
+            if matches!(item.action, Action::Conflict) {
+                record.skipped.push(item.expected.key.clone());
+            }
+        }
+
+        // Merge plan notices only once actual removal outcomes are known.
+        for warn in &plan.warnings {
+            record.warnings.push(warn.clone());
+            let (pair_id, side, relative_path) = match &warn.location {
+                Some(loc) => (Some(loc.pair_id), loc.side, loc.relative_path.clone()),
+                None => (None, None, None),
+            };
+            let resolved_path = match (pair_id, &relative_path) {
+                (Some(pid), Some(rel)) => Some(resolve_affected(
+                    &EntryKey {
+                        pair_id: pid,
+                        relative_path: rel.clone(),
+                    },
+                    side.unwrap_or(Side::Right),
+                )),
+                _ => None,
+            };
+            record.issues.push(RunIssue {
+                severity: IssueSeverity::Warning,
+                operation: if relative_path.is_some() {
+                    "Warning".into()
+                } else {
+                    "Run".into()
+                },
+                pair_id,
+                relative_path,
+                side,
+                resolved_path,
+                code: Some(warn.code),
+                message: warn.message.clone(),
+                recovery_hint: None,
+                original_intact: false,
+            });
+        }
+        record.normalize_deletion_notices();
+        // Sort structured issues with Errors strictly first, then Warnings.
+        record.issues.sort_by_key(|i| i.severity);
+
+        let finish_s = options.now_unix_s.unwrap_or_else(now_unix_s);
+        record.completed_at_unix_s = Some(finish_s);
+        record.state = if cancelled {
+            JobState::Cancelled
+        } else {
+            JobState::Completed
+        };
+        let error_total = record.failed.len().max(record.error_issue_count());
+        let warning_total = record.warnings.len().max(record.warning_issue_count());
+        record.outcome = RunOutcome::classify(cancelled, error_total, warning_total);
+        history.save_run(&record)?;
+        if plan.profile.mode == crate::SyncMode::TwoWay && !record.dry_run {
+            publisher.change(|t, _| t.set_step(OperationKind::UpdatingBaseline));
+            let baselines = crate::BaselineStore::open(data_dir)?;
+            baselines.advance_from_execution(plan, &record, finish_s)?;
+        }
+        publisher.change(|t, _| t.complete());
+        Ok(record)
+    })
 }
 
 fn copy_failure_guidance(err: &SyncError) -> (Option<String>, bool) {
@@ -982,6 +760,11 @@ fn copy_failure_guidance(err: &SyncError) -> (Option<String>, bool) {
         ),
         ErrorCode::PathUnavailable => (
             Some("Reconnect the source or destination volume, then compare again.".into()),
+            false,
+        ),
+        // The new file replaced the old one, but saving it was not confirmed.
+        ErrorCode::PartialCompletion => (
+            Some("Check the drive connection, then compare again.".into()),
             false,
         ),
         _ => (

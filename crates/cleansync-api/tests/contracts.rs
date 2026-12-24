@@ -238,6 +238,7 @@ fn progress_identifies_each_active_copy() {
             target: Side::Right,
             bytes_copied: 16,
             total_bytes: 64,
+            bytes_per_second: None,
         }],
     };
     let decoded = round_trip(&progress);

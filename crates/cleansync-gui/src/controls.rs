@@ -37,6 +37,8 @@ pub enum Icon {
     Success,
     Error,
     Dash,
+    Pause,
+    Play,
 }
 
 impl Icon {
@@ -191,6 +193,11 @@ impl Icon {
                 }
             }
             Self::Dash => line(&[(3., 8.), (13., 8.)]),
+            Self::Pause => {
+                line(&[(5., 2.), (5., 14.)]);
+                line(&[(11., 2.), (11., 14.)]);
+            }
+            Self::Play => line(&[(4., 2.), (13., 8.), (4., 14.), (4., 2.)]),
             Self::Equal => {
                 line(&[(2., 6.), (14., 6.)]);
                 line(&[(2., 10.), (14., 10.)]);

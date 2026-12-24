@@ -100,8 +100,11 @@ pub struct ExecutionResult {
     pub effective_copy_limit: usize,
     pub created_dirs: usize,
     pub copied_files: usize,
+    /// Entries confirmed in the Recycle Bin or Trash.
     pub trashed: usize,
     pub permanently_deleted: usize,
+    /// Entries an older version removed without confirming they were recycled.
+    pub removed_unverified: usize,
     pub skipped: usize,
     pub failed_count: usize,
     pub bytes_copied: u64,
@@ -114,6 +117,7 @@ pub struct ExecutionResult {
 impl From<RunRecord> for ExecutionResult {
     fn from(r: RunRecord) -> Self {
         let issues = r.effective_issues();
+        let (trashed, removed_unverified) = (r.confirmed_recycled(), r.unverified_removals());
         let failed: Vec<FailedItem> = r
             .failed
             .into_iter()
@@ -135,8 +139,9 @@ impl From<RunRecord> for ExecutionResult {
             effective_copy_limit: r.effective_copy_limit,
             created_dirs: r.created_dirs.len(),
             copied_files: r.copied_files.len(),
-            trashed: r.trashed.len(),
+            trashed,
             permanently_deleted: r.permanently_deleted.len(),
+            removed_unverified,
             skipped: r.skipped.len(),
             failed_count,
             bytes_copied: r.bytes_copied,
@@ -161,8 +166,11 @@ pub struct JobStatusResult {
     pub effective_copy_limit: usize,
     pub created_dirs: usize,
     pub copied_files: usize,
+    /// Entries confirmed in the Recycle Bin or Trash.
     pub trashed: usize,
     pub permanently_deleted: usize,
+    /// Entries an older version removed without confirming they were recycled.
+    pub removed_unverified: usize,
     pub skipped: usize,
     pub failed_count: usize,
     pub bytes_copied: u64,
@@ -385,10 +393,11 @@ impl JobStatusInput {
                 started_at_unix_s: started_at,
                 completed_at_unix_s: None,
                 effective_copy_limit: snap.effective_copy_limit,
-                created_dirs: 0,
-                copied_files: snap.items_completed as usize,
-                trashed: 0,
-                permanently_deleted: 0,
+                created_dirs: snap.totals.folders_created as usize,
+                copied_files: (snap.totals.files_created + snap.totals.files_updated) as usize,
+                trashed: snap.totals.recycled as usize,
+                permanently_deleted: snap.totals.permanently_deleted as usize,
+                removed_unverified: 0,
                 skipped: snap.skipped_items as usize,
                 failed_count: snap.error_count as usize,
                 bytes_copied: snap.bytes_completed,
@@ -400,6 +409,7 @@ impl JobStatusInput {
         let history = HistoryStore::open(data_dir)?;
         let r = history.load_run(&self.job_id)?;
         let issues = r.effective_issues();
+        let (trashed, removed_unverified) = (r.confirmed_recycled(), r.unverified_removals());
         Ok(JobStatusResult {
             schema_version: SCHEMA_VERSION,
             job_id: r.job_id,
@@ -412,8 +422,9 @@ impl JobStatusInput {
             effective_copy_limit: r.effective_copy_limit,
             created_dirs: r.created_dirs.len(),
             copied_files: r.copied_files.len(),
-            trashed: r.trashed.len(),
+            trashed,
             permanently_deleted: r.permanently_deleted.len(),
+            removed_unverified,
             skipped: r.skipped.len(),
             failed_count: r.failed.len(),
             bytes_copied: r.bytes_copied,

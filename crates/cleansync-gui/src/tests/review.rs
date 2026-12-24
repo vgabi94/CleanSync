@@ -143,6 +143,95 @@ fn all_review_tabs_preserve_preview_and_expose_real_details_in_both_layouts() {
 }
 
 #[test]
+fn duplicate_moves_and_type_conflicts_match_the_approval_plan() {
+    let (ctx, mut app, tree) = setup();
+    let source = tree.path().join("source");
+    let target = tree.path().join("target");
+    fs::create_dir_all(source.join("collision/sub")).unwrap();
+    fs::create_dir_all(&target).unwrap();
+    fs::write(source.join("collision/sub/child.txt"), "child").unwrap();
+    fs::write(target.join("collision"), "file").unwrap();
+    fs::write(source.join("unrelated.txt"), "ordinary copy").unwrap();
+    for name in ["a", "b"] {
+        fs::write(source.join(format!("new-{name}")), "duplicate").unwrap();
+        fs::write(target.join(format!("old-{name}")), "duplicate").unwrap();
+    }
+    app.preview.pairs[0].source = "source".into();
+    app.preview.pairs[0].destination = "target".into();
+    app.preview.custom_rules.destination_only = cleansync_api::CustomAction::DeleteRight;
+
+    for mode in [SyncMode::Mirror, SyncMode::Custom] {
+        app.preview.mode = mode;
+        app.start_scan(&ctx, Default::default());
+        finish(&ctx, &mut app);
+        // A type collision stops descent, so only the parent is compared.
+        let mut expected = vec!["collision"];
+        if mode == SyncMode::Custom {
+            expected.extend(["new-a", "new-b", "old-a", "old-b"]);
+        }
+        assert_eq!(paths(&app, Tab::Conflicts), expected);
+        assert_eq!(app.preview.totals().conflicts, expected.len());
+        assert_eq!(
+            app.preview.totals().deletes,
+            if mode == SyncMode::Mirror { 2 } else { 0 }
+        );
+        app.preview.tab = Tab::Conflicts;
+        if mode == SyncMode::Custom {
+            click(&ctx, &mut app, 1120., "Resolve new-a", 0);
+            assert!(
+                matches!(&app.dialog, Some(Dialog::Conflict(d)) if d.problem.contains("rename"))
+            );
+            click(&ctx, &mut app, 1120., "Cancel", 0);
+        }
+        app.open_confirm_sync();
+        let Some(Dialog::ConfirmSync(draft)) = &app.dialog else {
+            panic!("missing approval dialog")
+        };
+        let planned: Vec<_> = draft
+            .plan
+            .items
+            .iter()
+            .filter(|item| item.action == cleansync_api::Action::Conflict)
+            .map(|item| item.expected.key.relative_path.as_path().to_str().unwrap())
+            .collect();
+        assert_eq!(planned, expected);
+        assert_eq!(draft.deletions.len(), app.preview.totals().deletes);
+        click(&ctx, &mut app, 1120., "Cancel", 0);
+    }
+}
+
+#[test]
+fn custom_folder_conflicts_include_all_blocked_descendants() {
+    let (ctx, mut app, tree) = setup();
+    fs::create_dir_all(tree.path().join("source/folder/sub")).unwrap();
+    fs::write(tree.path().join("source/folder/sub/file.txt"), "child").unwrap();
+    fs::create_dir(tree.path().join("target")).unwrap();
+    app.preview.pairs[0].source = "source".into();
+    app.preview.pairs[0].destination = "target".into();
+    app.preview.mode = SyncMode::Custom;
+    app.preview.custom_rules.source_only = cleansync_api::CustomAction::Conflict;
+    app.start_scan(&ctx, Default::default());
+    finish(&ctx, &mut app);
+    assert_eq!(
+        paths(&app, Tab::Conflicts),
+        ["folder", "folder/sub", "folder/sub/file.txt"]
+    );
+    assert_eq!(app.preview.totals().conflicts, 3);
+    let plan = app
+        .preview
+        .scan
+        .as_ref()
+        .unwrap()
+        .build_plan(Default::default())
+        .unwrap();
+    assert_eq!(plan.counts().conflict, 3);
+    app.preview.tab = Tab::Conflicts;
+    click(&ctx, &mut app, 1120., "Resolve folder/sub/file.txt", 0);
+    assert!(matches!(&app.dialog, Some(Dialog::Conflict(d))
+        if d.problem.contains("Parent folder") && !d.can_replace_dest && !d.can_replace_source));
+}
+
+#[test]
 fn sorting_search_and_action_filter_leave_the_comparison_intact() {
     let (ctx, mut app) = desktop();
     let before = app.preview.totals();
@@ -235,7 +324,7 @@ fn deep_trees_share_keyboard_expansion_across_columns_and_tabs() {
 }
 
 #[test]
-fn multi_pair_grouping_hides_ignored_only_folders_and_supports_keyboard_tooltips() {
+fn multi_pair_grouping_hides_ignored_only_folders_and_supports_keyboard_steps() {
     let (ctx, mut app, tree) = setup();
     let root = tree.path();
     fs::create_dir_all(root.join("p1/src/only-ignored")).unwrap();
@@ -359,6 +448,46 @@ fn multi_pair_grouping_hides_ignored_only_folders_and_supports_keyboard_tooltips
         Some("Move destination to Trash · old.txt")
     );
     assert_eq!(app.preview.totals(), totals);
+
+    // Resting the pointer on a row opens nothing in any tab.
+    ctx.all_styles_mut(|style| {
+        style.interaction.tooltip_delay = 0.;
+        style.interaction.show_tooltips_only_when_still = false;
+    });
+    let has_tooltip = |app: &mut Desktop, x: f32, y: f32| {
+        let at = egui::pos2(x, y);
+        let _ = window(&ctx, app, 1120., 660., 1., vec![Event::PointerMoved(at)]);
+        let _ = settle(app);
+        ctx.memory(|m| {
+            let layers = m.areas().visible_layer_ids();
+            layers.iter().any(|l| l.order == egui::Order::Tooltip)
+        })
+    };
+    for tab in [Tab::Changes, Tab::All, Tab::Conflicts, Tab::Ignored] {
+        app.preview.tab = tab;
+        indexed(&ctx, &mut app);
+        let nodes = settle(&mut app)
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes;
+        let header = nodes
+            .iter()
+            .find(|(_, n)| n.label().is_some_and(|l| l.starts_with("Sort ")))
+            .unwrap()
+            .1
+            .bounds()
+            .unwrap();
+        let below = header.y1 as f32;
+        // The header still has one, so this check can see tooltips.
+        assert!(has_tooltip(&mut app, header.x0 as f32 + 20., below - 18.));
+        for row in 0..7 {
+            for x in [380., 560., 700., 745., 900., 1050.] {
+                let y = below + 13. + row as f32 * 26.;
+                assert!(!has_tooltip(&mut app, x, y), "{tab:?} at {x}, {y}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -494,16 +623,34 @@ fn profiles_settings_history_and_overdue_boundary_persist_across_restart() {
     fs::create_dir_all(&dst).unwrap();
     fs::write(src.join("item.txt"), "payload").unwrap();
 
-    // 1. Frame 13 Settings: persist Copies per device = 4 and verify across restart!
+    // 1. Frame 13 Settings saves its own fields and leaves tuning set elsewhere alone.
+    let state = app.state.as_ref().unwrap();
+    state.config_set("copy_concurrency", "4").unwrap();
+    state.config_set("batch_files", "200").unwrap();
     click(&ctx, &mut app, 1120., "Settings", 0);
-    app.settings_draft.custom_mode = false;
-    app.settings_draft.copy_concurrency =
-        cleansync_api::CopyConcurrency::Fixed(std::num::NonZeroUsize::new(4).unwrap());
-    click(&ctx, &mut app, 1120., "Done", 0);
+    let nodes = window(&ctx, &mut app, 1120., 660., 1., vec![])
+        .platform_output
+        .accesskit_update
+        .unwrap()
+        .nodes;
+    for gone in ["Copies per device", "Files per batch"] {
+        let shown = |n: &str| n == gone;
+        assert!(
+            !nodes
+                .iter()
+                .any(|(_, n)| n.label().is_some_and(shown) || n.value().is_some_and(shown)),
+            "{gone} is still in Settings"
+        );
+    }
+    app.settings_draft.check_for_updates_on_startup = false;
+    click(&ctx, &mut app, 1120., "Save", 0);
+    assert!(app.dialog.is_none());
     let (reopened_state, _) = PortableState::open(root.into()).unwrap();
+    assert!(!reopened_state.settings.check_for_updates_on_startup);
+    assert_eq!(reopened_state.settings.batch_files, 200);
     assert_eq!(
         reopened_state.settings.copy_concurrency,
-        cleansync_api::CopyConcurrency::Fixed(std::num::NonZeroUsize::new(4).unwrap())
+        cleansync_api::CopyConcurrency::Fixed(4.try_into().unwrap())
     );
 
     // 2. Edit & persist profile in Frame 02, then run Compare + Synchronize.
@@ -713,7 +860,7 @@ fn update_checks_respect_opt_out_quiet_offline_manual_inline_and_not_now_dismiss
     app2.state
         .as_mut()
         .unwrap()
-        .save_general_settings(true, false, cleansync_api::CopyConcurrency::Auto)
+        .save_general_settings(true, false)
         .unwrap();
     let (reopened, _lock) = PortableState::open(tmp2.path().to_path_buf()).unwrap();
     let mut app2 = Desktop::new(Ok(reopened));
@@ -984,7 +1131,7 @@ fn n30_design_resize_themes_dpi_unicode_and_accessibility_acceptance() {
         let _ = window(&ctx, &mut app, 760., 560., scale, vec![]);
         let out = window(&ctx, &mut app, 760., 560., scale, vec![]);
         let nodes = out.platform_output.accesskit_update.unwrap().nodes;
-        assert!(nodes.iter().any(|(_, n)| n.label() == Some("Done")));
+        assert!(nodes.iter().any(|(_, n)| n.label() == Some("Save")));
         assert!(nodes.iter().any(|(_, n)| n.label() == Some("Cancel")));
 
         // Synchronization + Custom rules (Frame 04 — tall dialog!)
@@ -1005,6 +1152,7 @@ fn n30_design_resize_themes_dpi_unicode_and_accessibility_acceptance() {
 
         // Confirm Sync (Frame 01)
         app.dialog = Some(Dialog::ConfirmSync(dialogs::ConfirmDraft {
+            recycling_blocked: None,
             action_digest: sample_plan.action_digest(),
             plan: sample_plan.clone(),
             deletions: vec![("old.txt".into(), "4.0 KiB".into())],
@@ -1027,149 +1175,45 @@ fn n30_design_resize_themes_dpi_unicode_and_accessibility_acceptance() {
         assert!(nodes.iter().any(|(_, n)| n.label() == Some("Not now")));
     }
 
-    // 3. Regression check for Frame 09 Transfer monitor with multiple very long active file paths
-    // and recent activity: panes must stack vertically and remain strictly within viewport width!
-    let pair_id = cleansync_api::FolderPair::new("a", "b").id;
-    let long_a = "AlexandriaScrolls/themes/congo/exampleSite/content/docs/homepage-layout/index.md";
-    let long_b =
-        "AlexandriaScrolls/themes/congo/exampleSite/content/docs/homepage-layout/index.zh-Hans.md";
-    let snap = cleansync_api::TransferSnapshot {
-        job_id: "job_layout_test".into(),
-        phase: cleansync_api::Phase::Transferring,
-        paused: false,
-        items_completed: 12,
-        items_total: 100,
-        bytes_completed: 4_000_000,
-        bytes_total: 20_000_000,
-        remaining_items: 88,
-        skipped_items: 0,
-        error_count: 0,
-        elapsed_active_ms: 5000,
-        current_bytes_per_sec: 800_000,
-        eta_seconds: Some(20),
-        effective_copy_limit: 4,
-        samples_60s: vec![800_000; 60],
-        active_files: vec![
-            cleansync_api::ActiveTransfer {
-                key: cleansync_api::EntryKey {
-                    pair_id,
-                    relative_path: cleansync_api::RelativePath::try_from(long_a.to_owned())
-                        .unwrap(),
-                },
-                target: cleansync_api::Side::Right,
-                bytes_copied: 500,
-                total_bytes: 1000,
-            },
-            cleansync_api::ActiveTransfer {
-                key: cleansync_api::EntryKey {
-                    pair_id,
-                    relative_path: cleansync_api::RelativePath::try_from(long_b.to_owned())
-                        .unwrap(),
-                },
-                target: cleansync_api::Side::Right,
-                bytes_copied: 750,
-                total_bytes: 1000,
-            },
-        ],
-        recent_activity: vec![cleansync_api::ActivityItem {
-            elapsed_ms: 4000,
-            path: long_a.to_owned(),
-            full_path: Some(format!("E:/Backups/{long_a}")),
-            pair_id: Some(pair_id),
-            side: Some(cleansync_api::Side::Right),
-            action: "Updated".into(),
-            error: None,
-        }],
-    };
-    app.dialog = Some(Dialog::Transferring(transfer::TransferJob {
-        profile_name: "VeryLongProfileName".into(),
-        plan_id: "plan_test".into(),
-        source_label: "D:\\Projects\\VeryLongSourceFolderPath\\Subfolder".into(),
-        dest_label: "E:\\Backups\\VeryLongDestinationFolderPath\\Subfolder".into(),
-        token: cleansync_api::CancellationToken::default(),
-        worker: None,
-        snapshot: std::sync::Arc::new(std::sync::Mutex::new(snap)),
-        started: std::time::Instant::now(),
+    // A long deletion list should scroll inside a wide, height-limited review.
+    app.dialog = Some(Dialog::ConfirmSync(dialogs::ConfirmDraft {
+        recycling_blocked: None,
+        action_digest: sample_plan.action_digest(),
+        plan: sample_plan,
+        deletions: (0..100)
+            .map(|i| {
+                (
+                    format!("Pair 2 · utility/cache/file-{i}.pyc"),
+                    "343 B".into(),
+                )
+            })
+            .collect(),
     }));
-    for (w, h) in [(1120., 660.), (760., 560.)] {
-        let _ = window(&ctx, &mut app, w, h, 1.0, vec![]);
-        let out = window(&ctx, &mut app, w, h, 1.0, vec![]);
+    for (w, h) in [(1440., 1080.), (600., 460.)] {
+        let _ = window(&ctx, &mut app, w, h, 1., vec![]);
+        let out = window(&ctx, &mut app, w, h, 1., vec![]);
         let nodes = out.platform_output.accesskit_update.unwrap().nodes;
-        let pause = nodes
-            .iter()
-            .find(|(_, n)| n.label() == Some("Pause"))
-            .expect("Pause button visible in Transfer monitor");
-        let cancel = nodes
-            .iter()
-            .find(|(_, n)| n.label() == Some("Cancel"))
-            .expect("Cancel button visible in Transfer monitor");
-        for btn in [pause, cancel] {
-            let b = btn.1.bounds().unwrap();
-            assert!(
-                b.x0 >= 0.0 && b.x1 <= w as f64 + 2.0 && b.y1 <= h as f64 + 2.0,
-                "Transfer button {:?} outside {w}x{h}: {b:?}",
-                btn.1.label()
-            );
-        }
-        // Verify the two active file labels stack vertically (second is strictly below first)
-        // and stay strictly within the left pane width!
-        let a_node = nodes
-            .iter()
-            .find(|(_, n)| n.value().is_some_and(|v| v.contains("index.md")))
-            .expect("first active file rendered");
-        let b_node = nodes
-            .iter()
-            .find(|(_, n)| n.value().is_some_and(|v| v.contains("index.zh-Hans.md")))
-            .expect("second active file rendered");
-        let ba = a_node.1.bounds().unwrap();
-        let bb = b_node.1.bounds().unwrap();
-        assert!(
-            bb.y0 > ba.y0,
-            "active files must stack vertically, got a={ba:?} b={bb:?}"
-        );
-        assert!(
-            ba.x1 <= w as f64 && bb.x1 <= w as f64,
-            "active files must stay inside viewport {w}: a={ba:?} b={bb:?}"
-        );
-        // Verify the footer ("88 files remaining") stays at the exact same Y coordinate
-        // even when active_files transitions from 2 items to 0 items (zero layout bounce)
-        // and no "Preparing next file" placeholder appears.
-        let rem_with_files = nodes
-            .iter()
-            .find(|(_, n)| n.value() == Some("88 files remaining"))
-            .expect("remaining label visible")
-            .1
-            .bounds()
-            .unwrap();
-        let snap_arc = match &app.dialog {
-            Some(Dialog::Transferring(job)) => Some(std::sync::Arc::clone(&job.snapshot)),
-            _ => None,
-        };
-        if let Some(snap_arc) = snap_arc {
-            let saved = std::mem::take(&mut snap_arc.lock().unwrap().active_files);
-            let _ = window(&ctx, &mut app, w, h, 1.0, vec![]);
-            let out_empty = window(&ctx, &mut app, w, h, 1.0, vec![]);
-            let nodes_empty = out_empty.platform_output.accesskit_update.unwrap().nodes;
-            assert!(
-                !nodes_empty
-                    .iter()
-                    .any(|(_, n)| n.value().is_some_and(|v| v.contains("Preparing"))),
-                "no Preparing placeholder allowed"
-            );
-            let rem_empty = nodes_empty
+        let bounds = |text: &str| {
+            nodes
                 .iter()
-                .find(|(_, n)| n.value() == Some("88 files remaining"))
-                .expect("remaining label still visible")
+                .rev()
+                .find(|(_, n)| n.label() == Some(text) || n.value() == Some(text))
+                .unwrap_or_else(|| panic!("missing {text}"))
                 .1
                 .bounds()
-                .unwrap();
-            assert!(
-                (rem_with_files.y0 - rem_empty.y0).abs() < 1.0,
-                "footer moved vertically when active_files cleared: {rem_with_files:?} vs {rem_empty:?}"
-            );
-            snap_arc.lock().unwrap().active_files = saved;
-        }
+                .unwrap()
+        };
+        let title = bounds("Review Two-way changes");
+        let cancel = bounds("Cancel");
+        let sync = bounds("Synchronize");
+        let span = sync.x1 - title.x0;
+        let expected_inner_width = (f64::from(w) - 32.).min(720.) - 46.;
+        assert!((span - expected_inner_width).abs() < 5.);
+        assert!(title.y0 >= 0. && sync.y1 <= f64::from(h));
+        assert!(sync.y1 - title.y0 < 480.);
+        assert!((cancel.y0 - sync.y0).abs() < 1.);
     }
+
     app.dialog = None;
 }
 
@@ -1486,13 +1530,40 @@ fn n34_ignored_and_filters_bypass_workflow_end_to_end() {
     assert_eq!(app.preview.totals().ignored, 3);
     assert_eq!(app.preview.totals().new, 1); // .gitignore only
 
-    // 2. Open Ignored tab (desktop + compact): pruned folder opens Frame 07 (Close only, no bypass!).
+    // 2. Open Ignored tab (desktop + compact): ignored folder target/ now supports Bypass rule!
     click(&ctx, &mut app, 760., "Ignored 3", 0);
     click(&ctx, &mut app, 760., "Explain ignored path target", 0);
     assert!(
-        matches!(&app.dialog, Some(Dialog::Ignored(info)) if info.bypass.is_none() && info.is_dir)
+        matches!(&app.dialog, Some(Dialog::Ignored(info)) if info.bypass.is_some() && info.is_dir)
     );
-    click(&ctx, &mut app, 760., "Close", 0);
+    click(&ctx, &mut app, 760., "Bypass and compare", 0);
+    finish(&ctx, &mut app);
+    assert_eq!(app.preview.totals().new, 2); // .gitignore + target/artifact.bin
+    assert_eq!(app.preview.totals().ignored, 2); // preview.log + server.log
+    // Reset temporary bypass via fresh Compare
+    click(&ctx, &mut app, 1120., "Compare", 0);
+    finish(&ctx, &mut app);
+    assert_eq!(app.preview.totals().ignored, 3);
+    assert_eq!(app.preview.totals().new, 1);
+    click(&ctx, &mut app, 1120., "Ignored 3", 0);
+
+    // 2b. Rule-wide bypass skips *.log for BOTH preview.log and server.log!
+    click(&ctx, &mut app, 1120., "Explain ignored path preview.log", 0);
+    click(
+        &ctx,
+        &mut app,
+        1120.,
+        "All paths matching *.log in this pair",
+        0,
+    );
+    click(&ctx, &mut app, 1120., "Bypass and compare", 0);
+    finish(&ctx, &mut app);
+    assert_eq!(app.preview.totals().new, 3); // .gitignore + preview.log + server.log
+    assert_eq!(app.preview.totals().ignored, 1); // target/
+    click(&ctx, &mut app, 1120., "Compare", 0);
+    finish(&ctx, &mut app);
+    assert_eq!(app.preview.totals().ignored, 3);
+    click(&ctx, &mut app, 1120., "Ignored 3", 0);
 
     // 3. Open preview.log -> Frame 28 ("Save bypass in this profile's filters" starts UNCHECKED).
     //    Cancel leaves comparison and profile untouched.
@@ -1654,25 +1725,10 @@ fn n35_transfer_activity_full_path_tooltips_and_structured_reports() {
     // 1. Frame 31: Recent activity File cells expose full absolute paths & failure reasons
     //    to assistive technology / keyboard focus even when the short filename fits!
     let snap = cleansync_api::TransferSnapshot {
-        job_id: "job_n35_ui".into(),
-        phase: cleansync_api::Phase::Transferring,
-        paused: false,
-        items_completed: 2,
-        items_total: 4,
-        bytes_completed: 4096,
-        bytes_total: 8192,
-        remaining_items: 2,
-        skipped_items: 0,
-        error_count: 1,
-        elapsed_active_ms: 12_000,
-        current_bytes_per_sec: 512_000,
-        eta_seconds: Some(1),
-        effective_copy_limit: 2,
-        samples_60s: vec![512_000; 60],
-        active_files: vec![],
         recent_activity: vec![
             cleansync_api::ActivityItem {
                 elapsed_ms: 11_000,
+                recorded_at_unix_s: Some(1_700_000_011),
                 path: "frontend/styles/типографика_typography.css".into(),
                 full_path: Some(unicode_full.into()),
                 pair_id: Some(pair1.id),
@@ -1682,6 +1738,7 @@ fn n35_transfer_activity_full_path_tooltips_and_structured_reports() {
             },
             cleansync_api::ActivityItem {
                 elapsed_ms: 10_000,
+                recorded_at_unix_s: Some(1_700_000_010),
                 path: "src/main.rs".into(),
                 full_path: Some("D:/Docs/src/main.rs".into()),
                 pair_id: Some(pair2.id),
@@ -1690,16 +1747,14 @@ fn n35_transfer_activity_full_path_tooltips_and_structured_reports() {
                 error: Some("File in use".into()),
             },
         ],
+        ..cleansync_api::TransferTracker::new("job_n35_ui".into(), 4, 0, 8192, 0).snapshot(0)
     };
     app.dialog = Some(Dialog::Transferring(transfer::TransferJob {
         profile_name: "Project backup".into(),
         plan_id: "plan_n35".into(),
-        source_label: "D:/Projects".into(),
-        dest_label: "E:/Backup/Projects".into(),
         token: cleansync_api::CancellationToken::default(),
         worker: None,
         snapshot: std::sync::Arc::new(std::sync::Mutex::new(snap)),
-        started: std::time::Instant::now(),
     }));
     let _ = window(&ctx, &mut app, 1120., 660., 1., vec![]);
     let out = window(&ctx, &mut app, 1120., 660., 1., vec![]);
@@ -1737,6 +1792,8 @@ fn n35_transfer_activity_full_path_tooltips_and_structured_reports() {
         copied_files: vec![],
         created_dirs: vec![],
         trashed: vec![],
+        recycling_confirmed: true,
+        timings: Default::default(),
         permanently_deleted: vec![],
         skipped: vec![],
         failed: vec![],
@@ -1777,6 +1834,80 @@ fn n35_transfer_activity_full_path_tooltips_and_structured_reports() {
         recovery_hint: Some("Close the file and compare again. The original is intact.".into()),
         original_intact: true,
     };
+
+    // Frame 11 reports actual outcomes separately, even for mixed removal methods.
+    let mut clean = make_record(
+        cleansync_api::JobState::Completed,
+        cleansync_api::RunOutcome::Success,
+        vec![],
+    );
+    let key = |name: &str| cleansync_api::EntryKey {
+        pair_id: pair1.id,
+        relative_path: cleansync_api::RelativePath::try_from(name.to_owned()).unwrap(),
+    };
+    clean.trashed = vec![key("old.txt"), key("unused.txt")];
+    clean.permanently_deleted.push(key("obsolete.txt"));
+    app.dialog = Some(Dialog::Report(clean));
+    let _ = window(&ctx, &mut app, 760., 560., 1., vec![]);
+    let out = window(&ctx, &mut app, 760., 560., 1., vec![]);
+    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+    let has = |s| nodes.iter().any(|(_, n)| n.value() == Some(s));
+    assert!(has("Synchronization complete"));
+    assert!(has(if cfg!(target_os = "windows") {
+        "2 items were moved to the Recycle Bin."
+    } else {
+        "2 items were moved to the Trash."
+    }));
+    assert!(has("1 item was permanently deleted."));
+    assert!(!has("Run notices"));
+
+    // Records from versions that never confirmed recycling must say so.
+    #[cfg(target_os = "windows")]
+    {
+        let mut old = make_record(
+            cleansync_api::JobState::Completed,
+            cleansync_api::RunOutcome::Success,
+            vec![],
+        );
+        old.trashed = vec![key("old.txt"), key("unused.txt")];
+        old.recycling_confirmed = false;
+        app.dialog = Some(Dialog::Report(old));
+        let _ = window(&ctx, &mut app, 760., 560., 1., vec![]);
+        let out = window(&ctx, &mut app, 760., 560., 1., vec![]);
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        let has = |s: &str| {
+            nodes
+                .iter()
+                .any(|(_, n)| n.value().is_some_and(|v| v.contains(s)))
+        };
+        assert!(has("2 items were removed."));
+        assert!(!has("moved to the Recycle Bin"));
+    }
+
+    // The interruption prompt must not promise that a lost file is intact.
+    for intact in [true, false] {
+        let mut issue = error_issue.clone();
+        issue.original_intact = intact;
+        app.dialog = Some(Dialog::Interrupted(transfer::InterruptedDraft {
+            record: make_record(
+                cleansync_api::JobState::Completed,
+                cleansync_api::RunOutcome::Error,
+                vec![issue],
+            ),
+            apply_to_similar: false,
+            plan_id: "plan_n35".into(),
+        }));
+        let _ = window(&ctx, &mut app, 760., 560., 1., vec![]);
+        let out = window(&ctx, &mut app, 760., 560., 1., vec![]);
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        let has = |s: &str| {
+            nodes
+                .iter()
+                .any(|(_, n)| n.value().is_some_and(|v| v.contains(s)))
+        };
+        assert_eq!(has("original file is intact"), intact);
+        assert!(has("Update failed"));
+    }
 
     // Frame 32: Warnings only
     app.dialog = Some(Dialog::Report(make_record(
@@ -1922,6 +2053,7 @@ fn n37_v2_visual_matrix_keyboard_and_tooltip_verification() {
         rule_source: ".gitignore".into(),
         side: cleansync_api::Side::Left,
         pattern: "*.log".into(),
+        scope: cleansync_api::BypassScope::Path,
     };
     click(&ctx, &mut app, 1120., "Compare", 0);
     finish(&ctx, &mut app);
@@ -2033,4 +2165,200 @@ fn n37_v2_visual_matrix_keyboard_and_tooltip_verification() {
         assert!(nodes.iter().any(|(_, n)| n.label() == Some("Close")));
     }
     app.dialog = None;
+}
+
+#[test]
+fn report_stats_align_horizontally_and_long_modal_rows_stay_bounded() {
+    let (ctx, mut app, _tmp) = setup();
+    let rec = cleansync_api::RunRecord {
+        schema_version: 2,
+        job_id: "report-align-1".into(),
+        plan_id: "plan-align-1".into(),
+        profile_id: Some("p-test".into()),
+        profile_name: "test".into(),
+        mode: SyncMode::Update,
+        dry_run: false,
+        state: cleansync_api::JobState::Completed,
+        outcome: cleansync_api::RunOutcome::Success,
+        started_at_unix_s: 1_700_000_000,
+        completed_at_unix_s: Some(1_700_000_010),
+        effective_copy_limit: 4,
+        bytes_copied: 11_918_534_246,
+        created_dirs: vec![],
+        copied_files: vec![],
+        trashed: vec![],
+        recycling_confirmed: true,
+        timings: Default::default(),
+        permanently_deleted: vec![],
+        skipped: vec![],
+        failed: vec![],
+        warnings: vec![],
+        issues: vec![],
+        created_files_count: 2783,
+        updated_files_count: 83,
+        pair_roots: vec![],
+    };
+    app.dialog = Some(Dialog::Report(rec));
+    let _ = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    let out = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+    let rect_of = |text: &str| {
+        nodes
+            .iter()
+            .find(|(_, n)| n.value() == Some(text) || n.label() == Some(text))
+            .unwrap_or_else(|| panic!("missing node '{text}'"))
+            .1
+            .bounds()
+            .unwrap()
+    };
+    let created = rect_of("Created");
+    let updated = rect_of("Updated");
+    let duration = rect_of("Duration");
+    let transferred = rect_of("Transferred");
+    for (name, r) in [
+        ("Updated", updated),
+        ("Duration", duration),
+        ("Transferred", transferred),
+    ] {
+        assert!(
+            (r.y0 - created.y0).abs() <= 0.5,
+            "{name} y0 ({}) drifted from Created y0 ({})",
+            r.y0,
+            created.y0
+        );
+    }
+    let val_created = rect_of("2,783 files");
+    let val_updated = rect_of("83 files");
+    let val_duration = rect_of("10 sec");
+    let val_transferred = rect_of("11.1 GiB");
+    for (name, r) in [
+        ("83 files", val_updated),
+        ("10 sec", val_duration),
+        ("11.1 GiB", val_transferred),
+    ] {
+        assert!(
+            (r.y0 - val_created.y0).abs() <= 0.5,
+            "{name} y0 ({}) drifted from 2,783 files y0 ({})",
+            r.y0,
+            val_created.y0
+        );
+    }
+    // Verify the 4 columns actually span across the 580pt dialog instead of collapsing to ~60% width.
+    assert!(
+        duration.x0 - created.x0 >= 320.0,
+        "4-column stats card collapsed horizontally: created.x0={}, duration.x0={}",
+        created.x0,
+        duration.x0
+    );
+
+    // Long nested path in Filters Saved bypasses must keep Remove inside modal bounds.
+    let mut filters = app.preview.filters.clone();
+    filters.bypasses.push(cleansync_api::FileBypass {
+        pair_id: app.preview.pairs[0].id,
+        path: cleansync_api::RelativePath::try_from(
+            "very/deeply/nested/directory/structure/with/a/really_long_filename_example.log"
+                .to_owned(),
+        )
+        .unwrap(),
+        rule_source: ".gitignore".into(),
+        side: cleansync_api::Side::Left,
+        pattern: "*.log".into(),
+        scope: cleansync_api::BypassScope::Path,
+    });
+    app.dialog = Some(Dialog::Filters(editors::FilterDraft::new(
+        &filters,
+        &app.preview.pairs,
+    )));
+    let _ = window(&ctx, &mut app, 760., 560., 1., vec![]);
+    let out = window(&ctx, &mut app, 760., 560., 1., vec![]);
+    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+    let remove_bounds = nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some("Remove"))
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap();
+    let apply_bounds = nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some("Apply filters"))
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap();
+    assert!(
+        remove_bounds.x1 <= apply_bounds.x1 + 2.0,
+        "Remove button pushed past modal edge: remove={remove_bounds:?}, apply={apply_bounds:?}"
+    );
+}
+
+struct NoBin;
+impl cleansync_api::TrashAdapter for NoBin {
+    fn check_root(&self, _: &std::path::Path) -> Result<(), cleansync_api::SyncError> {
+        Err(cleansync_api::SyncError::new(
+            cleansync_api::ErrorCode::SafetyCheckFailed,
+            "E: is a removable drive.",
+        ))
+    }
+    fn move_to_trash(
+        &self,
+        _: &std::path::Path,
+    ) -> Result<cleansync_api::TrashOutcome, cleansync_api::SyncError> {
+        panic!("deletion attempted without a Recycle Bin")
+    }
+}
+
+#[test]
+fn approval_is_blocked_with_a_way_out_when_deletions_cannot_be_recycled() {
+    let (ctx, mut app, tree) = setup();
+    let (src, dst) = (tree.path().join("src"), tree.path().join("dst"));
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::create_dir_all(&dst).unwrap();
+    std::fs::write(src.join("new.txt"), b"new").unwrap();
+    std::fs::write(dst.join("old.txt"), b"old").unwrap();
+    app.trash = Arc::new(NoBin);
+    app.preview.pairs[0].source = src.display().to_string();
+    app.preview.pairs[0].destination = dst.display().to_string();
+    app.preview.mode = SyncMode::Mirror;
+    app.start_scan(&ctx, Default::default());
+    scanning::finish(&ctx, &mut app);
+
+    app.open_confirm_sync();
+    let _ = window(&ctx, &mut app, 760., 560., 1., vec![]);
+    let nodes = window(&ctx, &mut app, 760., 560., 1., vec![])
+        .platform_output
+        .accesskit_update
+        .unwrap()
+        .nodes;
+    let has = |s: &str| {
+        nodes
+            .iter()
+            .any(|(_, n)| n.value().is_some_and(|v| v.contains(s)))
+    };
+    assert!(has("can't go to the Recycle Bin"));
+    assert!(has("E: is a removable drive."));
+    assert!(!has("to the Recycle Bin?"));
+    // Every Synchronize button that belongs to the dialog is disabled.
+    assert!(
+        nodes
+            .iter()
+            .filter(|(_, n)| n.label() == Some("Synchronize"))
+            .any(|(_, n)| n.is_disabled())
+    );
+
+    click(&ctx, &mut app, 760., "Deletion settings", 0);
+    assert!(matches!(app.dialog, Some(Dialog::SyncSettings(_))));
+    assert!(dst.join("old.txt").exists() && !dst.join("new.txt").exists());
+
+    // Choosing permanent deletion is explicit, and only then can it be approved.
+    app.dialog = None;
+    app.preview.safety.deletion_policy = cleansync_api::DeletionPolicy::Permanent;
+    app.preview.invalidate();
+    app.start_scan(&ctx, Default::default());
+    scanning::finish(&ctx, &mut app);
+    app.open_confirm_sync();
+    assert!(matches!(
+        &app.dialog,
+        Some(Dialog::ConfirmSync(d)) if d.recycling_blocked.is_none()
+    ));
 }

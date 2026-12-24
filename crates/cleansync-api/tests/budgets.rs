@@ -1,9 +1,9 @@
-use std::{num::NonZeroUsize, path::Path, sync::Arc, thread, time::Duration};
+use std::{num::NonZeroUsize, sync::Arc, thread, time::Duration};
 
 use cleansync_api::{
-    AdmissionEvent, COPY_BUFFER_RESERVATION_BYTES, CancellationToken, CopyConcurrency,
-    DeviceBudget, DeviceClass, DeviceId, EndpointResolver, ErrorCode, MAX_FIXED_COPY_CONCURRENCY,
-    OsEndpointResolver, ResourceLimits, resolve_copy_concurrency, validate_copy_concurrency,
+    AUTO_SSD_COPIES, AdmissionEvent, COPY_BUFFER_RESERVATION_BYTES, CancellationToken,
+    CopyConcurrency, DeviceBudget, DeviceClass, DeviceId, ErrorCode, MAX_FIXED_COPY_CONCURRENCY,
+    ResourceLimits, resolve_copy_concurrency, validate_copy_concurrency,
 };
 
 #[test]
@@ -11,15 +11,27 @@ fn copy_concurrency_override_precedence_and_bounds_are_enforced() {
     let f2 = CopyConcurrency::Fixed(NonZeroUsize::new(2).unwrap());
     let f4 = CopyConcurrency::Fixed(NonZeroUsize::new(4).unwrap());
     let f8 = CopyConcurrency::Fixed(NonZeroUsize::new(8).unwrap());
-    assert_eq!(
-        resolve_copy_concurrency(Some(f8), Some(f4), CopyConcurrency::Auto).unwrap(),
-        f8
-    );
-    assert_eq!(resolve_copy_concurrency(None, Some(f4), f2).unwrap(), f4);
-    assert_eq!(
-        resolve_copy_concurrency(None, None, CopyConcurrency::Auto).unwrap(),
-        CopyConcurrency::Auto
-    );
+    let auto = CopyConcurrency::Auto;
+    for (run, profile, app, expected) in [
+        (Some(f8), f4, f2, f8),
+        (Some(auto), f4, f2, auto),
+        (None, f4, f2, f4),
+        (None, auto, f2, f2),
+        (None, auto, auto, auto),
+    ] {
+        assert_eq!(
+            resolve_copy_concurrency(run, profile, app).unwrap(),
+            expected
+        );
+    }
+    for (class, limit) in [
+        (DeviceClass::Ssd, AUTO_SSD_COPIES),
+        (DeviceClass::Hdd, 1),
+        (DeviceClass::Unknown, 1),
+    ] {
+        assert_eq!(auto.limit(class), limit);
+        assert_eq!(f2.limit(class), 2);
+    }
     let max_ok = CopyConcurrency::Fixed(NonZeroUsize::new(MAX_FIXED_COPY_CONCURRENCY).unwrap());
     assert!(validate_copy_concurrency(max_ok).is_ok());
     let too_high =
@@ -125,13 +137,7 @@ fn shared_device_charges_once_opposite_directions_never_deadlock_and_decreases_g
 }
 
 #[test]
-fn endpoint_resolver_groups_unc_shares_and_shares_conservative_unknown_budget() {
-    let resolver = OsEndpointResolver;
-    let unc1 = resolver.resolve(Path::new(r"\\FileServer\Backup\Projects"));
-    let unc2 = resolver.resolve(Path::new(r"\\fileserver\backup\Docs"));
-    assert_eq!(unc1.class, DeviceClass::NetworkShare);
-    assert_eq!(unc1.id, unc2.id);
-
+fn unknown_drives_share_one_slot_and_open_files_are_capped() {
     // Unknown endpoints share DeviceId::UnknownShared with conservative budget.
     let budget = DeviceBudget::new(1, ResourceLimits::default());
     let u = DeviceId::UnknownShared;

@@ -17,8 +17,9 @@ use super::{
 use crate::{
     Action, ApprovalActor, CancellationToken, CompareOptions, Comparison, CustomRules,
     DeletionPolicy, DetectedRename, EntryKey, FileBypass, FilterOptions, Filters, FolderPair,
-    OperationCounts, PairId, Performance, PlanOptions, PlanStore, Profile, RelativePath,
-    RunRequest, SCHEMA_VERSION, Safety, Side, SyncError, SyncMode, plan_store::now_unix_s,
+    OperationCounts, OsTrashAdapter, PairId, Performance, PlanOptions, PlanStore, Profile,
+    RelativePath, RunRequest, SCHEMA_VERSION, Safety, Side, SyncError, SyncMode,
+    plan_store::now_unix_s,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -168,12 +169,18 @@ fn summarize_stored(
     now_s: i64,
 ) -> Result<PlanSummary, SyncError> {
     let plan = &stored.plan;
+    let expired = plan.is_expired(now_s);
+    let mut warnings = plan.warnings.clone();
+    // Checked live, since the drive can differ from the one present at planning.
+    if !expired && let Err(blocked) = plan.check_recycling(&OsTrashAdapter) {
+        warnings.push(blocked);
+    }
     bounded(PlanSummary {
         schema_version: SCHEMA_VERSION,
         plan_id: plan.plan_id.clone(),
         action_digest: stored.action_digest.clone(),
         expires_at_unix_s: plan.expires_at_unix_s,
-        expired: plan.is_expired(now_s),
+        expired,
         mode: plan.profile.mode,
         comparison: plan.profile.comparison,
         deletion_policy: plan.profile.safety.deletion_policy,
@@ -181,7 +188,7 @@ fn summarize_stored(
         transfer_bytes: plan.transfer_bytes,
         requires_approval: plan.requires_approval,
         approved,
-        warnings: plan.warnings.clone(),
+        warnings,
         detected_renames: plan.detected_renames.clone(),
         applied_bypasses: plan.applied_bypasses.clone(),
     })

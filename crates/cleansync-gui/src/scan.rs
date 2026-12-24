@@ -1,8 +1,8 @@
 //! Background scan lifetime and indexes for the virtualized desktop table.
 use super::*;
 use cleansync_api::{
-    CancellationToken, CompareProgress, ErrorCode, Exclusion, FileBypass, FolderPair, Profile,
-    RunRequest, ScanEntry, ScanOutcome, ScanProgress, Side, SyncError, SyncMode,
+    BypassScope, CancellationToken, CompareProgress, ErrorCode, Exclusion, FileBypass, FolderPair,
+    Profile, RunRequest, ScanEntry, ScanOutcome, ScanProgress, Side, SyncError, SyncMode,
     canonical_rule_source,
 };
 use review::ScanView;
@@ -259,7 +259,7 @@ impl Job {
         ui.add(
             egui::ProgressBar::new(finished as f32 / pairs as f32)
                 .desired_height(6.)
-                .animate(!self.token.is_paused() && !self.token.is_cancelled()),
+                .corner_radius(3.),
         );
         ui.add_space(6.);
         for (name, value) in [
@@ -329,13 +329,10 @@ pub(super) fn pair_display_name(pair: &FolderPair, pair_number: usize) -> String
 pub(super) fn eligible_file_bypass(
     pair: &FolderPair,
     entry: &ScanEntry,
-    is_dir: bool,
+    _is_dir: bool,
     mode: SyncMode,
     reason: &Exclusion,
 ) -> Option<FileBypass> {
-    if is_dir {
-        return None;
-    }
     let Exclusion::Rule {
         pattern, source, ..
     } = reason
@@ -343,9 +340,6 @@ pub(super) fn eligible_file_bypass(
         return None;
     };
     if source == std::path::Path::new("filters.include") {
-        return None;
-    }
-    if review::directory(&entry.left) || review::directory(&entry.right) {
         return None;
     }
     let side = if matches!(mode, SyncMode::TwoWay | SyncMode::Custom)
@@ -356,7 +350,7 @@ pub(super) fn eligible_file_bypass(
     } else {
         Side::Left
     };
-    // A bypass requires the file to exist on the rule's side (never authorize
+    // A bypass requires the entry to exist on the rule's side (never authorize
     // Mirror deletion of a protected destination counterpart when source is missing).
     let present_on_rule_side = match side {
         Side::Left => matches!(entry.left, ScanOutcome::Excluded { .. }),
@@ -376,6 +370,7 @@ pub(super) fn eligible_file_bypass(
         rule_source,
         side,
         pattern: pattern.clone(),
+        scope: BypassScope::Path,
     };
     candidate.validate().ok()?;
     Some(candidate)
@@ -440,7 +435,7 @@ impl Explanation {
         };
         ui.strong(&shown_path);
         ui.add_space(4.);
-        if self.bypass.is_some() {
+        if let Some(bypass) = &mut self.bypass {
             for (name, value) in [
                 ("Folder pair", self.pair_label.as_str()),
                 ("Matching pattern", self.rule.as_str()),
@@ -455,11 +450,37 @@ impl Explanation {
                 });
                 ui.separator();
             }
-            let file_name = self.path.rsplit('/').next().unwrap_or(&self.path);
+            let leaf_name = self.path.rsplit('/').next().unwrap_or(&self.path);
+            let path_label = if self.is_dir {
+                format!("This folder and its contents ({shown_path})")
+            } else {
+                format!("This file only ({leaf_name})")
+            };
+            let path_hint = if self.is_dir {
+                "Other ignore rules inside this folder still apply."
+            } else {
+                "Other matching files stay ignored."
+            };
+            ui.add_space(2.);
+            ui.strong("Bypass scope");
+            ui.radio_value(&mut bypass.scope, BypassScope::Path, path_label)
+                .on_hover_text(path_hint);
+            ui.radio_value(
+                &mut bypass.scope,
+                BypassScope::Rule,
+                format!("All paths matching {} in this pair", self.rule),
+            )
+            .on_hover_text(format!(
+                "Skips {} from {} for every matching file and folder in {}.",
+                self.rule, self.origin, self.pair_label
+            ));
+            ui.weak(match bypass.scope {
+                BypassScope::Path => path_hint,
+                BypassScope::Rule => {
+                    "Skips this rule for every matching file and folder in this pair."
+                }
+            });
             ui.add_space(4.);
-            ui.strong(format!("Bypass this rule for {file_name} only."));
-            ui.weak("Other matching files stay ignored. Review changes before syncing.");
-            ui.add_space(6.);
             if ui
                 .checkbox(
                     &mut self.save_in_profile,
@@ -503,7 +524,7 @@ impl Explanation {
                 ui.separator();
             }
             ui.add_space(4.);
-            ui.weak("Only individual files can bypass a rule.");
+            ui.weak("This protection cannot be bypassed.");
         }
     }
 }

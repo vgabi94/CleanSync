@@ -3,6 +3,7 @@ mod controls;
 mod dialogs;
 mod editors;
 mod layout;
+mod monitor;
 mod review;
 mod sample;
 mod scan;
@@ -472,7 +473,12 @@ impl Desktop {
             return Err("Enter a profile name before saving this bypass.".into());
         }
         let mut candidate = self.preview.to_profile(trimmed.to_owned());
-        if !candidate.filters.bypasses.contains(&bypass) {
+        if !candidate
+            .filters
+            .bypasses
+            .iter()
+            .any(|existing| existing.same_target(&bypass))
+        {
             candidate.filters.bypasses.push(bypass.clone());
         }
         let store = ProfileStore::open(&state.root).map_err(|e| e.message)?;

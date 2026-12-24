@@ -80,7 +80,7 @@ pub enum Body {
         result: cleansync_api::inspection::ExecutionResult,
     },
     JobStatus {
-        result: cleansync_api::inspection::JobStatusResult,
+        result: Box<cleansync_api::inspection::JobStatusResult>,
     },
     JobsList {
         result: cleansync_api::inspection::JobsListResult,

@@ -121,9 +121,7 @@ fn signed_install_succeeds_and_failed_restart_rolls_back_preserving_settings_and
 
     // Seed portable settings & a saved profile to verify they survive install AND rollback.
     let (state, _lock) = PortableState::open(data_dir.clone()).unwrap();
-    state
-        .save_general_settings(false, false, cleansync_api::CopyConcurrency::Auto)
-        .unwrap();
+    state.save_general_settings(false, false).unwrap();
     let saved_profile = ProfileStore::open(&data_dir)
         .unwrap()
         .save(
@@ -385,7 +383,7 @@ fn verification_rejects_bad_signatures_digests_expiry_consent_cancellation_and_b
 
     // 6. Busy job deferral (both ActiveJobRegistry and cross-process write lock).
     let registry = ActiveJobRegistry::default();
-    let snap = TransferTracker::new("job_busy".into(), 1, 100, 0).snapshot(0);
+    let snap = TransferTracker::new("job_busy".into(), 1, 0, 100, 0).snapshot(0);
     registry.register(
         "job_busy".into(),
         "plan_1".into(),

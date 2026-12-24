@@ -22,43 +22,25 @@ impl Pairs {
     }
 
     pub fn body(&mut self, ui: &mut Ui, picker: controls::Picker) {
-        ui.weak("Changes to this profile last for this session.");
+        // An incomplete profile is not written to disk.
+        let complete = |p: &Pair| !p.source.trim().is_empty() && !p.destination.trim().is_empty();
+        ui.weak(if self.pairs.iter().all(complete) {
+            "Save profile keeps these changes for next time."
+        } else {
+            "Choose both folders in every pair, or these changes will not be kept."
+        });
         ui.add(
             TextEdit::singleline(&mut self.name)
                 .hint_text("Profile name")
                 .desired_width(f32::INFINITY),
         );
         let count = self.pairs.len();
-        let mut move_to = None;
         let mut remove = None;
         for (i, pair) in self.pairs.iter_mut().enumerate() {
             ui.push_id(pair.id, |ui| {
-                ui.horizontal(|ui| {
-                    ui.strong(format!("Pair {} of {count}", i + 1));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        for (enabled, icon, action) in [
-                            (count > 1, Icon::Delete, "Remove"),
-                            (i + 1 < count, Icon::Expanded, "Move down"),
-                            (i > 0, Icon::Up, "Move up"),
-                        ] {
-                            let label = format!("{action} pair {}", i + 1);
-                            if ui
-                                .add_enabled_ui(enabled, |ui| {
-                                    controls::icon_button(ui, icon, &label)
-                                })
-                                .inner
-                                .clicked()
-                            {
-                                match icon {
-                                    Icon::Delete => remove = Some(i),
-                                    Icon::Up => move_to = Some((i, i - 1)),
-                                    _ => move_to = Some((i, i + 1)),
-                                }
-                            }
-                        }
-                    });
-                });
-                let w = (ui.available_width() - 44.) / 2.;
+                // Two fields share what the arrow, remove button and three gaps leave.
+                let used = 20. + theme::CONTROL_HEIGHT + 3. * ui.spacing().item_spacing.x;
+                let w = (ui.available_width() - used) / 2.;
                 ui.horizontal(|ui| {
                     for (label, path) in [
                         ("Source", &mut pair.source),
@@ -81,12 +63,15 @@ impl Pairs {
                             });
                         });
                     }
+                    let label = format!("Remove pair {}", i + 1);
+                    let button = ui.add_enabled_ui(count > 1, |ui| {
+                        controls::icon_button(ui, Icon::Delete, &label)
+                    });
+                    if button.inner.clicked() {
+                        remove = Some(i);
+                    }
                 });
             });
-            ui.separator();
-        }
-        if let Some((i, j)) = move_to {
-            self.pairs.swap(i, j);
         }
         if let Some(i) = remove {
             self.pairs.remove(i);
@@ -276,14 +261,14 @@ impl FilterDraft {
                 let count = self.rules.bypasses.len();
                 let summary = match count {
                     0 => "None".into(),
-                    1 => "1 file".into(),
-                    n => format!("{n} files"),
+                    1 => "1 bypass".into(),
+                    n => format!("{n} bypasses"),
                 };
                 ui.weak(summary);
             });
         });
         if self.rules.bypasses.is_empty() {
-            ui.weak("No saved file bypasses.");
+            ui.weak("No saved bypasses.");
         } else {
             let mut remove_idx = None;
             for (idx, bypass) in self.rules.bypasses.iter().enumerate() {
@@ -293,15 +278,21 @@ impl FilterDraft {
                     .map(String::as_str)
                     .unwrap_or("Pair");
                 let rel = bypass.path.as_path().display().to_string();
-                let label = format!("{pair_name} / {rel}");
+                let (label, target_desc) = match bypass.scope {
+                    cleansync_api::BypassScope::Path => {
+                        (format!("{pair_name} / {rel}"), rel.clone())
+                    }
+                    cleansync_api::BypassScope::Rule => (
+                        format!("{pair_name} · All matching"),
+                        format!("all paths matching {}", bypass.pattern),
+                    ),
+                };
                 egui::Frame::new()
                     .fill(color(ui, 0xf3f7fc, 0x162436))
                     .corner_radius(5)
                     .inner_margin(egui::Margin::symmetric(8, 6))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.strong(&label);
-                            ui.weak(&bypass.pattern).on_hover_text(&bypass.rule_source);
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -316,13 +307,26 @@ impl FilterDraft {
                                     tip(
                                         &btn,
                                         &format!(
-                                            "Remove bypass for {rel} ({} from {})",
+                                            "Remove bypass for {target_desc} ({} from {})",
                                             bypass.pattern, bypass.rule_source
                                         ),
                                     );
                                     if btn.clicked() {
                                         remove_idx = Some(idx);
                                     }
+                                    ui.weak(&bypass.pattern).on_hover_text(&bypass.rule_source);
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&label).strong(),
+                                                )
+                                                .truncate(),
+                                            )
+                                            .on_hover_text(&label);
+                                        },
+                                    );
                                 },
                             );
                         });

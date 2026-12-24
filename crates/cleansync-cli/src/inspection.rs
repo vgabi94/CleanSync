@@ -5,9 +5,9 @@ use std::{
 
 use clap::{Args, Subcommand, ValueEnum};
 use cleansync_api::{
-    Action, Comparison, ConflictReason, CopyConcurrency, DeletionPolicy, Difference, EntryKind,
-    ErrorCode, Exclusion, FileBypass, FilterOptions, PairId, PortableState, ProfileStore,
-    RelativePath, SCHEMA_VERSION, Side, SyncError, SyncMode,
+    Action, BypassScope, Comparison, ConflictReason, CopyConcurrency, DeletionPolicy, Difference,
+    EntryKind, ErrorCode, Exclusion, FileBypass, FilterOptions, PairId, PortableState,
+    ProfileStore, RelativePath, SCHEMA_VERSION, Side, SyncError, SyncMode,
     inspection::{
         self, ActionFilter, ActionOverride, ApplyPlanInput, BypassInput, CancelJobInput,
         CompareFilter, CompareInput, CompareItem, CompareResult, ComparisonCounts, ConfigResult,
@@ -65,6 +65,16 @@ fn parse_bypass_spec(raw: &str) -> Result<BypassInput, SyncError> {
             rule_source: (*rule_source).to_owned(),
             side: Side::Left,
             pattern: (*pattern).to_owned(),
+            scope: BypassScope::Path,
+        }),
+        [path, rule_source, pattern, "rule"] => Ok(BypassInput {
+            pair_id: None,
+            path: RelativePath::try_from((*path).to_owned())
+                .map_err(|e| SyncError::new(ErrorCode::InvalidArguments, e))?,
+            rule_source: (*rule_source).to_owned(),
+            side: Side::Left,
+            pattern: (*pattern).to_owned(),
+            scope: BypassScope::Rule,
         }),
         [pair, path, rule_source, pattern] => {
             let pair_id = pair.parse::<PairId>().map_err(|e| {
@@ -80,6 +90,7 @@ fn parse_bypass_spec(raw: &str) -> Result<BypassInput, SyncError> {
                 rule_source: (*rule_source).to_owned(),
                 side: Side::Left,
                 pattern: (*pattern).to_owned(),
+                scope: BypassScope::Path,
             })
         }
         [pair, side, path, rule_source, pattern] => {
@@ -106,6 +117,7 @@ fn parse_bypass_spec(raw: &str) -> Result<BypassInput, SyncError> {
                 rule_source: (*rule_source).to_owned(),
                 side,
                 pattern: (*pattern).to_owned(),
+                scope: BypassScope::Path,
             })
         }
         _ => Err(SyncError::new(
@@ -650,9 +662,24 @@ impl From<CliSide> for Side {
     }
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum CliBypassScope {
+    Path,
+    Rule,
+}
+
+impl From<CliBypassScope> for BypassScope {
+    fn from(value: CliBypassScope) -> Self {
+        match value {
+            CliBypassScope::Path => Self::Path,
+            CliBypassScope::Rule => Self::Rule,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum BypassSubcommand {
-    /// Save a file-scoped ignore-rule bypass in a profile's filters.
+    /// Save an ignore-rule bypass in a profile's filters.
     Add {
         profile: String,
         #[arg(long)]
@@ -665,6 +692,8 @@ enum BypassSubcommand {
         pattern: String,
         #[arg(long, value_enum, default_value = "left")]
         side: CliSide,
+        #[arg(long, value_enum, default_value = "path")]
+        scope: CliBypassScope,
     },
     /// Remove a saved file-scoped ignore-rule bypass from a profile's filters.
     Remove {
@@ -936,7 +965,9 @@ pub fn run(command: Command, data_dir: PathBuf, options: FilterOptions) -> Resul
                 .map(|result| Body::JobsList { result }),
             JobsSubcommand::Status { job_id } => JobStatusInput { job_id }
                 .execute(&data_dir, None)
-                .map(|result| Body::JobStatus { result }),
+                .map(|result| Body::JobStatus {
+                    result: Box::new(result),
+                }),
             JobsSubcommand::Cancel { job_id } => CancelJobInput { job_id }
                 .execute(&data_dir, None)
                 .map(|result| Body::CancelJob { result }),
@@ -1043,6 +1074,7 @@ pub fn run(command: Command, data_dir: PathBuf, options: FilterOptions) -> Resul
                     rule_source,
                     pattern,
                     side,
+                    scope,
                 } => {
                     let store = ProfileStore::open(&data_dir)?;
                     let mut saved = store.get(&profile)?;
@@ -1064,9 +1096,16 @@ pub fn run(command: Command, data_dir: PathBuf, options: FilterOptions) -> Resul
                         rule_source,
                         side: side.into(),
                         pattern,
+                        scope: scope.into(),
                     };
                     bypass.validate()?;
-                    if !saved.profile.filters.bypasses.contains(&bypass) {
+                    if !saved
+                        .profile
+                        .filters
+                        .bypasses
+                        .iter()
+                        .any(|existing| existing.same_target(&bypass))
+                    {
                         saved.profile.filters.bypasses.push(bypass);
                     }
                     SaveProfileInput {
@@ -1107,7 +1146,9 @@ pub fn run(command: Command, data_dir: PathBuf, options: FilterOptions) -> Resul
                 .map(|result| Body::HistoryList { result }),
             HistorySubcommand::Show { job_id } => JobStatusInput { job_id }
                 .execute(&data_dir, None)
-                .map(|result| Body::JobStatus { result }),
+                .map(|result| Body::JobStatus {
+                    result: Box::new(result),
+                }),
         },
         Command::Config(cmd) => {
             let (state, _) = PortableState::open(data_dir)
@@ -1374,7 +1415,7 @@ pub fn print_execution(out: &mut impl Write, result: &ExecutionResult) -> io::Re
     let prefix = if result.dry_run { "Dry run " } else { "" };
     writeln!(
         out,
-        "{prefix}Job {} ({:?}, {:?}): {} copied, {} dirs, {} trashed, {} deleted, {} skipped, {} failed ({} bytes, limit {})",
+        "{prefix}Job {} ({:?}, {:?}): {} copied, {} dirs, {} recycled, {} permanently deleted, {} skipped, {} failed ({} bytes, limit {})",
         result.job_id,
         result.state,
         result.outcome,
@@ -1399,7 +1440,7 @@ pub fn print_execution(out: &mut impl Write, result: &ExecutionResult) -> io::Re
 pub fn print_job_status(out: &mut impl Write, result: &JobStatusResult) -> io::Result<()> {
     writeln!(
         out,
-        "Job {} (plan {}): {:?}, {:?} — {} copied, {} trashed, {} deleted, {} failed, {} bytes",
+        "Job {} (plan {}): {:?}, {:?} — {} copied, {} recycled, {} permanently deleted, {} failed, {} bytes",
         result.job_id,
         result.plan_id,
         result.state,
@@ -1409,7 +1450,15 @@ pub fn print_job_status(out: &mut impl Write, result: &JobStatusResult) -> io::R
         result.permanently_deleted,
         result.failed_count,
         result.bytes_copied
-    )
+    )?;
+    if result.removed_unverified > 0 {
+        writeln!(
+            out,
+            "{} entries were removed without confirming they reached the Recycle Bin",
+            result.removed_unverified
+        )?;
+    }
+    Ok(())
 }
 
 pub fn print_jobs_list(out: &mut impl Write, result: &JobsListResult) -> io::Result<()> {

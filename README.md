@@ -1,6 +1,8 @@
 # CleanSync
 
-[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](#license)
+[![CI status](https://github.com/vgabi94/CleanSync/actions/workflows/ci.yml/badge.svg)](https://github.com/vgabi94/CleanSync/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/vgabi94/CleanSync?label=release)](https://github.com/vgabi94/CleanSync/releases)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
 [![Windows, macOS and Linux](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-555555)](#build-and-run)
 
 **CleanSync** compares and synchronizes folders, respects `.gitignore` by
@@ -219,8 +221,8 @@ place between launches.
 ## Portable sync profiles
 
 The [two-pair TOML example](fixtures/two-pair-profile.toml) shows the format
-used by the shared Rust API. Desktop profile edits last for the current
-session. Saving profiles to disk and CLI and MCP profile editing are pending.
+used by the shared Rust API. In the desktop app, **Save profile** keeps your
+edits for next time once every pair has both folders.
 
 - Use `Profile::from_toml` and `Profile::to_toml` to validate and round-trip
   the ordered `[[folders]]` entries without accessing either drive. Each pair
@@ -358,8 +360,8 @@ digests in the returned file states after successful reads.
 
 1. Choose a source and destination using the folder buttons or type their
    paths. Use absolute paths for clarity. Relative paths in a session profile
-   resolve against the portable data directory. **Edit pairs** lets you name
-   the profile, add more pairs, reorder them and remove them.
+   resolve against the portable data directory. **Edit profile** lets you name
+   the profile, add more pairs and remove them.
 2. Select **Filters** to adjust Git rules or enter extra exclusions and
    include patterns. **Apply filters** reports invalid patterns by line.
    **Cancel** discards dialog edits.
@@ -380,6 +382,12 @@ digests in the returned file states after successful reads.
    ignored row for details.
 6. Editing paths, mode, comparison method, selection or filters clears the
    previous comparison. Compare again before choosing **Synchronize**.
+
+When several identical files move together, **Mirror** uses the source paths
+to decide which copies to create and which old destination paths to delete.
+Review those deletions before approving. **Two-way** and **Custom** show
+ambiguous moves in **Conflicts** during comparison and leave unresolved paths
+untouched.
 
 ## Desktop layout
 

@@ -1,6 +1,7 @@
 use super::*;
 use egui::{Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Role, Theme};
 use sample::PROFILES;
+mod monitor;
 #[path = "tests/review.rs"]
 mod reviewing;
 mod scanning;
@@ -477,7 +478,7 @@ fn drawer_log_and_settings_open_without_switching_profiles() {
     click(&ctx, &mut app, 760., "Settings", 0);
     assert!(matches!(app.dialog, Some(Dialog::Settings)));
     let before = app.preview.totals();
-    click(&ctx, &mut app, 760., "Done", 0);
+    click(&ctx, &mut app, 760., "Save", 0);
     assert_eq!(app.preview.totals(), before);
     click(&ctx, &mut app, 1120., "About", 0);
     assert!(matches!(app.dialog, Some(Dialog::About)));

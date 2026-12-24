@@ -462,7 +462,7 @@ impl Plan {
             feed_str(&mut h, &b.pair_id.to_string());
             feed_str(&mut h, b.path.as_path().to_str().unwrap_or_default());
             feed_str(&mut h, &b.rule_source);
-            h.update(&[b.side as u8]);
+            h.update(&[b.side as u8, b.scope as u8]);
             feed_str(&mut h, &b.pattern);
         }
         h.update(&(self.applied_bypasses.len() as u64).to_le_bytes());
@@ -470,7 +470,7 @@ impl Plan {
             feed_str(&mut h, &b.pair_id.to_string());
             feed_str(&mut h, b.path.as_path().to_str().unwrap_or_default());
             feed_str(&mut h, &b.rule_source);
-            h.update(&[b.side as u8]);
+            h.update(&[b.side as u8, b.scope as u8]);
             feed_str(&mut h, &b.pattern);
         }
         h.update(&(self.profile.folders.len() as u64).to_le_bytes());
@@ -506,7 +506,68 @@ impl Plan {
     }
 }
 
+/// Immutable decisions in scan order. Keep the comparison and its decisions
+/// together so a later plan cannot accidentally use another scan's rows.
+pub struct ReviewedComparison {
+    report: ComparisonReport,
+    decisions: Decisions,
+}
+
+#[derive(Default)]
+struct Decisions {
+    pairs: Vec<Vec<ReviewedAction>>,
+    renames: Vec<DetectedRename>,
+    warnings: Vec<SyncError>,
+}
+
+/// Additional context when a row's difference alone cannot explain a conflict.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConflictOrigin {
+    Ancestor,
+    AmbiguousRename,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ReviewedAction {
+    pub action: Action,
+    pub origin: Option<ConflictOrigin>,
+}
+
+impl ReviewedComparison {
+    pub fn scan(&self) -> &crate::ScanReport {
+        self.report.scan()
+    }
+
+    pub fn pairs(
+        &self,
+    ) -> impl Iterator<Item = (&crate::PairScan, &[Difference], &[ReviewedAction])> {
+        self.report
+            .pairs()
+            .zip(&self.decisions.pairs)
+            .map(|((pair, diffs), actions)| (pair, diffs, actions.as_slice()))
+    }
+
+    /// Issue a fresh ID and expiry only when the user requests a plan.
+    pub fn plan(&self, options: PlanOptions) -> Result<Plan, SyncError> {
+        self.report.plan_from_decisions(options, &self.decisions)
+    }
+}
+
 impl ComparisonReport {
+    /// Run on the comparison worker. Rename detection may read file contents.
+    /// Incomplete scans remain inspectable but cannot produce a plan.
+    pub fn review(
+        self,
+        baselines: &HashMap<PairId, PairBaseline>,
+        cancel: &crate::CancellationToken,
+    ) -> Result<ReviewedComparison, SyncError> {
+        let decisions = self.classify(baselines, cancel)?;
+        Ok(ReviewedComparison {
+            report: self,
+            decisions,
+        })
+    }
+
     /// Build a deterministic, immutable Update, Mirror or Two-way plan from a
     /// complete comparison without persisted baselines (first-run safe for Two-way).
     pub fn plan(&self, options: PlanOptions) -> Result<Plan, SyncError> {
@@ -522,57 +583,30 @@ impl ComparisonReport {
         baselines: &HashMap<PairId, PairBaseline>,
     ) -> Result<Plan, SyncError> {
         self.scan().require_complete()?;
+        let decisions = self.classify(baselines, &crate::CancellationToken::default())?;
+        self.plan_from_decisions(options, &decisions)
+    }
+
+    fn classify(
+        &self,
+        baselines: &HashMap<PairId, PairBaseline>,
+        cancel: &crate::CancellationToken,
+    ) -> Result<Decisions, SyncError> {
+        cancel.check()?;
         let profile = self.scan().profile();
         if let Some(rules) = &profile.custom_rules {
             rules.validate()?;
         }
-
-        let mut items = Vec::new();
-        let mut warnings = Vec::new();
-        let mut detected_renames = Vec::new();
-        let mut applied_bypasses = Vec::new();
-        let mut transfer_bytes = 0u64;
-        let mut total_deletes = 0usize;
-        let mut total_conflicts = 0usize;
-        let mut empty_source_warning = false;
-
-        for (pair, diffs) in self.pairs() {
-            applied_bypasses.extend(pair.applied_bypasses.iter().cloned());
-            if pair.root_exclusion.is_some() {
-                warnings.push(SyncError {
-                    code: ErrorCode::SafetyCheckFailed,
-                    message: "Selected root is protected by ignore rules; no changes planned."
-                        .into(),
-                    location: Some(ErrorLocation {
-                        pair_id: pair.pair_id,
-                        side: None,
-                        relative_path: None,
-                    }),
-                });
-                continue;
-            }
-
+        let mut decisions = Decisions::default();
+        for ((pair, diffs), roots) in self.pairs().zip(&profile.folders) {
+            debug_assert_eq!(pair.pair_id, roots.id);
             // Pass 1 (top-down): classify every entry and propagate unresolved
             // ancestor conflicts so children of conflicted paths are never written or deleted.
             let mut conflicted_ancestors: HashSet<&Path> = HashSet::new();
-            let mut classified: Vec<(&ScanEntry, Action)> = Vec::with_capacity(pair.entries.len());
-            let mut pair_source_present = 0usize;
+            let mut classified: Vec<ReviewedAction> = Vec::with_capacity(pair.entries.len());
 
             for (row, &diff) in pair.entries.iter().zip(diffs) {
-                if matches!(diff, Difference::Inaccessible | Difference::Unknown) {
-                    return Err(SyncError {
-                        code: ErrorCode::PartialCompletion,
-                        message: "Cannot build sync plan from incomplete comparison entry".into(),
-                        location: Some(ErrorLocation {
-                            pair_id: pair.pair_id,
-                            side: None,
-                            relative_path: Some(row.key.relative_path.clone()),
-                        }),
-                    });
-                }
-                if matches!(row.left, ScanOutcome::Present { .. }) {
-                    pair_source_present += 1;
-                }
+                cancel.check()?;
                 let path = row.key.relative_path.as_path();
                 let ancestor_conflict = path.ancestors().skip(1).any(|ancestor| {
                     !ancestor.as_os_str().is_empty() && conflicted_ancestors.contains(ancestor)
@@ -580,7 +614,9 @@ impl ComparisonReport {
 
                 let action = if diff == Difference::Protected {
                     Action::Skip
-                } else if ancestor_conflict {
+                } else if ancestor_conflict
+                    || matches!(diff, Difference::Inaccessible | Difference::Unknown)
+                {
                     Action::Conflict
                 } else if profile.mode == SyncMode::TwoWay {
                     let base_entry = baselines
@@ -597,33 +633,31 @@ impl ComparisonReport {
                 if action == Action::Conflict {
                     conflicted_ancestors.insert(path);
                 }
-                classified.push((row, action));
+                classified.push(ReviewedAction {
+                    action,
+                    origin: (action == Action::Conflict && ancestor_conflict)
+                        .then_some(ConflictOrigin::Ancestor),
+                });
             }
 
-            // Pass 1.5: deterministic rename/move detection within the pair.
-            // Matches deleted + created files of identical size & BLAKE3 digest.
-            // Unambiguous 1:1 matches are recorded in detected_renames;
-            // ambiguous multi-candidate matches are escalated to Action::Conflict.
-            if matches!(
-                profile.mode,
-                SyncMode::Mirror | SyncMode::TwoWay | SyncMode::Custom
-            ) {
-                let pair_roots = profile.folders.iter().find(|f| f.id == pair.pair_id);
-                if let Some(roots) = pair_roots {
-                    detect_renames_for_pair(
-                        pair.pair_id,
-                        roots,
-                        &mut classified,
-                        &mut detected_renames,
-                        &mut warnings,
-                    );
-                }
+            // Match moves before protecting parents of unresolved entries.
+            if pair.errors.is_empty() && profile.mode != SyncMode::Update {
+                detect_renames_for_pair(
+                    roots,
+                    profile.mode,
+                    &pair.entries,
+                    &mut classified,
+                    &mut decisions,
+                    cancel,
+                )?;
             }
 
             // Pass 2 (bottom-up): never delete a directory that still contains
             // any non-deleted (protected, skipped, unchanged, or conflicted) descendant.
             let mut kept_ancestors: HashSet<&Path> = HashSet::new();
-            for (row, action) in classified.iter_mut().rev() {
+            for (row, decision) in pair.entries.iter().zip(&mut classified).rev() {
+                cancel.check()?;
+                let action = &mut decision.action;
                 let path = row.key.relative_path.as_path();
                 if action.is_delete() && kept_ancestors.contains(path) {
                     *action = Action::Skip;
@@ -637,13 +671,65 @@ impl ComparisonReport {
                 }
             }
 
+            decisions.pairs.push(classified);
+        }
+        Ok(decisions)
+    }
+
+    fn plan_from_decisions(
+        &self,
+        options: PlanOptions,
+        decisions: &Decisions,
+    ) -> Result<Plan, SyncError> {
+        self.scan().require_complete()?;
+        let profile = self.scan().profile();
+        let mut items = Vec::new();
+        let mut warnings = decisions.warnings.clone();
+        let mut applied_bypasses = Vec::new();
+        let mut transfer_bytes = 0u64;
+        let mut total_deletes = 0usize;
+        let mut total_conflicts = 0usize;
+        let mut empty_source_warning = false;
+
+        for ((pair, diffs), actions) in self.pairs().zip(&decisions.pairs) {
+            applied_bypasses.extend(pair.applied_bypasses.iter().cloned());
+            if pair.root_exclusion.is_some() {
+                warnings.push(SyncError {
+                    code: ErrorCode::SafetyCheckFailed,
+                    message: "Selected root is protected by ignore rules; no changes planned."
+                        .into(),
+                    location: Some(ErrorLocation {
+                        pair_id: pair.pair_id,
+                        side: None,
+                        relative_path: None,
+                    }),
+                });
+                continue;
+            }
+
             // Pass 3: deterministic ordering — non-deletes top-down (parents before
             // children for creates/updates), deletes bottom-up (children before parents).
             let mut non_deletes = Vec::new();
             let mut deletes = Vec::new();
             let mut pair_deletes = 0usize;
 
-            for (row, action) in classified {
+            let mut pair_source_present = 0usize;
+            for ((row, &diff), decision) in pair.entries.iter().zip(diffs).zip(actions) {
+                if matches!(diff, Difference::Inaccessible | Difference::Unknown) {
+                    return Err(SyncError {
+                        code: ErrorCode::PartialCompletion,
+                        message: "Cannot build sync plan from incomplete comparison entry".into(),
+                        location: Some(ErrorLocation {
+                            pair_id: pair.pair_id,
+                            side: None,
+                            relative_path: Some(row.key.relative_path.clone()),
+                        }),
+                    });
+                }
+                if matches!(row.left, ScanOutcome::Present { .. }) {
+                    pair_source_present += 1;
+                }
+                let action = decision.action;
                 match action {
                     Action::Create { target } | Action::Update { target } => {
                         let src_outcome = match target {
@@ -758,38 +844,49 @@ impl ComparisonReport {
             transfer_bytes,
             requires_approval,
             warnings,
-            detected_renames,
+            detected_renames: decisions.renames.clone(),
             applied_bypasses,
         })
     }
 }
 
-fn hash_file_blake3(path: &Path) -> Option<String> {
+fn hash_file_blake3(
+    path: &Path,
+    cancel: &crate::CancellationToken,
+) -> Result<Option<String>, SyncError> {
     use std::io::Read;
-    let mut file = std::fs::File::open(path).ok()?;
+    cancel.check()?;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return Ok(None);
+    };
     let mut hasher = blake3::Hasher::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
-        let n = file.read(&mut buf).ok()?;
+        cancel.check()?;
+        let Ok(n) = file.read(&mut buf) else {
+            return Ok(None);
+        };
         if n == 0 {
             break;
         }
         hasher.update(&buf[..n]);
     }
-    Some(hasher.finalize().to_hex().to_string())
+    Ok(Some(hasher.finalize().to_hex().to_string()))
 }
 
 fn detect_renames_for_pair(
-    pair_id: PairId,
     roots: &crate::FolderPair,
-    classified: &mut [(&ScanEntry, Action)],
-    detected: &mut Vec<DetectedRename>,
-    warnings: &mut Vec<SyncError>,
-) {
+    mode: SyncMode,
+    rows: &[ScanEntry],
+    classified: &mut [ReviewedAction],
+    decisions: &mut Decisions,
+    cancel: &crate::CancellationToken,
+) -> Result<(), SyncError> {
     for target in [Side::Right, Side::Left] {
         let mut by_size: HashMap<u64, (Vec<usize>, Vec<usize>)> = HashMap::new();
-        for (idx, (row, action)) in classified.iter().enumerate() {
-            match *action {
+        for (idx, (row, decision)) in rows.iter().zip(&*classified).enumerate() {
+            cancel.check()?;
+            match decision.action {
                 Action::Delete { target: t, .. } if t == target => {
                     let outcome = match target {
                         Side::Right => &row.right,
@@ -827,44 +924,29 @@ fn detect_renames_for_pair(
                 continue;
             }
             let mut by_hash: HashMap<String, (Vec<usize>, Vec<usize>)> = HashMap::new();
-            for &idx in dels {
-                let row = classified[idx].0;
-                let side_root = match target {
-                    Side::Right => &roots.right,
-                    Side::Left => &roots.left,
+            for &idx in dels.iter().chain(cres) {
+                cancel.check()?;
+                let row = &rows[idx];
+                let deleting = classified[idx].action.is_delete();
+                // Deleted files exist on the target, new files on the opposite side.
+                let (root, outcome) = match (target, deleting) {
+                    (Side::Right, true) | (Side::Left, false) => (&roots.right, &row.right),
+                    (Side::Left, true) | (Side::Right, false) => (&roots.left, &row.left),
                 };
-                let outcome = match target {
-                    Side::Right => &row.right,
-                    Side::Left => &row.left,
+                let ScanOutcome::Present { state } = outcome else {
+                    continue;
                 };
-                let digest = match outcome {
-                    ScanOutcome::Present { state } => state.blake3.clone().or_else(|| {
-                        hash_file_blake3(&side_root.join(row.key.relative_path.as_path()))
-                    }),
-                    _ => None,
-                };
-                if let Some(h) = digest {
-                    by_hash.entry(h).or_default().0.push(idx);
-                }
-            }
-            for &idx in cres {
-                let row = classified[idx].0;
-                let src_root = match target {
-                    Side::Right => &roots.left,
-                    Side::Left => &roots.right,
-                };
-                let outcome = match target {
-                    Side::Right => &row.left,
-                    Side::Left => &row.right,
-                };
-                let digest = match outcome {
-                    ScanOutcome::Present { state } => state.blake3.clone().or_else(|| {
-                        hash_file_blake3(&src_root.join(row.key.relative_path.as_path()))
-                    }),
-                    _ => None,
+                let digest = match &state.blake3 {
+                    Some(h) => Some(h.clone()),
+                    None => hash_file_blake3(&root.join(row.key.relative_path.as_path()), cancel)?,
                 };
                 if let Some(h) = digest {
-                    by_hash.entry(h).or_default().1.push(idx);
+                    let (old, new) = by_hash.entry(h).or_default();
+                    if deleting {
+                        old.push(idx);
+                    } else {
+                        new.push(idx);
+                    }
                 }
             }
 
@@ -876,21 +958,28 @@ fn detect_renames_for_pair(
                     continue;
                 }
                 if h_dels.len() == 1 && h_cres.len() == 1 {
-                    let from = classified[h_dels[0]].0.key.relative_path.clone();
-                    let to = classified[h_cres[0]].0.key.relative_path.clone();
-                    detected.push(DetectedRename {
-                        pair_id,
+                    let from = rows[h_dels[0]].key.relative_path.clone();
+                    let to = rows[h_cres[0]].key.relative_path.clone();
+                    decisions.renames.push(DetectedRename {
+                        pair_id: roots.id,
                         target,
                         from,
                         to,
                         size_bytes,
                         blake3: digest,
                     });
+                } else if mode == SyncMode::Mirror {
+                    // The source defines the final paths. Retain the original
+                    // creates and deletes without guessing a move pairing.
+                    continue;
                 } else {
                     for &idx in h_dels.iter().chain(h_cres.iter()) {
-                        classified[idx].1 = Action::Conflict;
+                        classified[idx] = ReviewedAction {
+                            action: Action::Conflict,
+                            origin: Some(ConflictOrigin::AmbiguousRename),
+                        };
                     }
-                    warnings.push(SyncError {
+                    decisions.warnings.push(SyncError {
                         code: ErrorCode::Conflict,
                         message: format!(
                             "Ambiguous rename detected ({} deleted vs {} created matching {} bytes); marked as conflict.",
@@ -899,7 +988,7 @@ fn detect_renames_for_pair(
                             size_bytes
                         ),
                         location: Some(ErrorLocation {
-                            pair_id,
+                            pair_id: roots.id,
                             side: Some(target),
                             relative_path: None,
                         }),
@@ -908,6 +997,7 @@ fn detect_renames_for_pair(
             }
         }
     }
+    Ok(())
 }
 
 fn classify_custom(rules: CustomRules, diff: Difference, policy: DeletionPolicy) -> Action {

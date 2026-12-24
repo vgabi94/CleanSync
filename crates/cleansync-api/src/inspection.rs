@@ -34,8 +34,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CancellationToken, ErrorCode, Exclusion, FileBypass, FilterOptions, Filters, FolderPair,
-    PairId, Profile, RelativePath, RunRequest, SCHEMA_VERSION, Side, SyncError,
+    BypassScope, CancellationToken, ErrorCode, Exclusion, FileBypass, FilterOptions, Filters,
+    FolderPair, PairId, Profile, RelativePath, RunRequest, SCHEMA_VERSION, Side, SyncError,
 };
 
 fn default_bypass_side() -> Side {
@@ -47,7 +47,7 @@ fn default_bypass_side() -> Side {
 pub struct BypassInput {
     /// Pair UUID (required for multi-pair profiles; optional for single-pair requests).
     pub pair_id: Option<PairId>,
-    /// Normalized slash-separated relative path to one regular file.
+    /// Normalized slash-separated relative path to one file or folder.
     pub path: RelativePath,
     /// Rule origin identifier (e.g. ".gitignore", "sub/.gitignore", or "filters.exclude").
     pub rule_source: String,
@@ -56,6 +56,9 @@ pub struct BypassInput {
     pub side: Side,
     /// Exact matching pattern text from the rule (e.g. "*.log").
     pub pattern: String,
+    /// Bypass scope: "path" (default, this file or folder) or "rule" (all matching paths in the pair).
+    #[serde(default, skip_serializing_if = "BypassScope::is_default")]
+    pub scope: BypassScope,
 }
 
 #[derive(Default, Deserialize, JsonSchema)]
@@ -181,6 +184,7 @@ impl Overrides {
                 rule_source: item.rule_source,
                 side: item.side,
                 pattern: item.pattern,
+                scope: item.scope,
             };
             bypass.validate()?;
             options.bypasses.push(bypass);

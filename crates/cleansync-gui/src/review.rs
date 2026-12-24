@@ -4,9 +4,9 @@ use crate::{
     sample::{Tab, Totals},
 };
 use cleansync_api::{
-    Action, CancellationToken, ComparisonReport, ConflictReason, CustomAction, CustomRules,
-    DeletionPolicy, Difference, EntryKey, EntryKind, PairBaseline, PairId, Plan, PlanOptions,
-    ScanEntry, ScanOutcome, Side, SyncError, SyncMode, classify_two_way,
+    Action, CancellationToken, ComparisonReport, ConflictOrigin, ConflictReason, Difference,
+    EntryKey, EntryKind, PairBaseline, PairId, Plan, PlanOptions, ReviewedComparison, ScanOutcome,
+    Side, SyncError,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -58,8 +58,13 @@ pub fn bytes(n: u64) -> String {
     unreachable!()
 }
 
-pub fn problem(diff: Difference) -> &'static str {
-    match diff {
+pub fn problem(node: Node) -> &'static str {
+    match node.origin {
+        Some(ConflictOrigin::AmbiguousRename) => return "Multiple files match this rename",
+        Some(ConflictOrigin::Ancestor) => return "Parent folder has a conflict",
+        None => {}
+    }
+    match node.diff {
         Difference::Ambiguous {
             reason: ConflictReason::NameCollision,
         } => "Names collide by case or Unicode spelling",
@@ -76,86 +81,10 @@ pub fn problem(diff: Difference) -> &'static str {
     }
 }
 
-fn classify_node(
-    row: &ScanEntry,
-    diff: Difference,
-    mode: SyncMode,
-    policy: DeletionPolicy,
-    rules: CustomRules,
-    baseline: Option<&cleansync_api::BaselineEntry>,
-) -> (Kind, Option<Side>) {
-    use Difference::*;
-    match diff {
-        Protected => return (Kind::Ignored, None),
-        Identical => return (Kind::Same, None),
-        _ => {}
+fn classify_node(action: Action, diff: Difference) -> (Kind, Option<Side>) {
+    if diff == Difference::Protected {
+        return (Kind::Ignored, None);
     }
-    let action = match mode {
-        SyncMode::TwoWay => classify_two_way(row, diff, baseline, policy),
-        SyncMode::Custom => {
-            let map = |ca: CustomAction, is_create: bool| match ca {
-                CustomAction::CopyToRight => {
-                    if is_create {
-                        Action::Create {
-                            target: Side::Right,
-                        }
-                    } else {
-                        Action::Update {
-                            target: Side::Right,
-                        }
-                    }
-                }
-                CustomAction::CopyToLeft => {
-                    if is_create {
-                        Action::Create { target: Side::Left }
-                    } else {
-                        Action::Update { target: Side::Left }
-                    }
-                }
-                CustomAction::DeleteRight => Action::Delete {
-                    target: Side::Right,
-                    method: policy,
-                },
-                CustomAction::DeleteLeft => Action::Delete {
-                    target: Side::Left,
-                    method: policy,
-                },
-                CustomAction::Skip => Action::Skip,
-                CustomAction::Conflict => Action::Conflict,
-            };
-            match diff {
-                SourceOnly => map(rules.source_only, true),
-                DestinationOnly => map(rules.destination_only, true),
-                Changed {
-                    newer: Some(Side::Left),
-                } => map(rules.left_newer, false),
-                Changed {
-                    newer: Some(Side::Right),
-                } => map(rules.right_newer, false),
-                Changed { newer: None } => map(rules.equal_time_different, false),
-                _ => Action::Conflict,
-            }
-        }
-        SyncMode::Update | SyncMode::Mirror => match diff {
-            SourceOnly => Action::Create {
-                target: Side::Right,
-            },
-            DestinationOnly if mode == SyncMode::Mirror => Action::Delete {
-                target: Side::Right,
-                method: policy,
-            },
-            DestinationOnly => Action::Skip,
-            Changed { newer } if mode == SyncMode::Mirror || newer == Some(Side::Left) => {
-                Action::Update {
-                    target: Side::Right,
-                }
-            }
-            Changed {
-                newer: Some(Side::Right),
-            } => Action::Skip,
-            _ => Action::Conflict,
-        },
-    };
     match action {
         Action::Create { target } => (Kind::Create, Some(target)),
         Action::Update { target } => (Kind::Update, Some(target)),
@@ -171,12 +100,13 @@ pub struct Node {
     pub kind: Kind,
     pub target: Option<Side>,
     pub diff: Difference,
+    pub origin: Option<ConflictOrigin>,
     pub parent: usize,
     pub branch: bool,
 }
 
 pub struct Review {
-    pub report: ComparisonReport,
+    pub report: ReviewedComparison,
     pub nodes: Vec<Vec<Node>>,
     pub ignored_dirs: HashSet<(usize, usize)>,
     pub totals: Totals,
@@ -192,19 +122,16 @@ impl Review {
         baselines: &HashMap<PairId, PairBaseline>,
         token: &CancellationToken,
     ) -> Result<Self, SyncError> {
+        let report = report.review(baselines, token)?;
         let profile = report.scan().profile();
-        let mode = profile.mode;
-        let policy = profile.safety.deletion_policy;
-        let rules = profile.custom_rules.unwrap_or_default();
         let mut totals = Totals::default();
         let mut per_pair = Vec::new();
         let mut nodes = Vec::new();
         let mut ignored_dirs = HashSet::new();
-        for (pair_idx, (pair, differences)) in report.pairs().enumerate() {
+        for (pair_idx, (pair, differences, actions)) in report.pairs().enumerate() {
             let folder_pair = &profile.folders[pair_idx];
             let mut list: Vec<Node> = Vec::with_capacity(pair.entries.len());
             let mut dirs = HashMap::new();
-            let pair_base = baselines.get(&pair.pair_id);
             for (j, (row, &diff)) in pair.entries.iter().zip(differences).enumerate() {
                 token.check()?;
                 let path = row.key.relative_path.as_path();
@@ -218,8 +145,7 @@ impl Review {
                 if directory(&row.left) || directory(&row.right) {
                     dirs.insert(path, j);
                 }
-                let base_entry = pair_base.and_then(|b| b.entries.get(&row.key.relative_path));
-                let (kind, target) = classify_node(row, diff, mode, policy, rules, base_entry);
+                let (kind, target) = classify_node(actions[j].action, diff);
                 if kind == Kind::Ignored {
                     let excluded_dir = [&row.left, &row.right]
                         .into_iter()
@@ -246,6 +172,7 @@ impl Review {
                     kind,
                     target,
                     diff,
+                    origin: actions[j].origin,
                     branch: false,
                 });
             }
@@ -260,12 +187,7 @@ impl Review {
                 // directory rows are structural, including protected parents.
                 if (directory(&row.left) || directory(&row.right))
                     && (node.branch || node.kind == Kind::Same)
-                    && !matches!(
-                        node.diff,
-                        Difference::Ambiguous { .. }
-                            | Difference::Inaccessible
-                            | Difference::Unknown
-                    )
+                    && !matches!(node.kind, Kind::Conflict | Kind::Ignored)
                 {
                     node.kind = Kind::Folder;
                 }
@@ -519,7 +441,6 @@ pub struct ScanView {
     pub query: Query,
     pub skipped: HashSet<(usize, usize)>,
     pub resolutions: HashMap<(usize, usize), Action>,
-    baselines: HashMap<PairId, PairBaseline>,
     pages: Pages,
     has_branches: [bool; 2],
     generation: u64,
@@ -542,7 +463,6 @@ impl ScanView {
             query,
             skipped: HashSet::new(),
             resolutions: HashMap::new(),
-            baselines,
             pages: built.pages,
             has_branches: built.has_branches,
             generation: 0,
@@ -639,10 +559,7 @@ impl ScanView {
     }
 
     pub fn build_plan(&self, options: PlanOptions) -> Result<Plan, SyncError> {
-        let base = self
-            .data
-            .report
-            .plan_with_baselines(options, &self.baselines)?;
+        let base = self.data.report.plan(options)?;
         if self.skipped.is_empty() && self.resolutions.is_empty() {
             return Ok(base);
         }

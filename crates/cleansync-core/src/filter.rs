@@ -9,8 +9,8 @@ use std::{
 };
 
 use crate::{
-    EntryKind, ErrorCode, ErrorLocation, Exclusion, FileBypass, Filters, FolderPair, PairId,
-    RelativePath, Side, SyncError, SyncMode,
+    BypassScope, EntryKind, ErrorCode, ErrorLocation, Exclusion, FileBypass, Filters, FolderPair,
+    PairId, RelativePath, Side, SyncError, SyncMode,
 };
 pub(crate) use git::is_link;
 use git::{GitTree, Selection};
@@ -264,20 +264,35 @@ impl DirectoryFilter {
         let mut scope = self.clone();
         let mut parts = relative.iter().peekable();
         let mut built = self.dir.clone();
+        let mut all_applied = Vec::new();
         while let Some(part) = parts.next() {
             let is_leaf = parts.peek().is_none();
             let step_kind = if !is_leaf { EntryKind::Directory } else { kind };
             built.push(part);
-            let step_rel = if is_leaf { Some(path) } else { None };
+            let step_rel_owned = if !is_leaf {
+                RelativePath::from_native(&built).ok()
+            } else {
+                None
+            };
+            let step_rel = if is_leaf {
+                Some(path)
+            } else {
+                step_rel_owned.as_ref()
+            };
             let (decision, applied) =
                 scope.classify(part.to_str().unwrap(), step_rel, step_kind, true, true)?;
+            for b in applied {
+                if !all_applied.contains(&b) {
+                    all_applied.push(b);
+                }
+            }
             match decision {
-                FilterDecision::Exclude(reason) => return Ok((Some(reason), applied)),
+                FilterDecision::Exclude(reason) => return Ok((Some(reason), all_applied)),
                 FilterDecision::Descend(child) => scope = child,
-                FilterDecision::Include => return Ok((None, applied)),
+                FilterDecision::Include => return Ok((None, all_applied)),
             }
         }
-        Ok((None, Vec::new()))
+        Ok((None, all_applied))
     }
 
     fn classify(
@@ -296,18 +311,26 @@ impl DirectoryFilter {
             return Ok((Exclude(Exclusion::GitMetadata), Vec::new()));
         }
         let is_dir = kind == EntryKind::Directory;
-        let eligible_bypasses: Vec<&FileBypass> = if !is_dir
-            && let Some(rel) = full_rel
+        let eligible_bypasses: Vec<&FileBypass> = if let Some(rel) = full_rel
             && !self.bypasses.is_empty()
         {
             self.bypasses
                 .iter()
                 .filter(|b| {
-                    b.path == *rel
-                        && match b.side {
-                            Side::Left => left_present,
-                            Side::Right => right_present,
+                    let side_ok = match b.side {
+                        Side::Left => left_present,
+                        Side::Right => right_present,
+                    };
+                    if !side_ok {
+                        return false;
+                    }
+                    match b.scope {
+                        BypassScope::Rule => true,
+                        BypassScope::Path => {
+                            rel.as_path() == b.path.as_path()
+                                || rel.as_path().starts_with(b.path.as_path())
                         }
+                    }
                 })
                 .collect()
         } else {
@@ -330,8 +353,7 @@ impl DirectoryFilter {
         }
         let path = self.dir.join(name);
         if let Match::Ignore(reason) = self.extra.exclude.matched(&path, is_dir) {
-            if !is_dir
-                && let Exclusion::Rule { ref pattern, .. } = reason
+            if let Exclusion::Rule { ref pattern, .. } = reason
                 && !eligible_bypasses.is_empty()
             {
                 let matching: Vec<&FileBypass> = eligible_bypasses
@@ -353,7 +375,7 @@ impl DirectoryFilter {
                     if let Match::Ignore(rem) =
                         self.extra
                             .exclude
-                            .matched_skipping(&path, false, &skip_patterns)
+                            .matched_skipping(&path, is_dir, &skip_patterns)
                     {
                         return Ok((Exclude(rem), applied));
                     }
@@ -398,7 +420,7 @@ impl DirectoryFilter {
                 bypasses: self.bypasses.clone(),
                 root_exclusion: None,
             }),
-            Vec::new(),
+            applied,
         ))
     }
 }

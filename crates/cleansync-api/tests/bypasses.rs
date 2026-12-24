@@ -1,10 +1,10 @@
 use std::{collections::BTreeSet, fs, path::Path};
 
 use cleansync_api::{
-    Action, ApprovalActor, CancellationToken, CompareOptions, ErrorCode, Exclusion, ExecuteOptions,
-    FileBypass, FilterOptions, Filters, FolderPair, McpAccess, McpPolicy, OsCopyBackend,
-    PlanOptions, PlanStore, PortableState, Profile, ProfileStore, RelativePath, RunRequest, Safety,
-    ScanOutcome, Side, SyncError, SyncMode, SystemClock, TrashAdapter,
+    Action, ApprovalActor, BypassScope, CancellationToken, CompareOptions, ErrorCode, Exclusion,
+    ExecuteOptions, FileBypass, FilterOptions, Filters, FolderPair, McpAccess, McpPolicy,
+    OsCopyBackend, PlanOptions, PlanStore, PortableState, Profile, ProfileStore, RelativePath,
+    RunRequest, Safety, ScanOutcome, Side, SyncError, SyncMode, SystemClock, TrashAdapter,
     authorize_mcp_plan_execution, execute_plan, explain_path_detailed,
     inspection::{BypassInput, CreatePlanInput, Overrides, SaveProfileInput},
     plan_store::now_unix_s,
@@ -13,14 +13,15 @@ use tempfile::tempdir;
 
 struct SandboxedTrash(std::path::PathBuf);
 impl TrashAdapter for SandboxedTrash {
-    fn move_to_trash(&self, path: &Path) -> Result<(), SyncError> {
+    fn move_to_trash(&self, path: &Path) -> Result<cleansync_api::TrashOutcome, SyncError> {
         fs::create_dir_all(&self.0).unwrap();
         let n = fs::read_dir(&self.0).unwrap().count();
         let dst = self.0.join(format!(
             "{n}_{}",
             path.file_name().unwrap().to_string_lossy()
         ));
-        fs::rename(path, dst).map_err(|e| SyncError::new(ErrorCode::Unexpected, e.to_string()))
+        fs::rename(path, dst).map_err(|e| SyncError::new(ErrorCode::Unexpected, e.to_string()))?;
+        Ok(cleansync_api::TrashOutcome::Recycled)
     }
 }
 
@@ -65,6 +66,7 @@ exclude = ["*.tmp"]
         rule_source: ".gitignore".into(),
         side: Side::Left,
         pattern: "*.log".into(),
+        scope: BypassScope::Path,
     };
     profile.filters.bypasses.push(bypass.clone());
     let store = ProfileStore::open(dir.path()).unwrap();
@@ -115,6 +117,7 @@ exclude = ["*.tmp"]
         rule_source: ".gitignore".into(),
         side: Side::Left,
         pattern: ".git".into(),
+        scope: BypassScope::Path,
     };
     assert_eq!(
         git_bypass.validate().unwrap_err().code,
@@ -166,6 +169,7 @@ fn duplicate_names_across_pairs_nested_rules_precedence_and_untouched_siblings()
                     rule_source: ".gitignore".into(),
                     side: Side::Left,
                     pattern: "*.log".into(),
+                    scope: BypassScope::Path,
                 },
                 // Nested rule bypass for sub/only_log.log (will still hit parent *.log unless parent also bypassed? Wait: let's check!)
                 // Here parent .gitignore ALSO has *.log, so bypassing ONLY sub/.gitignore leaves parent *.log in force!
@@ -175,6 +179,7 @@ fn duplicate_names_across_pairs_nested_rules_precedence_and_untouched_siblings()
                     rule_source: "sub/.gitignore".into(),
                     side: Side::Left,
                     pattern: "*.log".into(),
+                    scope: BypassScope::Path,
                 },
                 // Same-file independent rule precedence: sub/double.log matches BOTH *.log and double.* in sub/.gitignore!
                 FileBypass {
@@ -183,6 +188,7 @@ fn duplicate_names_across_pairs_nested_rules_precedence_and_untouched_siblings()
                     rule_source: "sub/.gitignore".into(),
                     side: Side::Left,
                     pattern: "double.*".into(),
+                    scope: BypassScope::Path,
                 },
                 // Attempt to bypass a file inside a pruned parent directory: MUST NOT reopen ignored_dir/!
                 FileBypass {
@@ -191,6 +197,7 @@ fn duplicate_names_across_pairs_nested_rules_precedence_and_untouched_siblings()
                     rule_source: ".gitignore".into(),
                     side: Side::Left,
                     pattern: "ignored_dir/".into(),
+                    scope: BypassScope::Path,
                 },
             ],
             ..Default::default()
@@ -261,6 +268,7 @@ fn duplicate_names_across_pairs_nested_rules_precedence_and_untouched_siblings()
                 rule_source: "sub/.gitignore".into(),
                 side: Side::Left,
                 pattern: "double.*".into(),
+                scope: BypassScope::Path,
             }],
             ..Default::default()
         },
@@ -290,6 +298,7 @@ fn duplicate_names_across_pairs_nested_rules_precedence_and_untouched_siblings()
                 rule_source: ".gitignore".into(),
                 side: Side::Left,
                 pattern: "*.log".into(),
+                scope: BypassScope::Path,
             }],
             ..Default::default()
         },
@@ -320,6 +329,7 @@ fn missing_source_in_mirror_cannot_delete_protected_counterpart_and_two_way_keep
         rule_source: ".gitignore".into(),
         side: Side::Left,
         pattern: "*.log".into(),
+        scope: BypassScope::Path,
     };
     let profile = Profile {
         name: "MirrorMissingSource".into(),
@@ -402,6 +412,7 @@ fn stale_approvals_rule_mutation_and_mcp_policy_revocation_fail_closed() {
         rule_source: ".gitignore".into(),
         side: Side::Left,
         pattern: "*.log".into(),
+        scope: BypassScope::Path,
     };
     let profile = Profile {
         name: "PolicyTest".into(),
@@ -568,6 +579,7 @@ fn stale_approvals_rule_mutation_and_mcp_policy_revocation_fail_closed() {
                 rule_source: ".gitignore".into(),
                 side: Side::Left,
                 pattern: "*.log".into(),
+                scope: BypassScope::Path,
             }],
             ..Default::default()
         },
@@ -576,4 +588,124 @@ fn stale_approvals_rule_mutation_and_mcp_policy_revocation_fail_closed() {
     .unwrap();
     assert_eq!(temp_plan.operations.create, 2); // .gitignore + preview.log (NOT sibling.log)
     assert_eq!(temp_plan.applied_bypasses.len(), 1);
+}
+
+#[test]
+fn folder_and_rule_wide_bypasses_unprune_and_respect_other_rules() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let src = root.join("src");
+    let dst = root.join("dst");
+    fs::create_dir_all(src.join("spec/verification")).unwrap();
+    fs::create_dir_all(src.join("target")).unwrap();
+    fs::create_dir_all(&dst).unwrap();
+
+    fs::write(
+        src.join(".gitignore"),
+        "/spec/\n/spec/verification/\ntarget/\n*.log\n",
+    )
+    .unwrap();
+    fs::write(src.join("spec/PLAN.md"), "plan").unwrap();
+    fs::write(src.join("spec/verification/private.png"), "secret").unwrap();
+    fs::write(src.join("target/out.bin"), "bin").unwrap();
+    fs::write(src.join("a.log"), "a").unwrap();
+    fs::write(src.join("b.log"), "b").unwrap();
+
+    let pair = FolderPair::new(&src, &dst);
+    let cancel = CancellationToken::default();
+
+    // 1. Folder path bypass on `spec` includes `spec/PLAN.md` while STILL keeping
+    //    `spec/verification/` protected and `target/` pruned!
+    let folder_profile = Profile {
+        name: "FolderBypass".into(),
+        folders: vec![pair.clone()],
+        mode: SyncMode::Update,
+        comparison: Default::default(),
+        filters: Filters {
+            respect_gitignore: Some(true),
+            bypasses: vec![FileBypass {
+                pair_id: pair.id,
+                path: RelativePath::try_from("spec".to_owned()).unwrap(),
+                rule_source: ".gitignore".into(),
+                side: Side::Left,
+                pattern: "/spec/".into(),
+                scope: BypassScope::Path,
+            }],
+            ..Default::default()
+        },
+        safety: Safety::default(),
+        performance: Default::default(),
+        custom_rules: None,
+    };
+    let scan = RunRequest {
+        profile: folder_profile,
+        excluded_pairs: BTreeSet::new(),
+    }
+    .scan(root, &FilterOptions::default(), &cancel, |_| {})
+    .unwrap();
+    let plan = scan
+        .compare(CompareOptions::default(), &cancel, |_| {})
+        .unwrap()
+        .plan(PlanOptions::default())
+        .unwrap();
+    let created_paths: Vec<String> = plan
+        .items
+        .iter()
+        .filter(|i| matches!(i.action, Action::Create { .. }))
+        .map(|i| i.expected.key.relative_path.as_path().display().to_string())
+        .collect();
+    assert!(created_paths.iter().any(|p| p == "spec/PLAN.md"));
+    assert!(!created_paths.iter().any(|p| p.contains("verification")));
+    assert!(!created_paths.iter().any(|p| p.contains("target")));
+    assert!(!created_paths.iter().any(|p| p.ends_with(".log")));
+    assert_eq!(plan.applied_bypasses.len(), 1);
+
+    // 2. Rule-wide bypass on `*.log` includes BOTH `a.log` and `b.log` while keeping `target/` pruned!
+    let rule_profile = Profile {
+        name: "RuleWideBypass".into(),
+        folders: vec![pair.clone()],
+        mode: SyncMode::Update,
+        comparison: Default::default(),
+        filters: Filters {
+            respect_gitignore: Some(true),
+            bypasses: vec![FileBypass {
+                pair_id: pair.id,
+                path: RelativePath::try_from("a.log".to_owned()).unwrap(),
+                rule_source: ".gitignore".into(),
+                side: Side::Left,
+                pattern: "*.log".into(),
+                scope: BypassScope::Rule,
+            }],
+            ..Default::default()
+        },
+        safety: Safety::default(),
+        performance: Default::default(),
+        custom_rules: None,
+    };
+    let scan2 = RunRequest {
+        profile: rule_profile,
+        excluded_pairs: BTreeSet::new(),
+    }
+    .scan(root, &FilterOptions::default(), &cancel, |_| {})
+    .unwrap();
+    let plan2 = scan2
+        .compare(CompareOptions::default(), &cancel, |_| {})
+        .unwrap()
+        .plan(PlanOptions::default())
+        .unwrap();
+    let created_paths2: Vec<String> = plan2
+        .items
+        .iter()
+        .filter(|i| matches!(i.action, Action::Create { .. }))
+        .map(|i| i.expected.key.relative_path.as_path().display().to_string())
+        .collect();
+    assert!(created_paths2.iter().any(|p| p == "a.log"));
+    assert!(created_paths2.iter().any(|p| p == "b.log"));
+    assert!(!created_paths2.iter().any(|p| p.contains("target")));
+
+    // 3. Verify local wall-clock HH:MM:SS formatting helper!
+    let formatted = cleansync_api::format_local_hms(1_700_000_000);
+    assert_eq!(formatted.len(), 8);
+    assert_eq!(&formatted[2..3], ":");
+    assert_eq!(&formatted[5..6], ":");
 }

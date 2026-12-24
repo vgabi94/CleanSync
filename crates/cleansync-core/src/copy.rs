@@ -3,30 +3,42 @@
 //! concurrency per device and deterministic fault injection.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use uuid::Uuid;
 
 use crate::{
-    Action, AdaptiveConfig, AdaptiveCoordinator, AdaptiveDecisionEvent,
-    COPY_BUFFER_RESERVATION_BYTES, CancellationToken, CopyConcurrency, DeviceBudget, DeviceClass,
-    DeviceId, DirectedPair, EndpointDevice, EndpointResolver, EntryKey, EntryKind, ErrorCode,
-    ErrorLocation, PairController, PairId, Plan, PlanItem, ResourceLimits, ScanOutcome, Side,
-    SyncError, WindowObservation, WorkloadClass, validate_copy_concurrency,
+    Action, ActionEvent, ActionOutcome, COPY_BUFFER_RESERVATION_BYTES, CancellationToken,
+    CopyConcurrency, DEFAULT_GLOBAL_WORKERS, DeviceBudget, DeviceClass, DeviceId, EndpointDevice,
+    EntryKey, EntryKind, ErrorCode, ErrorLocation, PairId, Plan, PlanItem, ResourceLimits,
+    ScanOutcome, Side, SyncError, validate_copy_concurrency,
 };
+
+mod read_ahead;
+use read_ahead::ReadAhead;
 
 pub const STAGING_PREFIX: &str = ".cleansync-stage-";
 const CHUNK_BYTES: usize = 256 * 1024;
 const MAX_TRANSIENT_RETRIES: usize = 2;
+/// Files each worker saves together unless the app setting says otherwise.
+pub const DEFAULT_BATCH_FILES: usize = 64;
+pub const MAX_BATCH_FILES: usize = 1024;
+/// Staged files stay open, and Unix often allows only 256 per process.
+#[cfg(not(windows))]
+const UNIX_BATCH_FILES: usize = 16;
+/// Lets the drive combine and reorder flushes it cannot share.
+const FLUSH_THREADS: usize = 8;
+/// Large files fill a group on their own, so they commit as they finish.
+const GROUP_BYTES: u64 = 16 * 1024 * 1024;
 
 /// OS-provided volume/device identity for a destination root or existing ancestor.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -37,6 +49,12 @@ pub trait StagedFile: Send {
     fn path(&self) -> &Path;
     fn write_all(&mut self, buf: &[u8]) -> io::Result<()>;
     fn flush_and_sync(&mut self) -> io::Result<()>;
+    /// Send cached data and metadata to the device without waiting for the
+    /// device's own cache, so that one later `flush_and_sync` on the volume
+    /// covers it. False means the filesystem cannot, and nothing was done.
+    fn write_back(&mut self) -> io::Result<bool> {
+        Ok(false)
+    }
     fn set_modified(&mut self, mtime: SystemTime) -> io::Result<()>;
 }
 
@@ -44,6 +62,9 @@ pub trait StagedFile: Send {
 /// disconnecting real hardware.
 pub trait CopyBackend: Send + Sync {
     fn volume_identity(&self, root: &Path) -> Result<VolumeIdentity, SyncError>;
+    fn device_class(&self, _root: &Path) -> DeviceClass {
+        DeviceClass::Unknown
+    }
     fn available_space(&self, dir: &Path) -> Result<Option<u64>, SyncError>;
     fn create_dir_all(&self, path: &Path) -> io::Result<()>;
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn Read + Send>>;
@@ -57,6 +78,8 @@ pub trait CopyBackend: Send + Sync {
     ) -> Result<(), SyncError>;
     fn replace_target(&self, staged_path: &Path, target_path: &Path) -> io::Result<()>;
     fn remove_staged(&self, staged_path: &Path) -> io::Result<()>;
+    /// Wait until the names of `entries`, all inside `dir`, are on the disk.
+    fn sync_names(&self, dir: &Path, entries: &[&Path]) -> io::Result<()>;
 }
 
 /// Real OS copy backend.
@@ -82,6 +105,30 @@ impl StagedFile for OsStagedFile {
         self.file.sync_all()
     }
 
+    #[cfg(windows)]
+    fn write_back(&mut self) -> io::Result<bool> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::{
+            Wdk::Storage::FileSystem::NtFlushBuffersFileEx, Win32::System::IO::IO_STATUS_BLOCK,
+        };
+        // From ntifs.h. windows-sys does not export it.
+        const FLUSH_FLAGS_NO_SYNC: u32 = 2;
+        let mut status = IO_STATUS_BLOCK::default();
+        // SAFETY: The handle is open for writing and the status block outlives
+        // the synchronous call. No parameters are defined for this flag.
+        let result = unsafe {
+            NtFlushBuffersFileEx(
+                self.file.as_raw_handle(),
+                FLUSH_FLAGS_NO_SYNC,
+                std::ptr::null(),
+                0,
+                &mut status,
+            )
+        };
+        // Any failure falls back to a full flush, which reports real errors.
+        Ok(result >= 0)
+    }
+
     fn set_modified(&mut self, mtime: SystemTime) -> io::Result<()> {
         self.file.set_modified(mtime)
     }
@@ -96,6 +143,10 @@ impl CopyBackend for OsCopyBackend {
             )
         })?;
         os_volume_identity(&existing)
+    }
+
+    fn device_class(&self, root: &Path) -> DeviceClass {
+        existing_ancestor(root).map_or(DeviceClass::Unknown, |p| crate::drive::device_class(&p))
     }
 
     fn available_space(&self, dir: &Path) -> Result<Option<u64>, SyncError> {
@@ -167,6 +218,27 @@ impl CopyBackend for OsCopyBackend {
         os_replace(staged_path, target_path)
     }
 
+    fn sync_names(&self, dir: &Path, entries: &[&Path]) -> io::Result<()> {
+        let mut options = File::options();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+            options.write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        }
+        #[cfg(not(windows))]
+        options.read(true);
+        if options.open(dir).and_then(|d| d.sync_all()).is_ok() {
+            return Ok(());
+        }
+        // Not every filesystem can flush a folder. Flushing a file covers its
+        // own name.
+        entries
+            .iter()
+            .filter(|p| p.is_file())
+            .try_for_each(|p| File::options().write(true).open(p)?.sync_all())
+    }
+
     fn remove_staged(&self, staged_path: &Path) -> io::Result<()> {
         match fs::remove_file(staged_path) {
             Ok(()) => Ok(()),
@@ -184,12 +256,10 @@ pub struct CopyOptions {
     pub concurrency: Option<CopyConcurrency>,
     /// Override post-copy verification; defaults to `plan.profile.safety.verify_after_copy`.
     pub verify_after_copy: Option<bool>,
+    /// Small files saved together. Defaults to `DEFAULT_BATCH_FILES`.
+    pub batch_files: Option<usize>,
     /// Optional shared admission budget across jobs/pairs.
     pub budget: Option<Arc<DeviceBudget>>,
-    /// Optional endpoint resolver (defaults to backend volume identity).
-    pub resolver: Option<Arc<dyn EndpointResolver>>,
-    /// Adaptive tuning configuration used when `concurrency` is `Auto`.
-    pub adaptive_config: AdaptiveConfig,
     /// Global resource ceilings when constructing a job-local budget.
     pub resource_limits: ResourceLimits,
 }
@@ -200,9 +270,8 @@ impl std::fmt::Debug for CopyOptions {
             .field("expected_volumes", &self.expected_volumes)
             .field("concurrency", &self.concurrency)
             .field("verify_after_copy", &self.verify_after_copy)
+            .field("batch_files", &self.batch_files)
             .field("has_budget", &self.budget.is_some())
-            .field("has_resolver", &self.resolver.is_some())
-            .field("adaptive_config", &self.adaptive_config)
             .field("resource_limits", &self.resource_limits)
             .finish()
     }
@@ -218,7 +287,46 @@ pub struct CopyReport {
     pub bytes_copied: u64,
     pub halted_pairs: HashSet<PairId>,
     pub effective_limit: usize,
-    pub adaptive_events: Vec<AdaptiveDecisionEvent>,
+    /// Cancelled part way. Copies listed above already reached the destination.
+    pub cancelled: bool,
+    pub timings: CopyTimings,
+}
+
+/// Time spent per step, summed over workers.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CopyTimings {
+    /// Waiting for source data, after any read-ahead.
+    pub read_ms: u64,
+    pub write_ms: u64,
+    pub flush_ms: u64,
+    pub rename_ms: u64,
+}
+
+#[derive(Default)]
+struct Clocks {
+    read: AtomicU64,
+    write: AtomicU64,
+    flush: AtomicU64,
+    rename: AtomicU64,
+}
+
+fn timed<T>(clock: &AtomicU64, work: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let out = work();
+    clock.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    out
+}
+
+impl Clocks {
+    fn timings(&self) -> CopyTimings {
+        let ms = |clock: &AtomicU64| clock.load(Ordering::Relaxed) / 1_000_000;
+        CopyTimings {
+            read_ms: ms(&self.read),
+            write_ms: ms(&self.write),
+            flush_ms: ms(&self.flush),
+            rename_ms: ms(&self.rename),
+        }
+    }
 }
 
 /// Capture destination volume identities and verify free-space preflight
@@ -346,15 +454,61 @@ pub fn preflight_destinations(
     Ok(identities)
 }
 
+pub fn validate_batch_files(value: usize) -> Result<usize, SyncError> {
+    if (1..=MAX_BATCH_FILES).contains(&value) {
+        return Ok(value);
+    }
+    Err(SyncError::new(
+        ErrorCode::InvalidArguments,
+        format!("Files per batch must be between 1 and {MAX_BATCH_FILES}"),
+    ))
+}
+
+fn endpoint(backend: &dyn CopyBackend, root: &Path) -> EndpointDevice {
+    match backend.volume_identity(root) {
+        Ok(vol) if !vol.0.is_empty() => EndpointDevice {
+            id: DeviceId::Resolved(vol.0),
+            class: backend.device_class(root),
+        },
+        _ => EndpointDevice {
+            id: DeviceId::UnknownShared,
+            class: DeviceClass::Unknown,
+        },
+    }
+}
+
+/// Copies that `execute_copies` will run at once for this plan.
+pub fn planned_copy_limit(
+    plan: &Plan,
+    backend: &dyn CopyBackend,
+    concurrency: CopyConcurrency,
+) -> usize {
+    let writes: HashSet<PairId> = plan
+        .items
+        .iter()
+        .filter(|i| matches!(i.action, Action::Create { .. } | Action::Update { .. }))
+        .map(|i| i.expected.key.pair_id)
+        .collect();
+    let limit = |root: &Path| concurrency.limit(endpoint(backend, root).class);
+    plan.profile
+        .folders
+        .iter()
+        .filter(|pair| writes.contains(&pair.id))
+        .map(|pair| limit(&pair.left).min(limit(&pair.right)))
+        .max()
+        .unwrap_or_else(|| concurrency.limit(DeviceClass::Unknown))
+        .min(DEFAULT_GLOBAL_WORKERS)
+}
+
 /// Execute all `Create` and `Update` items in `plan` using staged atomic
 /// replacement, bounded concurrency per destination volume, and hard-error
-/// halting for affected pairs.
+/// halting for affected pairs. `on_event` hears about each copy as it happens.
 pub fn execute_copies(
     plan: &Plan,
     backend: &(dyn CopyBackend + Sync),
     options: &CopyOptions,
     cancel: &CancellationToken,
-    on_bytes: impl Fn(&EntryKey, u64) + Send + Sync,
+    on_event: impl Fn(ActionEvent) + Send + Sync,
 ) -> Result<CopyReport, SyncError> {
     cancel.check()?;
     let identities = preflight_destinations(plan, backend, &options.expected_volumes)?;
@@ -366,11 +520,9 @@ pub fn execute_copies(
             .concurrency
             .unwrap_or(plan.profile.performance.copy_concurrency),
     )?;
-    let initial_per_device = match concurrency {
-        CopyConcurrency::Auto => 1,
-        CopyConcurrency::Fixed(n) => n.get(),
-    };
-
+    let batch_files = validate_batch_files(options.batch_files.unwrap_or(DEFAULT_BATCH_FILES))?;
+    #[cfg(not(windows))]
+    let batch_files = batch_files.min(UNIX_BATCH_FILES);
     let pair_map: HashMap<PairId, (&Path, &Path)> = plan
         .profile
         .folders
@@ -378,34 +530,13 @@ pub fn execute_copies(
         .map(|p| (p.id, (p.left.as_path(), p.right.as_path())))
         .collect();
 
-    let resolve_endpoint = |path: &Path, fallback_vol: Option<&VolumeIdentity>| -> EndpointDevice {
-        if let Some(resolver) = &options.resolver {
-            return resolver.resolve(path);
-        }
-        if let Some(vol) = fallback_vol
-            && !vol.0.is_empty()
-        {
-            return EndpointDevice {
-                id: DeviceId::Resolved(vol.0.clone()),
-                class: DeviceClass::Unknown,
-            };
-        }
-        match backend.volume_identity(path) {
-            Ok(vol) if !vol.0.is_empty() => EndpointDevice {
-                id: DeviceId::Resolved(vol.0),
-                class: DeviceClass::Unknown,
-            },
-            _ => EndpointDevice {
-                id: DeviceId::UnknownShared,
-                class: DeviceClass::Unknown,
-            },
-        }
-    };
-
+    let mut new_folders: BTreeMap<PairId, Vec<(&EntryKey, Side, PathBuf)>> = BTreeMap::new();
     let mut report = CopyReport {
-        effective_limit: initial_per_device,
+        effective_limit: concurrency.limit(DeviceClass::Unknown),
         ..CopyReport::default()
     };
+    // Looked up once per root. Asking for every file costs more than copying it.
+    let mut endpoints: HashMap<(PairId, Side), (EndpointDevice, EndpointDevice)> = HashMap::new();
     let mut file_tasks: Vec<(
         &PlanItem,
         Side,
@@ -416,8 +547,12 @@ pub fn execute_copies(
     )> = Vec::new();
 
     // 1. Create directories sequentially top-down before launching file copies.
+    let working = cancel.work();
     for item in &plan.items {
-        cancel.check()?;
+        if cancel.check().is_err() {
+            report.cancelled = true;
+            break;
+        }
         let (Action::Create { target } | Action::Update { target }) = item.action else {
             continue;
         };
@@ -434,6 +569,8 @@ pub fn execute_copies(
             ScanOutcome::Present { state } if state.kind == EntryKind::Directory
         );
         if is_dir {
+            let key = &item.expected.key;
+            on_event(ActionEvent::Started { key, side: target });
             if let Err(err) = backend.create_dir_all(&dst) {
                 let sync_err = map_io_error(
                     err,
@@ -443,96 +580,182 @@ pub fn execute_copies(
                         relative_path: Some(item.expected.key.relative_path.clone()),
                     }),
                 );
-                report.halted_pairs.insert(item.expected.key.pair_id);
-                report.failed.push((item.expected.key.clone(), sync_err));
+                on_event(ActionEvent::Finished {
+                    key,
+                    side: target,
+                    outcome: ActionOutcome::Failed(&sync_err),
+                });
+                report.halted_pairs.insert(key.pair_id);
+                report.failed.push((key.clone(), sync_err));
             } else {
-                report.created_dirs.push(item.expected.key.clone());
+                report.created_dirs.push(key.clone());
+                new_folders
+                    .entry(key.pair_id)
+                    .or_default()
+                    .push((key, target, dst));
             }
         } else {
-            let src_dev = resolve_endpoint(src_root, None);
-            let dst_vol_hint = if target == Side::Right {
-                identities.get(&item.expected.key.pair_id)
-            } else {
-                None
-            };
-            let dst_dev = resolve_endpoint(dst_root, dst_vol_hint);
+            let pair_id = item.expected.key.pair_id;
+            let (src_dev, dst_dev) = endpoints
+                .entry((pair_id, target))
+                .or_insert_with(|| (endpoint(backend, src_root), endpoint(backend, dst_root)))
+                .clone();
             file_tasks.push((item, target, src, dst, src_dev, dst_dev));
         }
     }
 
-    if file_tasks.is_empty() {
+    for (pair_id, folders) in &new_folders {
+        let paths: Vec<_> = folders.iter().map(|(.., dst)| dst.as_path()).collect();
+        if let Err(err) = sync_names(backend, &paths) {
+            let location = Some(ErrorLocation {
+                pair_id: *pair_id,
+                side: None,
+                relative_path: None,
+            });
+            return Err(map_io_error(err, location));
+        }
+        for &(key, side, _) in folders {
+            on_event(ActionEvent::Finished {
+                key,
+                side,
+                outcome: ActionOutcome::CreatedFolder,
+            });
+        }
+    }
+    drop(working);
+
+    if report.cancelled || file_tasks.is_empty() {
         return Ok(report);
     }
 
-    // 2. Initialize shared admission budget + adaptive coordinator across directed pairs.
+    // 2. Share one budget across pairs and give each drive its own limit.
     let budget = options
         .budget
         .clone()
-        .unwrap_or_else(|| DeviceBudget::new(initial_per_device, options.resource_limits));
-    let mut coordinator = AdaptiveCoordinator::new();
-    let mut pair_stats: HashMap<DirectedPair, (EndpointDevice, EndpointDevice, usize, u64)> =
-        HashMap::new();
-    for (item, target, _, _, src_dev, dst_dev) in &file_tasks {
-        let src_outcome = match target {
-            Side::Right => &item.expected.left,
-            Side::Left => &item.expected.right,
-        };
-        let size = match src_outcome {
-            ScanOutcome::Present { state } => state.size_bytes,
-            _ => 0,
-        };
-        let dp = DirectedPair {
-            source: src_dev.id.clone(),
-            dest: dst_dev.id.clone(),
-        };
-        pair_stats
-            .entry(dp)
-            .and_modify(|(_, _, c, b)| {
-                *c += 1;
-                *b = b.saturating_add(size);
-            })
-            .or_insert_with(|| (src_dev.clone(), dst_dev.clone(), 1, size));
+        .unwrap_or_else(|| DeviceBudget::new(1, options.resource_limits));
+    let mut worker_count = 0;
+    let mut most = 1;
+    for (src_dev, dst_dev) in endpoints.values() {
+        let mut limit = options.resource_limits.max_global_workers;
+        for dev in [src_dev, dst_dev] {
+            let allowed = concurrency.limit(dev.class);
+            budget.set_device_limit(dev.id.clone(), allowed);
+            limit = limit.min(allowed);
+        }
+        worker_count += limit;
+        most = most.max(limit);
     }
-    for (src_dev, dst_dev, count, total_bytes) in pair_stats.values() {
-        let workload = WorkloadClass::classify(*count as u64, *total_bytes);
-        let ctrl = PairController::new(
-            src_dev.clone(),
-            dst_dev.clone(),
-            concurrency,
-            workload,
-            *count,
-            options.resource_limits.max_global_workers,
-            0,
-            None,
-            options.adaptive_config,
-        );
-        coordinator.register(ctrl, Some(&budget));
-    }
-    let coordinator = Mutex::new(coordinator);
-
-    let max_possible_limit = match concurrency {
-        CopyConcurrency::Auto => options.adaptive_config.max_auto_limit,
-        CopyConcurrency::Fixed(n) => n.get(),
-    };
-    let worker_count = max_possible_limit
-        .saturating_mul(pair_stats.len().max(1))
+    report.effective_limit = most;
+    let worker_count = worker_count
         .clamp(1, options.resource_limits.max_global_workers.max(1))
         .min(file_tasks.len());
 
     let halted = Mutex::new(report.halted_pairs.clone());
-    type CopyOutcome =
-        Result<(EntryKey, Side, u64, Option<SyncError>), (EntryKey, SyncError, bool)>;
+    type CopyOutcome = Result<(EntryKey, Side, u64, Option<SyncError>), (EntryKey, SyncError)>;
     let results: Mutex<Vec<CopyOutcome>> = Mutex::new(Vec::with_capacity(file_tasks.len()));
     let next_index = AtomicUsize::new(0);
-    let remaining = AtomicUsize::new(file_tasks.len());
     let cancelled = AtomicBool::new(false);
-    let start_instant = std::time::Instant::now();
-    let window_state: Mutex<HashMap<DirectedPair, (u64, u64, u64)>> = Mutex::new(HashMap::new());
+    let clocks = Clocks::default();
+    let ctx = CopyContext {
+        backend,
+        verify,
+        cancel,
+        on_event: &on_event,
+        clocks: &clocks,
+    };
+    let sizes: Vec<_> = file_tasks
+        .iter()
+        .map(|(item, target, src, _, src_dev, dst_dev)| {
+            let outcome = match target {
+                Side::Right => &item.expected.left,
+                Side::Left => &item.expected.right,
+            };
+            // Reading ahead on the drive being written would only add seeks.
+            match outcome {
+                ScanOutcome::Present { state } if src_dev.id != dst_dev.id => {
+                    Some((src.as_path(), state.size_bytes))
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    let ahead = ReadAhead::new(sizes);
+    let skipped = Mutex::new(Vec::new());
+    let skip = |key: &EntryKey, side: Side| {
+        skipped.lock().unwrap().push(key.clone());
+        on_event(ActionEvent::Finished {
+            key,
+            side,
+            outcome: ActionOutcome::Skipped,
+        });
+    };
+    let fail = |key: &EntryKey, side: Side, err: SyncError, hard_halt: bool| {
+        if hard_halt {
+            halted.lock().unwrap().insert(key.pair_id);
+        }
+        on_event(ActionEvent::Finished {
+            key,
+            side,
+            outcome: ActionOutcome::Failed(&err),
+        });
+        results.lock().unwrap().push(Err((key.clone(), err)));
+    };
+    // Record one group's outcomes, retrying transient failures alone.
+    let finish_group = |group: &mut Vec<Staged>| {
+        for (job, mut outcome) in commit_group(&ctx, std::mem::take(group)) {
+            for _ in 0..MAX_TRANSIENT_RETRIES {
+                if !matches!(&outcome, Err((err, hard)) if is_retryable(err, *hard)) {
+                    break;
+                }
+                outcome = stage_file(&ctx, &job, None).and_then(|staged| {
+                    commit_group(&ctx, vec![staged])
+                        .pop()
+                        .expect("one outcome per staged file")
+                        .1
+                });
+            }
+            match outcome {
+                Ok((bytes, warning)) => {
+                    on_event(ActionEvent::Finished {
+                        key: job.key,
+                        side: job.target,
+                        outcome: ActionOutcome::Copied { bytes },
+                    });
+                    results
+                        .lock()
+                        .unwrap()
+                        .push(Ok((job.key.clone(), job.target, bytes, warning)));
+                }
+                Err((err, _)) if err.code == ErrorCode::Cancelled => {
+                    cancelled.store(true, Ordering::Release);
+                }
+                Err((err, hard_halt)) => fail(job.key, job.target, err, hard_halt),
+            }
+        }
+    };
 
+    let guards: Vec<_> = (0..worker_count).map(|_| ahead.worker()).collect();
     std::thread::scope(|scope| {
-        for _ in 0..worker_count {
-            scope.spawn(|| {
+        scope.spawn(|| ahead.run(backend, cancel));
+        for guard in guards {
+            let (ctx, ahead, finish_group) = (&ctx, &ahead, &finish_group);
+            let (skip, fail) = (&skip, &fail);
+            let (file_tasks, pair_map, identities) = (&file_tasks, &pair_map, &identities);
+            let (halted, cancelled) = (&halted, &cancelled);
+            let (budget, next_index) = (&budget, &next_index);
+            scope.spawn(move || {
+                let _guard = guard;
+                let _working = cancel.work();
+                let mut group: Vec<Staged> = Vec::new();
+                // Kept until the group commits, so workers sharing one slot
+                // fill whole groups in turn instead of many partial ones.
+                let mut permit = None;
                 loop {
+                    // Do not leave finished files uncommitted during a pause.
+                    if cancel.is_paused() {
+                        finish_group(&mut group);
+                        permit = None;
+                    }
                     if cancel.is_cancelled() {
                         cancelled.store(true, Ordering::Release);
                         break;
@@ -542,38 +765,52 @@ pub fn execute_copies(
                     else {
                         break;
                     };
-                    if halted.lock().unwrap().contains(&item.expected.key.pair_id) {
-                        remaining.fetch_sub(1, Ordering::AcqRel);
+                    let key = &item.expected.key;
+                    // One flush covers one volume, so a group stays in one root.
+                    if group.first().is_some_and(|s| {
+                        s.job.key.pair_id != key.pair_id || s.job.target != *target
+                    }) {
+                        finish_group(&mut group);
+                        permit = None;
+                    }
+                    let is_halted = || halted.lock().unwrap().contains(&key.pair_id);
+                    if is_halted() {
+                        ahead.take(idx);
+                        skip(key, *target);
                         continue;
                     }
-                    let permit = match budget.acquire(
-                        src_dev.id.clone(),
-                        dst_dev.id.clone(),
-                        2,
-                        COPY_BUFFER_RESERVATION_BYTES,
-                        cancel,
-                    ) {
-                        Ok(p) => p,
-                        Err(_) => {
-                            cancelled.store(true, Ordering::Release);
-                            break;
+                    if permit.is_none() {
+                        match budget.acquire(
+                            src_dev.id.clone(),
+                            dst_dev.id.clone(),
+                            2,
+                            COPY_BUFFER_RESERVATION_BYTES,
+                            cancel,
+                        ) {
+                            Ok(p) => permit = Some(p),
+                            Err(_) => {
+                                cancelled.store(true, Ordering::Release);
+                                break;
+                            }
                         }
-                    };
+                    }
                     if cancel.check().is_err() {
-                        drop(permit);
                         cancelled.store(true, Ordering::Release);
                         break;
                     }
-                    if halted.lock().unwrap().contains(&item.expected.key.pair_id) {
-                        drop(permit);
-                        remaining.fetch_sub(1, Ordering::AcqRel);
+                    if is_halted() {
+                        ahead.take(idx);
+                        skip(key, *target);
+                        if group.is_empty() {
+                            permit = None;
+                        }
                         continue;
                     }
-                    let (left_root, right_root) = pair_map[&item.expected.key.pair_id];
+                    let (left_root, right_root) = pair_map[&key.pair_id];
                     let (dst_root, expected_vol, src_outcome) = match target {
                         Side::Right => (
                             right_root,
-                            identities.get(&item.expected.key.pair_id),
+                            identities.get(&key.pair_id),
                             &item.expected.left,
                         ),
                         Side::Left => (left_root, None, &item.expected.right),
@@ -584,97 +821,51 @@ pub fn execute_copies(
                         }
                         _ => None,
                     };
-                    let file_res = copy_one_file(
-                        backend,
-                        &item.expected.key,
-                        *target,
+                    let job = CopyJob {
+                        key,
+                        target: *target,
                         src,
                         dst,
-                        dst_root,
+                        dest_root: dst_root,
                         expected_vol,
                         expected_mtime,
-                        verify,
-                        cancel,
-                        &on_bytes,
-                    );
-                    let active_now = budget.active_count(&dst_dev.id);
-                    drop(permit);
-                    let left_over = remaining.fetch_sub(1, Ordering::AcqRel).saturating_sub(1);
-
-                    match file_res {
-                        Ok((bytes, meta_warn)) => {
-                            if matches!(concurrency, CopyConcurrency::Auto) {
-                                let dp = DirectedPair {
-                                    source: src_dev.id.clone(),
-                                    dest: dst_dev.id.clone(),
-                                };
-                                let now_ms = start_instant.elapsed().as_millis() as u64;
-                                let mut ws = window_state.lock().unwrap();
-                                let entry = ws.entry(dp.clone()).or_insert((now_ms, 0, 0));
-                                entry.1 = entry.1.saturating_add(bytes);
-                                entry.2 += 1;
-                                let dur = now_ms.saturating_sub(entry.0);
-                                if dur >= options.adaptive_config.window_ms {
-                                    let (w_bytes, w_files) = (entry.1, entry.2);
-                                    *entry = (now_ms, 0, 0);
-                                    drop(ws);
-                                    let obs = WindowObservation {
-                                        now_ms,
-                                        useful_bytes: w_bytes,
-                                        completed_files: w_files,
-                                        duration_ms: dur,
-                                        backlog: left_over,
-                                        active_copies: active_now.max(1),
-                                        workload: WorkloadClass::classify(w_files, w_bytes),
-                                        distorted: false,
-                                        pressure_or_stall: false,
-                                        avg_latency_ms: dur / w_files.max(1),
-                                    };
-                                    let _ = coordinator.lock().unwrap().observe(
-                                        &dp,
-                                        obs,
-                                        Some(&budget),
-                                    );
-                                }
+                    };
+                    let data = timed(&ctx.clocks.read, || ahead.take(idx));
+                    // `commit_group` checks again before anything is renamed.
+                    let volume = if group.is_empty() {
+                        job.check_volume(backend)
+                    } else {
+                        Ok(())
+                    };
+                    let staged = volume.and_then(|()| stage_file(ctx, &job, data));
+                    match staged {
+                        Ok(staged) => {
+                            group.push(staged);
+                            if group.len() >= batch_files
+                                || group.iter().map(|s| s.bytes).sum::<u64>() >= GROUP_BYTES
+                            {
+                                finish_group(&mut group);
                             }
-                            results.lock().unwrap().push(Ok((
-                                item.expected.key.clone(),
-                                *target,
-                                bytes,
-                                meta_warn,
-                            )));
                         }
-                        Err((err, hard_halt)) => {
-                            if err.code == ErrorCode::Cancelled {
-                                cancelled.store(true, Ordering::Release);
-                                break;
-                            }
-                            if hard_halt {
-                                halted.lock().unwrap().insert(item.expected.key.pair_id);
-                            }
-                            results.lock().unwrap().push(Err((
-                                item.expected.key.clone(),
-                                err,
-                                hard_halt,
-                            )));
+                        Err((err, _)) if err.code == ErrorCode::Cancelled => {
+                            cancelled.store(true, Ordering::Release);
+                            break;
                         }
+                        Err((err, hard_halt)) => fail(key, *target, err, hard_halt),
+                    }
+                    if group.is_empty() {
+                        permit = None;
                     }
                 }
+                // Also after cancellation. These files are complete.
+                finish_group(&mut group);
             });
         }
     });
-
-    let coord = coordinator.into_inner().unwrap();
-    let mut max_eff = 1usize;
-    for dp in pair_stats.keys() {
-        if let Some(ctrl) = coord.controller(dp) {
-            max_eff = max_eff.max(ctrl.effective_limit());
-            report.adaptive_events.extend(ctrl.events().iter().cloned());
-        }
-    }
-    report.effective_limit = max_eff;
+    report.timings = clocks.timings();
 
     report.halted_pairs = halted.into_inner().unwrap();
+    report.skipped = skipped.into_inner().unwrap();
     for outcome in results.into_inner().unwrap() {
         match outcome {
             Ok((key, target, bytes, meta_warn)) => {
@@ -684,168 +875,371 @@ pub fn execute_copies(
                     report.metadata_warnings.push((key, target, warn));
                 }
             }
-            Err((key, err, _)) => {
-                report.failed.push((key, err));
-            }
+            Err(failure) => report.failed.push(failure),
         }
     }
 
-    if cancelled.load(Ordering::Acquire) {
-        return Err(SyncError::new(ErrorCode::Cancelled, "Job cancelled"));
-    }
+    report.cancelled = cancelled.load(Ordering::Acquire);
     Ok(report)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn copy_one_file(
-    backend: &dyn CopyBackend,
-    key: &EntryKey,
-    target: Side,
-    src: &Path,
-    dst: &Path,
-    dest_root: &Path,
-    expected_vol: Option<&VolumeIdentity>,
-    expected_mtime: Option<SystemTime>,
+struct CopyContext<'a> {
+    backend: &'a dyn CopyBackend,
     verify: bool,
-    cancel: &CancellationToken,
-    on_bytes: &(dyn Fn(&EntryKey, u64) + Sync),
-) -> Result<(u64, Option<SyncError>), (SyncError, bool)> {
-    let loc = || {
+    cancel: &'a CancellationToken,
+    on_event: &'a (dyn Fn(ActionEvent) + Send + Sync),
+    clocks: &'a Clocks,
+}
+
+#[derive(Clone, Copy)]
+struct CopyJob<'a> {
+    key: &'a EntryKey,
+    target: Side,
+    src: &'a Path,
+    dst: &'a Path,
+    dest_root: &'a Path,
+    expected_vol: Option<&'a VolumeIdentity>,
+    expected_mtime: Option<SystemTime>,
+}
+
+/// A complete copy beside its target that is neither durable nor visible yet.
+struct Staged<'a> {
+    job: CopyJob<'a>,
+    file: Box<dyn StagedFile>,
+    path: PathBuf,
+    bytes: u64,
+    /// Present only when verification is enabled.
+    digest: Option<[u8; 32]>,
+    warning: Option<SyncError>,
+}
+
+/// The flag marks errors that must stop the whole pair.
+type CopyError = (SyncError, bool);
+type Committed<'a> = (CopyJob<'a>, Result<(u64, Option<SyncError>), CopyError>);
+
+impl CopyJob<'_> {
+    fn location(&self) -> Option<ErrorLocation> {
         Some(ErrorLocation {
-            pair_id: key.pair_id,
-            side: Some(target),
-            relative_path: Some(key.relative_path.clone()),
+            pair_id: self.key.pair_id,
+            side: Some(self.target),
+            relative_path: Some(self.key.relative_path.clone()),
         })
-    };
+    }
 
-    for attempt in 0..=MAX_TRANSIENT_RETRIES {
-        cancel.check().map_err(|e| (e, false))?;
+    fn io_error(&self, error: io::Error) -> CopyError {
+        classify_copy_io_error(error, self.location())
+    }
 
-        let parent = dst.parent().ok_or_else(|| {
-            (
-                SyncError {
-                    code: ErrorCode::InvalidArguments,
-                    message: format!("Target path has no parent directory: {}", dst.display()),
-                    location: loc(),
-                },
-                false,
-            )
-        })?;
+    fn check_volume(&self, backend: &dyn CopyBackend) -> Result<(), CopyError> {
+        let Some(expected) = self.expected_vol else {
+            return Ok(());
+        };
+        let current = backend
+            .volume_identity(self.dest_root)
+            .map_err(|e| (e, true))?;
+        if current == *expected {
+            return Ok(());
+        }
+        Err((
+            SyncError {
+                code: ErrorCode::SafetyCheckFailed,
+                message: format!(
+                    "Destination volume changed during copy for {}",
+                    self.dest_root.display()
+                ),
+                location: self.location(),
+            },
+            true,
+        ))
+    }
+}
+
+fn is_retryable(err: &SyncError, hard: bool) -> bool {
+    !hard && err.code == ErrorCode::Unexpected && err.message.contains("transient")
+}
+
+/// Write one complete temporary file, using contents already read ahead when
+/// available. Nothing reaches the target name until `commit_group`.
+fn stage_file<'a>(
+    ctx: &CopyContext,
+    job: &CopyJob<'a>,
+    mut data: Option<Vec<u8>>,
+) -> Result<Staged<'a>, CopyError> {
+    let mut attempt = 0;
+    loop {
+        match stage_once(ctx, job, data.take()) {
+            Err((err, hard)) if attempt < MAX_TRANSIENT_RETRIES && is_retryable(&err, hard) => {
+                attempt += 1;
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
+fn stage_once<'a>(
+    ctx: &CopyContext,
+    job: &CopyJob<'a>,
+    data: Option<Vec<u8>>,
+) -> Result<Staged<'a>, CopyError> {
+    let backend = ctx.backend;
+    let check = || ctx.cancel.check().map_err(|e| (e, false));
+    check()?;
+    (ctx.on_event)(ActionEvent::Started {
+        key: job.key,
+        side: job.target,
+    });
+    let parent = job.dst.parent().ok_or_else(|| {
+        (
+            SyncError {
+                code: ErrorCode::InvalidArguments,
+                message: format!("Target path has no parent directory: {}", job.dst.display()),
+                location: job.location(),
+            },
+            false,
+        )
+    })?;
+    let mut file = timed(&ctx.clocks.write, || {
         backend
             .create_dir_all(parent)
-            .map_err(|e| classify_copy_io_error(e, loc()))?;
+            .map_err(|e| job.io_error(e))?;
+        backend.create_staged(parent).map_err(|e| job.io_error(e))
+    })?;
+    let path = file.path().to_path_buf();
 
-        // Re-check volume identity before staging/committing writes.
-        if let Some(expected) = expected_vol {
-            let current = backend.volume_identity(dest_root).map_err(|e| (e, true))?;
-            if current != *expected {
-                return Err((
+    let mut hasher = ctx.verify.then(blake3::Hasher::new);
+    let mut bytes = 0u64;
+    let mut write = |chunk: &[u8]| -> Result<(), CopyError> {
+        timed(&ctx.clocks.write, || file.write_all(chunk)).map_err(|e| job.io_error(e))?;
+        if let Some(hasher) = &mut hasher {
+            hasher.update(chunk);
+        }
+        bytes = bytes.saturating_add(chunk.len() as u64);
+        (ctx.on_event)(ActionEvent::Bytes {
+            key: job.key,
+            bytes: chunk.len() as u64,
+        });
+        Ok(())
+    };
+    let written = (|| {
+        if let Some(data) = data {
+            return if data.is_empty() {
+                Ok(())
+            } else {
+                write(&data)
+            };
+        }
+        let mut reader =
+            timed(&ctx.clocks.read, || backend.open_read(job.src)).map_err(|e| job.io_error(e))?;
+        let mut buf = vec![0u8; CHUNK_BYTES];
+        loop {
+            check()?;
+            let n =
+                timed(&ctx.clocks.read, || reader.read(&mut buf)).map_err(|e| job.io_error(e))?;
+            if n == 0 {
+                return Ok(());
+            }
+            write(&buf[..n])?;
+        }
+    })()
+    // Cancelling during a single-chunk file must not commit it.
+    .and_then(|()| check());
+    if let Err(err) = written {
+        drop(file);
+        let _ = backend.remove_staged(&path);
+        return Err(err);
+    }
+
+    let mtime = job
+        .expected_mtime
+        .or_else(|| backend.read_modified(job.src).ok().flatten());
+    let warning = mtime
+        .and_then(|ts| timed(&ctx.clocks.write, || file.set_modified(ts)).err())
+        .map(|e| SyncError {
+            code: ErrorCode::PartialCompletion,
+            message: format!("Copied the file but could not preserve its modification time ({e})."),
+            location: job.location(),
+        });
+    (ctx.on_event)(ActionEvent::Written { key: job.key });
+    Ok(Staged {
+        job: *job,
+        path,
+        bytes,
+        digest: hasher.map(|h| *h.finalize().as_bytes()),
+        warning,
+        file,
+    })
+}
+
+/// Wait until new names are on the disk. Works on every filesystem: names live
+/// in folders, so those are what gets flushed.
+fn sync_names(backend: &dyn CopyBackend, entries: &[&Path]) -> io::Result<()> {
+    let mut folders: BTreeMap<&Path, Vec<&Path>> = BTreeMap::new();
+    for entry in entries {
+        if let Some(parent) = entry.parent() {
+            folders.entry(parent).or_default().push(entry);
+        }
+    }
+    folders.iter().try_for_each(|(dir, entries)| {
+        let mut outcome = backend.sync_names(dir, entries);
+        // A virus scanner can briefly lock something that just appeared.
+        for delay_ms in [20, 100, 500] {
+            if outcome.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(delay_ms));
+            outcome = backend.sync_names(dir, entries);
+        }
+        outcome
+    })
+}
+
+/// Put every staged file's contents on the disk.
+fn flush_group(group: &mut [Staged]) -> Vec<Option<CopyError>> {
+    let last = group.len() - 1;
+    let mut pending = Vec::new();
+    let mut errors: Vec<Option<CopyError>> = group.iter().map(|_| None).collect();
+    let mut shared = false;
+    for (index, (staged, error)) in group.iter_mut().zip(&mut errors).enumerate() {
+        // The last file always gets a full flush, which covers the others.
+        match if index < last {
+            staged.file.write_back()
+        } else {
+            Ok(false)
+        } {
+            Ok(true) => shared = true,
+            Ok(false) => pending.push((staged, error)),
+            Err(e) => *error = Some(staged.job.io_error(e)),
+        }
+    }
+    // Drives without a shared flush get every flush at once instead.
+    let (sync, mut rest) = {
+        let sync = pending.pop();
+        (sync, pending)
+    };
+    let flush = |(staged, error): &mut (&mut Staged, &mut Option<CopyError>)| {
+        **error = staged
+            .file
+            .flush_and_sync()
+            .err()
+            .map(|e| staged.job.io_error(e));
+    };
+    if !rest.is_empty() {
+        let size = rest.len().div_ceil(FLUSH_THREADS);
+        std::thread::scope(|scope| {
+            for chunk in rest.chunks_mut(size) {
+                scope.spawn(move || chunk.iter_mut().for_each(flush));
+            }
+        });
+    }
+    if let Some(mut sync) = sync {
+        flush(&mut sync);
+    }
+    // Without the shared flush, none of the group is known to be safe.
+    if shared && let Some((cause, hard)) = errors[last].clone() {
+        for (staged, error) in group.iter().zip(&mut errors) {
+            error.get_or_insert_with(|| {
+                let mut err = cause.clone();
+                err.location = staged.job.location();
+                (err, hard)
+            });
+        }
+    }
+    errors
+}
+
+/// Make a group of staged files durable, then rename them. The same steps run
+/// on every filesystem.
+///
+/// Contents always reach the disk before their target name exists, so a power
+/// failure can leave temporary files but never a damaged target. Every file
+/// must belong to the same root.
+fn commit_group<'a>(ctx: &CopyContext, mut group: Vec<Staged<'a>>) -> Vec<Committed<'a>> {
+    let Some(last) = group.len().checked_sub(1) else {
+        return Vec::new();
+    };
+    let backend = ctx.backend;
+    // 1. Contents first.
+    (ctx.on_event)(ActionEvent::Saving { files: last + 1 });
+    let mut errors = timed(&ctx.clocks.flush, || flush_group(&mut group));
+
+    // Handles must close before verification and renaming on Windows.
+    // Closing counts as writing: that is when virus scanners read a new file.
+    let group: Vec<_> = timed(&ctx.clocks.write, || {
+        group
+            .into_iter()
+            .map(|s| (s.job, s.path, s.bytes, s.digest, s.warning))
+            .collect()
+    });
+
+    // 2. Verify, then confirm the destination is still the same volume.
+    for ((job, path, _, digest, _), error) in group.iter().zip(&mut errors) {
+        if error.is_none()
+            && let Some(digest) = digest
+        {
+            (ctx.on_event)(ActionEvent::Verifying {
+                key: job.key,
+                side: job.target,
+            });
+            *error = timed(&ctx.clocks.read, || {
+                backend.verify_staged(path, digest, ctx.cancel)
+            })
+            .err()
+            .map(|mut e| {
+                e.location = job.location();
+                (e, true)
+            });
+        }
+    }
+    if let Err((err, hard)) = group[last].0.check_volume(backend) {
+        for ((job, ..), error) in group.iter().zip(&mut errors) {
+            error.get_or_insert_with(|| {
+                let mut err = err.clone();
+                err.location = job.location();
+                (err, hard)
+            });
+        }
+    }
+
+    // 3. Rename, then wait for the new names.
+    timed(&ctx.clocks.rename, || {
+        let mut renamed = Vec::new();
+        for (index, ((job, path, ..), error)) in group.iter().zip(&mut errors).enumerate() {
+            if error.is_none() {
+                match backend.replace_target(path, job.dst) {
+                    Ok(()) => renamed.push(index),
+                    Err(e) => *error = Some(job.io_error(e)),
+                }
+            }
+        }
+        let targets: Vec<_> = renamed.iter().map(|&i| group[i].0.dst).collect();
+        if let Err(e) = sync_names(backend, &targets) {
+            for index in renamed {
+                errors[index] = Some((
                     SyncError {
-                        code: ErrorCode::SafetyCheckFailed,
+                        code: ErrorCode::PartialCompletion,
                         message: format!(
-                            "Destination volume changed during copy for {}",
-                            dest_root.display()
+                            "The file was copied, but the drive did not confirm it was saved ({e})."
                         ),
-                        location: loc(),
+                        location: group[index].0.location(),
                     },
                     true,
                 ));
             }
         }
+    });
 
-        let mut staged = backend
-            .create_staged(parent)
-            .map_err(|e| classify_copy_io_error(e, loc()))?;
-        let staged_path = staged.path().to_path_buf();
-
-        let step: Result<(u64, Option<SyncError>), (SyncError, bool)> = (|| {
-            let mut reader = backend
-                .open_read(src)
-                .map_err(|e| classify_copy_io_error(e, loc()))?;
-            let mtime = expected_mtime.or_else(|| backend.read_modified(src).ok().flatten());
-            let mut hasher = blake3::Hasher::new();
-            let mut buf = vec![0u8; CHUNK_BYTES];
-            let mut total = 0u64;
-            loop {
-                cancel.check().map_err(|e| (e, false))?;
-                let n = reader
-                    .read(&mut buf)
-                    .map_err(|e| classify_copy_io_error(e, loc()))?;
-                if n == 0 {
-                    break;
-                }
-                staged
-                    .write_all(&buf[..n])
-                    .map_err(|e| classify_copy_io_error(e, loc()))?;
-                hasher.update(&buf[..n]);
-                total = total.saturating_add(n as u64);
-                on_bytes(key, n as u64);
+    group
+        .into_iter()
+        .zip(errors)
+        .map(|((job, path, bytes, _, warning), error)| match error {
+            None => (job, Ok((bytes, warning))),
+            Some(error) => {
+                // The original target remains intact.
+                let _ = backend.remove_staged(&path);
+                (job, Err(error))
             }
-            staged
-                .flush_and_sync()
-                .map_err(|e| classify_copy_io_error(e, loc()))?;
-            let mut meta_warning = None;
-            if let Some(ts) = mtime
-                && let Err(e) = staged.set_modified(ts)
-            {
-                meta_warning = Some(SyncError {
-                    code: ErrorCode::PartialCompletion,
-                    message: format!(
-                        "Copied the file but could not preserve its modification time ({e})."
-                    ),
-                    location: loc(),
-                });
-            }
-            // Drop handle before verification and replacement (required on Windows!).
-            drop(staged);
-
-            if verify {
-                let digest = hasher.finalize();
-                backend
-                    .verify_staged(&staged_path, digest.as_bytes(), cancel)
-                    .map_err(|mut e| {
-                        e.location = loc();
-                        (e, true)
-                    })?;
-            }
-
-            if let Some(expected) = expected_vol {
-                let current = backend.volume_identity(dest_root).map_err(|e| (e, true))?;
-                if current != *expected {
-                    return Err((
-                        SyncError {
-                            code: ErrorCode::SafetyCheckFailed,
-                            message: "Destination volume changed before replacement".into(),
-                            location: loc(),
-                        },
-                        true,
-                    ));
-                }
-            }
-
-            backend
-                .replace_target(&staged_path, dst)
-                .map_err(|e| classify_copy_io_error(e, loc()))?;
-            Ok((total, meta_warning))
-        })();
-
-        match step {
-            Ok(outcome) => return Ok(outcome),
-            Err((err, hard)) => {
-                // Always clean up staged file; original target remains intact.
-                let _ = backend.remove_staged(&staged_path);
-                let retryable = !hard
-                    && attempt < MAX_TRANSIENT_RETRIES
-                    && matches!(err.code, ErrorCode::Unexpected)
-                    && err.message.contains("transient");
-                if retryable {
-                    continue;
-                }
-                return Err((err, hard));
-            }
-        }
-    }
-    unreachable!()
+        })
+        .collect()
 }
 
 /// Remove orphaned `.cleansync-stage-*.tmp` files inside a directory tree on recovery.
@@ -959,13 +1353,12 @@ fn is_reparse_point(meta: &fs::Metadata) -> bool {
     }
 }
 
+/// Does not wait for the disk. `sync_names` does that for many files at once.
 fn os_replace(staged: &Path, target: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Storage::FileSystem::{
-            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-        };
+        use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MoveFileExW};
         let to_wide = |p: &Path| -> Vec<u16> {
             p.as_os_str()
                 .encode_wide()
@@ -975,13 +1368,7 @@ fn os_replace(staged: &Path, target: &Path) -> io::Result<()> {
         let src = to_wide(staged);
         let dst = to_wide(target);
         // SAFETY: Both pointers are valid NUL-terminated UTF-16 paths.
-        let ok = unsafe {
-            MoveFileExW(
-                src.as_ptr(),
-                dst.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        };
+        let ok = unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), MOVEFILE_REPLACE_EXISTING) };
         if ok == 0 {
             Err(io::Error::last_os_error())
         } else {

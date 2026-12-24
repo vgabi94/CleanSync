@@ -17,14 +17,15 @@ use tempfile::tempdir;
 
 struct SandboxedTrash(PathBuf);
 impl TrashAdapter for SandboxedTrash {
-    fn move_to_trash(&self, path: &Path) -> Result<(), SyncError> {
+    fn move_to_trash(&self, path: &Path) -> Result<cleansync_api::TrashOutcome, SyncError> {
         fs::create_dir_all(&self.0).unwrap();
         let n = fs::read_dir(&self.0).unwrap().count();
         let dst = self.0.join(format!(
             "{n}_{}",
             path.file_name().unwrap().to_string_lossy()
         ));
-        fs::rename(path, dst).map_err(|e| SyncError::new(ErrorCode::Unexpected, e.to_string()))
+        fs::rename(path, dst).map_err(|e| SyncError::new(ErrorCode::Unexpected, e.to_string()))?;
+        Ok(cleansync_api::TrashOutcome::Recycled)
     }
 }
 
@@ -113,6 +114,10 @@ impl CopyBackend for IssueInjectingBackend {
     }
     fn remove_staged(&self, staged_path: &Path) -> io::Result<()> {
         self.inner.remove_staged(staged_path)
+    }
+
+    fn sync_names(&self, dir: &Path, entries: &[&Path]) -> std::io::Result<()> {
+        self.inner.sync_names(dir, entries)
     }
 }
 

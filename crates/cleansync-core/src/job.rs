@@ -1,6 +1,6 @@
 use std::sync::{
     Arc, Condvar, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use schemars::JsonSchema;
@@ -65,6 +65,9 @@ pub struct CancellationToken(Arc<Control>);
 struct Control {
     cancelled: AtomicBool,
     paused: AtomicBool,
+    /// Threads changing files, and how many of those are stopped right now.
+    working: AtomicUsize,
+    idle: AtomicUsize,
     lock: Mutex<()>,
     wake: Condvar,
 }
@@ -92,8 +95,28 @@ impl CancellationToken {
         self.0.paused.load(Ordering::Acquire)
     }
 
+    /// True once a requested pause has actually stopped every worker.
+    pub fn is_settled(&self) -> bool {
+        let idle = self.0.idle.load(Ordering::Acquire);
+        self.is_paused()
+            && !self.is_cancelled()
+            && idle > 0
+            && idle >= self.0.working.load(Ordering::Acquire)
+    }
+
+    /// Hold on every thread that changes files.
+    pub(crate) fn work(&self) -> CountGuard<'_> {
+        CountGuard::new(&self.0.working)
+    }
+
+    /// Hold while such a thread waits without touching files.
+    pub(crate) fn idle(&self) -> CountGuard<'_> {
+        CountGuard::new(&self.0.idle)
+    }
+
     pub fn check(&self) -> Result<(), SyncError> {
         if self.is_paused() {
+            let _idle = self.idle();
             let _guard = self
                 .0
                 .wake
@@ -112,4 +135,82 @@ impl CancellationToken {
             Ok(())
         }
     }
+}
+
+pub(crate) struct CountGuard<'a>(&'a AtomicUsize);
+
+impl<'a> CountGuard<'a> {
+    fn new(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::AcqRel);
+        Self(count)
+    }
+}
+
+impl Drop for CountGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Format a Unix timestamp (seconds since 1970-01-01 UTC) as local wall-clock `HH:MM:SS`.
+pub fn format_local_hms(unix_s: i64) -> String {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct WinTm {
+            tm_sec: i32,
+            tm_min: i32,
+            tm_hour: i32,
+            tm_mday: i32,
+            tm_mon: i32,
+            tm_year: i32,
+            tm_wday: i32,
+            tm_yday: i32,
+            tm_isdst: i32,
+        }
+        unsafe extern "C" {
+            fn _localtime64_s(tm: *mut WinTm, timer: *const i64) -> i32;
+        }
+        let mut tm = WinTm {
+            tm_sec: 0,
+            tm_min: 0,
+            tm_hour: 0,
+            tm_mday: 0,
+            tm_mon: 0,
+            tm_year: 0,
+            tm_wday: 0,
+            tm_yday: 0,
+            tm_isdst: 0,
+        };
+        let rc = unsafe { _localtime64_s(&mut tm, &unix_s) };
+        if rc == 0 {
+            return format!(
+                "{:02}:{:02}:{:02}",
+                tm.tm_hour.clamp(0, 23),
+                tm.tm_min.clamp(0, 59),
+                tm.tm_sec.clamp(0, 59)
+            );
+        }
+    }
+    #[cfg(unix)]
+    {
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        let t = unix_s as libc::time_t;
+        let ptr = unsafe { libc::localtime_r(&t, &mut tm) };
+        if !ptr.is_null() {
+            return format!(
+                "{:02}:{:02}:{:02}",
+                tm.tm_hour.clamp(0, 23),
+                tm.tm_min.clamp(0, 59),
+                tm.tm_sec.clamp(0, 59)
+            );
+        }
+    }
+    let secs = unix_s.rem_euclid(86_400);
+    format!(
+        "{:02}:{:02}:{:02}",
+        secs / 3600,
+        (secs % 3600) / 60,
+        secs % 60
+    )
 }

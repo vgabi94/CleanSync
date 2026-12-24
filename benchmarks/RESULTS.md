@@ -64,6 +64,9 @@ destination directories on `C:` (NTFS).
 
 ## Analysis & Validated Defaults
 
+These notes describe the adaptive controller, which was replaced on 24 December 2026.
+Auto now uses 4 copies between SSDs and 1 otherwise.
+
 - **Conservative `auto` safety confirmed:** On unprivileged Windows queries where
   `OsEndpointResolver` cannot confirm non-rotational media without elevated IOCTLs,
   the endpoint resolves conservatively to `DeviceClass::Unknown` (cap = 1), keeping
@@ -75,8 +78,51 @@ destination directories on `C:` (NTFS).
   the adaptive controller's plateau preference (`DEFAULT_MIN_GAIN_RATIO = 0.05`,
   `DEFAULT_AUTO_MAX_LIMIT = 8`, `DEFAULT_COOLDOWN_MS = 15_000`).
 - **Advanced mode parity confirmed:** `seeded_two_way_and_custom_agree_across_serial_fixed_and_auto`
-  in `crates/cleansync-api/tests/adaptive_stress.rs` confirms zero data divergence
+  in `crates/cleansync-api/tests/copy_stress.rs` confirms zero data divergence
   across `Fixed(1)`, `Fixed(4)`, and `Auto` for both `TwoWay` and `Custom` modes.
+
+## Grouped Saving and Batched Recycling (24 December 2026)
+
+Release builds from before and after the change, `auto` concurrency, same Windows
+11 host. The copy read 4,893 files (192 MB) from one NVMe drive with a warm cache
+and wrote them to another, three alternating runs each. Recycling used 200 files of
+2 KB, two runs each, calling the recycling code directly.
+
+| Operation | Before | After |
+|---|---:|---:|
+| Copy 4,893 small files (whole command) | 21.7–22.5 s | 7.1–8.7 s |
+| Recycle 200 files | 6.2 s | 1.3–1.5 s |
+
+Copying does not depend on the format. With the NTFS-only shared flush disabled to
+imitate other filesystems, two runs of the same copy took 7.6 and 8.4 s, against
+8.3 and 7.4 s with it. Saving each file separately took 21.0 and 21.7 s.
+
+Batch size made no measurable difference here. Four runs each took 8.5–9.4 s with
+64 files per batch, 9.0–9.3 s with 128 and 8.7–9.2 s with 256. The default is 64.
+
+These are SSD results. Real exFAT and FAT32 drives are untested. Gains on rotational or USB drives are untested.
+
+## Copy Limits and Whole Folders (24 December 2026)
+
+Median seconds for the release build, with sources already in the Windows file
+cache and internal NVMe SSDs only. Auto then always used 1 copy. This table is why
+it now uses 4 between SSDs.
+
+| Copies per device | 4,893 small files, C: to D: | 4,893 small files, D: to D: | 12 × 256 MB, D: to D: |
+|---|---|---|---|
+| Auto | 8.5 | 8.2 | 3.4 |
+| 1 | 8.3 | 8.1 | 3.3 |
+| 2 | 6.4 | 6.8 | 2.3 |
+| 4 | 5.6 | 6.0 | 2.4 |
+| 8 | 5.6 | 5.5 | 1.9 |
+| 16 | 5.4 | 5.6 | 2.6 |
+
+Recycling 200 files of 2 KB through the real Recycle Bin, one run each:
+
+| Case | Bin items | Time |
+|---|---:|---:|
+| 5 folders deleted completely | 5 | 0.38 s |
+| The same files beside ignored ones, so one by one | 200 | 1.5 s |
 
 ## Recorded Gaps & Untested Hardware Matrix
 
@@ -85,9 +131,7 @@ remain explicitly marked **untested** until run on dedicated hardware / CI runne
 
 - Cold-cache multi-gigabyte sustained transfers (cache flush requires admin privileges).
 - Rotational HDD, SATA SSD, removable USB flash/SSD, and high-latency SMB/NFS shares.
-- Separate physical source vs destination devices.
+- Separate physical source vs destination devices, other than the NVMe pair above.
 - Native Linux (`ext4`/`btrfs`) and macOS (`APFS`) benchmark runs.
 - Side-by-side comparison against FreeFileSync on identical hardware and datasets.
-- Hardware-verified SSD media-type detection (currently defaults conservatively to `Unknown`
-  without elevated privileges; users on fast SSDs can select fixed `4` in Settings →
-  **Copies per device** or `--copy-concurrency 4`).
+- Drive type detection on hard disks, SATA SSDs and USB adapters. Only NVMe drives were checked.

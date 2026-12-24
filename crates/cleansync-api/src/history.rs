@@ -95,6 +95,10 @@ pub struct RunRecord {
     pub copied_files: Vec<EntryKey>,
     pub created_dirs: Vec<EntryKey>,
     pub trashed: Vec<EntryKey>,
+    /// Older versions listed any successful Windows delete under `trashed`,
+    /// including on drives without a Recycle Bin. Absent in those records.
+    #[serde(default)]
+    pub recycling_confirmed: bool,
     pub permanently_deleted: Vec<EntryKey>,
     pub skipped: Vec<EntryKey>,
     pub failed: Vec<(EntryKey, SyncError)>,
@@ -111,9 +115,91 @@ pub struct RunRecord {
     pub pair_roots: Vec<FolderPair>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issues: Vec<RunIssue>,
+    #[serde(default)]
+    pub timings: PhaseTimings,
+}
+
+/// Where a run spent its time. Read, write, flush and rename are summed over
+/// workers, so together they can exceed `copy_ms`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhaseTimings {
+    pub copy_ms: u64,
+    pub read_ms: u64,
+    pub write_ms: u64,
+    pub flush_ms: u64,
+    pub rename_ms: u64,
+    pub delete_ms: u64,
 }
 
 impl RunRecord {
+    /// Older plans and logs store approval prompts as untyped safety warnings.
+    /// Only remove the planner's deletion prompts, never a file or execution error.
+    pub(crate) fn normalize_deletion_notices(&mut self) {
+        if self.dry_run {
+            return;
+        }
+        let keep_notice = |code: Option<ErrorCode>, message: &mut String| {
+            if code != Some(ErrorCode::SafetyCheckFailed) {
+                return true;
+            }
+            if message.starts_with("Permanent deletion is enabled for ") {
+                if self.permanently_deleted.is_empty() {
+                    return false;
+                }
+                *message = if cfg!(target_os = "windows") {
+                    "Permanent deletion bypassed the Recycle Bin."
+                } else {
+                    "Permanent deletion bypassed the Trash."
+                }
+                .into();
+                return true;
+            }
+            !((message.starts_with("Plan schedules ")
+                && message.contains(" deletions (warning threshold: "))
+                || message.starts_with("Source folder is empty and Mirror would delete ")
+                || message.starts_with("Source folder is empty and plan would delete "))
+        };
+        let before = self.warnings.len() + self.issues.len();
+        self.warnings.retain_mut(|w| {
+            w.location
+                .as_ref()
+                .is_some_and(|l| l.relative_path.is_some())
+                || keep_notice(Some(w.code), &mut w.message)
+        });
+        self.issues.retain_mut(|i| {
+            i.severity != IssueSeverity::Warning
+                || i.operation != "Run"
+                || i.relative_path.is_some()
+                || keep_notice(i.code, &mut i.message)
+        });
+        if self.state == JobState::Completed
+            && self.outcome == RunOutcome::Warning
+            && before > self.warnings.len() + self.issues.len()
+        {
+            self.outcome = RunOutcome::classify(
+                false,
+                self.failed.len().max(self.error_issue_count()),
+                self.warnings.len().max(self.warning_issue_count()),
+            );
+        }
+    }
+
+    /// Removals an older Windows version called recycled without confirmation.
+    /// Other platforms have always moved files into the Trash themselves.
+    pub fn unverified_removals(&self) -> usize {
+        if cfg!(target_os = "windows") && !self.recycling_confirmed {
+            self.trashed.len()
+        } else {
+            0
+        }
+    }
+
+    /// Removals known to have reached the Recycle Bin or Trash.
+    pub fn confirmed_recycled(&self) -> usize {
+        self.trashed.len() - self.unverified_removals()
+    }
+
     /// Return structured issues sorted with errors first, then warnings.
     /// Gracefully synthesizes issues from legacy records missing the `issues` field.
     pub fn effective_issues(&self) -> Vec<RunIssue> {
@@ -296,8 +382,10 @@ impl HistoryStore {
                 io_err(e)
             }
         })?;
-        serde_json::from_str(&text)
-            .map_err(|e| SyncError::new(ErrorCode::SafetyCheckFailed, e.to_string()))
+        let mut run: RunRecord = serde_json::from_str(&text)
+            .map_err(|e| SyncError::new(ErrorCode::SafetyCheckFailed, e.to_string()))?;
+        run.normalize_deletion_notices();
+        Ok(run)
     }
 
     pub fn list_runs(&self, limit: usize) -> Result<Vec<RunRecord>, SyncError> {
@@ -313,8 +401,9 @@ impl HistoryStore {
                 continue;
             }
             if let Ok(text) = fs::read_to_string(&path)
-                && let Ok(run) = serde_json::from_str::<RunRecord>(&text)
+                && let Ok(mut run) = serde_json::from_str::<RunRecord>(&text)
             {
+                run.normalize_deletion_notices();
                 runs.push(run);
             }
         }

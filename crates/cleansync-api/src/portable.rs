@@ -85,6 +85,8 @@ pub struct Settings {
     pub respect_gitignore: bool,
     pub check_for_updates_on_startup: bool,
     pub copy_concurrency: crate::CopyConcurrency,
+    /// Small files saved to the drive together.
+    pub batch_files: usize,
     pub desktop: DesktopLayout,
     pub mcp: crate::McpPolicy,
 }
@@ -149,13 +151,12 @@ impl PortableState {
         Ok(())
     }
 
+    /// Leaves every other setting as it is.
     pub fn save_general_settings(
         &self,
         respect_gitignore: bool,
         check_for_updates_on_startup: bool,
-        copy_concurrency: crate::CopyConcurrency,
     ) -> io::Result<()> {
-        crate::validate_copy_concurrency(copy_concurrency).map_err(|e| invalid(e.message))?;
         settings_transaction(
             &self.root,
             None,
@@ -163,7 +164,7 @@ impl PortableState {
             Some(GeneralUpdate {
                 respect_gitignore: Some(respect_gitignore),
                 check_for_updates_on_startup: Some(check_for_updates_on_startup),
-                copy_concurrency: Some(copy_concurrency),
+                ..Default::default()
             }),
         )?;
         Ok(())
@@ -177,11 +178,12 @@ impl PortableState {
             "respect_gitignore" => Ok(s.respect_gitignore.to_string()),
             "check_for_updates_on_startup" => Ok(s.check_for_updates_on_startup.to_string()),
             "copy_concurrency" => Ok(format_copy_concurrency(s.copy_concurrency)),
+            "batch_files" => Ok(s.batch_files.to_string()),
             "mcp.access" => Ok(s.mcp.access.as_str().to_owned()),
             _ => Err(crate::SyncError::new(
                 crate::ErrorCode::InvalidArguments,
                 format!(
-                    "Unknown config key \"{key}\" (supported: respect_gitignore, check_for_updates_on_startup, copy_concurrency)"
+                    "Unknown config key \"{key}\" (supported: respect_gitignore, check_for_updates_on_startup, copy_concurrency, batch_files)"
                 ),
             )),
         }
@@ -220,11 +222,15 @@ impl PortableState {
                     ..Default::default()
                 }
             }
+            "batch_files" => GeneralUpdate {
+                batch_files: Some(parse_batch_files_str(raw)?),
+                ..Default::default()
+            },
             _ => {
                 return Err(crate::SyncError::new(
                     crate::ErrorCode::InvalidArguments,
                     format!(
-                        "Cannot set config key \"{key}\" (supported: respect_gitignore, check_for_updates_on_startup, copy_concurrency)"
+                        "Cannot set config key \"{key}\" (supported: respect_gitignore, check_for_updates_on_startup, copy_concurrency, batch_files)"
                     ),
                 ));
             }
@@ -242,6 +248,7 @@ impl PortableState {
             "respect_gitignore" => saved.respect_gitignore.to_string(),
             "check_for_updates_on_startup" => saved.check_for_updates_on_startup.to_string(),
             "copy_concurrency" => format_copy_concurrency(saved.copy_concurrency),
+            "batch_files" => saved.batch_files.to_string(),
             _ => unreachable!(),
         })
     }
@@ -251,6 +258,10 @@ impl PortableState {
     pub fn load_mcp_policy(root: &Path) -> io::Result<crate::McpPolicy> {
         Ok(settings_transaction(root, None, None, None)?.mcp)
     }
+
+    pub fn load_settings(root: &Path) -> io::Result<Settings> {
+        load_settings(root)
+    }
 }
 
 #[derive(Default)]
@@ -258,6 +269,12 @@ struct GeneralUpdate {
     respect_gitignore: Option<bool>,
     check_for_updates_on_startup: Option<bool>,
     copy_concurrency: Option<crate::CopyConcurrency>,
+    batch_files: Option<usize>,
+}
+
+pub fn parse_batch_files_str(raw: &str) -> Result<usize, crate::SyncError> {
+    // Zero is out of range, so it also covers text that is not a number.
+    crate::validate_batch_files(raw.trim().parse().unwrap_or(0))
 }
 
 pub fn format_copy_concurrency(value: crate::CopyConcurrency) -> String {
@@ -335,6 +352,15 @@ fn read_copy_concurrency(doc: &DocumentMut) -> io::Result<crate::CopyConcurrency
     ))
 }
 
+fn read_batch_files(doc: &DocumentMut) -> io::Result<usize> {
+    let Some(item) = doc.get("performance").and_then(|p| p.get("batch_files")) else {
+        return Ok(crate::DEFAULT_BATCH_FILES);
+    };
+    let value = item.as_integer().and_then(|n| usize::try_from(n).ok());
+    crate::validate_batch_files(value.unwrap_or(0))
+        .map_err(|e| invalid(format!("performance.batch_files: {}", e.message)))
+}
+
 fn write_copy_concurrency(doc: &mut DocumentMut, val: crate::CopyConcurrency) -> io::Result<()> {
     let perf = doc
         .entry("performance")
@@ -406,6 +432,7 @@ fn settings_transaction(
     let mut check_for_updates_on_startup = preference("check_for_updates_on_startup")?;
     let mut respect_gitignore = preference("respect_gitignore")?;
     let mut copy_concurrency = read_copy_concurrency(&doc)?;
+    let mut batch_files = read_batch_files(&doc)?;
     let mut mcp = crate::McpPolicy::read_from_doc(&doc)?;
     if version == 0 || layout.is_some() || mcp_update.is_some() || general.is_some() {
         if read_only {
@@ -440,6 +467,14 @@ fn settings_transaction(
                 write_copy_concurrency(&mut doc, c)?;
                 copy_concurrency = c;
             }
+            if let Some(n) = g.batch_files {
+                doc.entry("performance")
+                    .or_insert(toml_edit::Item::Table(Default::default()))
+                    .as_table_like_mut()
+                    .ok_or_else(|| invalid("expected [performance] table"))?
+                    .insert("batch_files", value(n as i64));
+                batch_files = n;
+            }
         }
         // Validate first, then replace in one step on the same filesystem.
         let mut staged = NamedTempFile::new_in(root)?;
@@ -451,6 +486,7 @@ fn settings_transaction(
         respect_gitignore,
         check_for_updates_on_startup,
         copy_concurrency,
+        batch_files,
         desktop: DesktopLayout::read(&doc),
         mcp,
     })

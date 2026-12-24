@@ -394,10 +394,6 @@ fn scanned_row(
                 title(ui, rect(x, r.top(), w, r.height()), &shown, 13., accent(ui));
             }
             Icon::Right.draw(ui, r.center(), accent(ui));
-            tip(
-                &ui.allocate_rect(row, egui::Sense::hover()),
-                &format!("{label}\n{}\n{}", pair.left.display(), pair.right.display()),
-            );
             return None;
         }
         Index::Root(i) => (i, None),
@@ -444,10 +440,6 @@ fn scanned_row(
             row,
             Role::Button,
             &format!("Explain ignored path {path}"),
-        );
-        tip(
-            &response,
-            &format!("{path}\n{}\n{}", info.rule, info.origin),
         );
         if response.hovered() {
             ui.painter().rect_filled(row, 0, tint(ui));
@@ -523,7 +515,7 @@ fn scanned_row(
             ui,
             cells,
             entry,
-            node.diff,
+            node,
             dialog,
             i,
             j,
@@ -614,7 +606,6 @@ fn file(
         if branch {
             let label = format!("{} {path}", if folded { "Expand" } else { "Collapse" });
             let response = hit(ui, cell, Role::Button, &label);
-            tip(&response, path);
             toggle |= response.clicked()
                 || (response.has_focus()
                     && ui.input(|i| {
@@ -637,7 +628,6 @@ fn file(
             let response = ui.allocate_rect(cell, egui::Sense::hover());
             let description = format!("{path} · {}", describe(state));
             response.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, &description));
-            tip(&response, &description);
         }
         if folder {
             Icon::Folder.draw(ui, icon, accent(ui));
@@ -729,7 +719,7 @@ fn file(
                 ui.visuals().error_fg_color,
                 color(ui, 0xffe9ee, 0x502634),
             ),
-            Kind::Conflict => (Icon::Warning, review::problem(node.diff), muted(ui), clear),
+            Kind::Conflict => (Icon::Warning, review::problem(node), muted(ui), clear),
             Kind::Keep => (Icon::Dash, "Preserve destination", muted(ui), clear),
             Kind::Ignored => unreachable!(),
         }
@@ -748,7 +738,6 @@ fn file(
     }
     let info = format!("{label} · {path}");
     response.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, &info));
-    tip(&response, &info);
     let toggle_skip = actionable && response.clicked();
     (Some(response), false, toggle_skip)
 }
@@ -771,7 +760,7 @@ fn detail(
     ui: &mut Ui,
     cells: [Rect; 5],
     entry: &ScanEntry,
-    diff: cleansync_api::Difference,
+    node: review::Node,
     dialog: &mut Option<Dialog>,
     pair_idx: usize,
     entry_idx: usize,
@@ -780,7 +769,7 @@ fn detail(
     resolved: Option<cleansync_api::Action>,
 ) -> egui::Response {
     let path = entry.key.relative_path.as_path().to_str().unwrap();
-    let problem = review::problem(diff);
+    let problem = review::problem(node);
     Icon::Warning.draw(ui, cells[0].left_center() + vec2(9., 0.), ink(ui));
     let mut first = cells[0];
     first.min.x += 27.;
@@ -838,16 +827,16 @@ fn detail(
     let label = format!("Resolve {path}");
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_label(label));
-    tip(&response, &format!("{path}\n{problem}"));
     if response.clicked() {
-        let structural = matches!(
-            diff,
-            cleansync_api::Difference::Ambiguous {
-                reason: cleansync_api::ConflictReason::NameCollision
-                    | cleansync_api::ConflictReason::TypeMismatch
-            } | cleansync_api::Difference::Inaccessible
-                | cleansync_api::Difference::Unknown
-        );
+        let structural = node.origin == Some(cleansync_api::ConflictOrigin::Ancestor)
+            || matches!(
+                node.diff,
+                cleansync_api::Difference::Ambiguous {
+                    reason: cleansync_api::ConflictReason::NameCollision
+                        | cleansync_api::ConflictReason::TypeMismatch
+                } | cleansync_api::Difference::Inaccessible
+                    | cleansync_api::Difference::Unknown
+            );
         let left_present = matches!(entry.left, ScanOutcome::Present { .. });
         let right_present = matches!(entry.right, ScanOutcome::Present { .. });
         let can_replace_dest = !structural && left_present;

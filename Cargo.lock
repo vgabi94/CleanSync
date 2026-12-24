@@ -715,10 +715,13 @@ dependencies = [
  "rayon",
  "schemars",
  "serde",
+ "tempfile",
  "toml",
  "unicase",
  "unicode-normalization",
  "uuid",
+ "windows",
+ "windows-core",
  "windows-sys 0.61.2",
 ]
 

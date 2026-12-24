@@ -1,17 +1,17 @@
-//! Device endpoint resolution, copy-concurrency validation and deadlock-free
-//! shared admission budgets across source and destination endpoints.
+//! Copy limits per drive type and deadlock-free shared admission budgets across source and destination endpoints.
 
 use std::{
     collections::{HashMap, VecDeque},
-    path::Path,
     sync::{Arc, Condvar, Mutex},
 };
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CancellationToken, CopyBackend, CopyConcurrency, ErrorCode, OsCopyBackend, SyncError};
+use crate::{CancellationToken, CopyConcurrency, ErrorCode, SyncError};
 
 pub const MAX_FIXED_COPY_CONCURRENCY: usize = 64;
+/// More gained little on the drives measured in `benchmarks/RESULTS.md`.
+pub const AUTO_SSD_COPIES: usize = 4;
 pub const DEFAULT_GLOBAL_WORKERS: usize = 16;
 pub const DEFAULT_MAX_OPEN_FILES: usize = 64;
 pub const DEFAULT_MAX_BUFFER_BYTES: usize = 64 * 1024 * 1024;
@@ -22,8 +22,19 @@ pub const COPY_BUFFER_RESERVATION_BYTES: usize = 512 * 1024;
 pub enum DeviceClass {
     Ssd,
     Hdd,
-    NetworkShare,
     Unknown,
+}
+
+impl CopyConcurrency {
+    /// Copies allowed at once on one drive. A copy uses a slot on both its
+    /// drives, so the slower one decides.
+    pub fn limit(self, class: DeviceClass) -> usize {
+        match (self, class) {
+            (Self::Fixed(n), _) => n.get(),
+            (Self::Auto, DeviceClass::Ssd) => AUTO_SSD_COPIES,
+            (Self::Auto, DeviceClass::Hdd | DeviceClass::Unknown) => 1,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -39,51 +50,7 @@ pub struct EndpointDevice {
     pub class: DeviceClass,
 }
 
-/// Resolves filesystem paths to physical devices or network shares without
-/// elevated privileges.
-pub trait EndpointResolver: Send + Sync {
-    fn resolve(&self, path: &Path) -> EndpointDevice;
-}
-
-/// Default OS resolver using volume identity and UNC/mount heuristics.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct OsEndpointResolver;
-
-impl EndpointResolver for OsEndpointResolver {
-    fn resolve(&self, path: &Path) -> EndpointDevice {
-        let raw = path.to_string_lossy();
-        if raw.starts_with(r"\\") || raw.starts_with("//") {
-            let trimmed = raw.trim_start_matches(['\\', '/']);
-            let mut parts = trimmed.split(['\\', '/']);
-            let server = parts.next().unwrap_or_default().to_lowercase();
-            let share = parts.next().unwrap_or_default().to_lowercase();
-            if !server.is_empty() && !share.is_empty() {
-                return EndpointDevice {
-                    id: DeviceId::Resolved(format!("smb://{server}/{share}")),
-                    class: DeviceClass::NetworkShare,
-                };
-            }
-            return EndpointDevice {
-                id: DeviceId::UnknownShared,
-                class: DeviceClass::Unknown,
-            };
-        }
-        match OsCopyBackend.volume_identity(path) {
-            Ok(vol) if !vol.0.is_empty() => EndpointDevice {
-                id: DeviceId::Resolved(vol.0),
-                // Without elevated device probing, default conservatively unless caller hints SSD.
-                class: DeviceClass::Unknown,
-            },
-            _ => EndpointDevice {
-                id: DeviceId::UnknownShared,
-                class: DeviceClass::Unknown,
-            },
-        }
-    }
-}
-
-/// Validate a fixed copy concurrency ceiling (1..=64) and resolve override
-/// precedence: explicit job override > profile > app default.
+/// Validate a fixed copy concurrency ceiling (1..=64).
 pub fn validate_copy_concurrency(value: CopyConcurrency) -> Result<CopyConcurrency, SyncError> {
     match value {
         CopyConcurrency::Auto => Ok(CopyConcurrency::Auto),
@@ -98,13 +65,19 @@ pub fn validate_copy_concurrency(value: CopyConcurrency) -> Result<CopyConcurren
     }
 }
 
+/// The most specific number wins: this run, then the profile, then the app
+/// setting. A profile left on Auto follows the app setting. Only an explicit
+/// Auto for this run overrides both.
 pub fn resolve_copy_concurrency(
-    job_override: Option<CopyConcurrency>,
-    profile: Option<CopyConcurrency>,
-    app_default: CopyConcurrency,
+    run: Option<CopyConcurrency>,
+    profile: CopyConcurrency,
+    app: CopyConcurrency,
 ) -> Result<CopyConcurrency, SyncError> {
-    let chosen = job_override.or(profile).unwrap_or(app_default);
-    validate_copy_concurrency(chosen)
+    validate_copy_concurrency(match (run, profile) {
+        (Some(run), _) => run,
+        (None, CopyConcurrency::Fixed(_)) => profile,
+        (None, CopyConcurrency::Auto) => app,
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -307,6 +280,7 @@ impl DeviceBudget {
         cancel: &CancellationToken,
     ) -> Result<AdmissionPermit, SyncError> {
         cancel.check()?;
+        let _idle = cancel.idle();
         let mut s = self.state.lock().unwrap();
         let ticket = s.next_ticket;
         s.next_ticket += 1;

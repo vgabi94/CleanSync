@@ -56,10 +56,25 @@ cleansync history show <JOB_ID> --json
 
 cleansync config get copy_concurrency --json
 cleansync config set copy_concurrency 4 --json
+cleansync config set batch_files 64 --json
 cleansync doctor --non-interactive --json
 cleansync schema
 cleansync version --json
 ```
+
+### Copy Limits
+
+`copy_concurrency` sets how many files are copied at once on one drive. `auto` uses 4 when both drives are SSDs, and 1 for hard disks and drives that do not report their type. Many USB adapters do not.
+
+A number for the run (`--copy-concurrency`) comes first, then the profile, then `config set`. A profile on `auto` follows `config set`. Use `--copy-concurrency auto` to ignore both for one run.
+
+### Live Progress
+
+The CLI does not report live progress. `apply` and `sync` print one result when the run ends. `--jsonl` puts that result on one line and does not stream updates.
+
+`jobs status` and `history show` read the saved record, so `progress` is always `null`. A running job lives in another process. Its saved record shows `running`, and its counts stay at 0 until the run ends.
+
+The MCP server reports live progress for the jobs it runs. See [Live Progress](mcp-guide.md#live-progress) in the MCP guide for the fields.
 
 ## External Scheduling
 
@@ -87,5 +102,6 @@ StandardInput=null
 - **Closed stdin:** Works cleanly when stdin is `/dev/null` or `NUL`.
 - **Foreground exit:** Flushes the final JSON payload and exits; leaves no detached child processes.
 - **Unapproved deletions:** `sync --non-interactive` never infers approval and fails with exit code `7` (`safety_check_failed`) without modifying files.
+- **No Recycle Bin:** Removable and network drives normally have none. `plan` warns, and `apply` and `sync` fail with exit code `7` before changing any file. Skip the deletions or create a new plan with `--deletion-policy permanent`.
 - **Offline drives:** Missing sources fail with exit code `4` (`path_unavailable`) without creating destinations or deleting files.
 - **Overlapping runs:** Concurrent writers targeting overlapping roots fail with exit code `7` (`safety_check_failed`).

@@ -10,11 +10,11 @@ use std::{
 };
 
 use cleansync_api::{
-    ApprovalActor, CancellationToken, CompareOptions, Comparison, EntryKey, ErrorCode,
-    ExecuteOptions, FilterOptions, Filters, FolderPair, HistoryStore, JobState, MonotonicClock,
-    OVERDUE_THRESHOLD_SECS, OsCopyBackend, Performance, Phase, PlanOptions, PlanStore, Profile,
-    RelativePath, RunOutcome, RunRecord, RunRequest, Safety, SyncError, SyncMode, TransferTracker,
-    TrashAdapter, execute_plan,
+    ActionEvent, ActionOutcome, ApprovalActor, CancellationToken, CompareOptions, Comparison,
+    EntryKey, ErrorCode, ExecuteOptions, FilterOptions, Filters, FolderPair, HistoryStore,
+    JobState, MonotonicClock, OVERDUE_THRESHOLD_SECS, OsCopyBackend, Performance, Phase,
+    PlanOptions, PlanStore, Profile, RelativePath, RunOutcome, RunRecord, RunRequest, Safety, Side,
+    SyncError, SyncMode, TransferTracker, TrashAdapter, execute_plan,
 };
 
 struct FakeClock(AtomicU64);
@@ -30,7 +30,7 @@ struct TestTrash {
 }
 
 impl TrashAdapter for TestTrash {
-    fn move_to_trash(&self, path: &Path) -> Result<(), SyncError> {
+    fn move_to_trash(&self, path: &Path) -> Result<cleansync_api::TrashOutcome, SyncError> {
         if self.fail {
             return Err(SyncError::new(
                 ErrorCode::SafetyCheckFailed,
@@ -43,7 +43,9 @@ impl TrashAdapter for TestTrash {
             fs::read_dir(&self.dir).unwrap().count(),
             path.file_name().unwrap().to_string_lossy()
         ));
-        fs::rename(path, target).map_err(|e| SyncError::new(ErrorCode::Unexpected, e.to_string()))
+        fs::rename(path, target)
+            .map_err(|e| SyncError::new(ErrorCode::Unexpected, e.to_string()))?;
+        Ok(cleansync_api::TrashOutcome::Recycled)
     }
 }
 
@@ -71,20 +73,35 @@ fn transfer_tracker_excludes_paused_time_detects_stalls_and_computes_eta() {
         pair_id: pair,
         relative_path: RelativePath::try_from("b.bin".to_owned()).unwrap(),
     };
-    let mut tracker = TransferTracker::new("job_1".into(), 2, 10_000, 1_000);
+    let mut tracker = TransferTracker::new("job_1".into(), 2, 0, 1_000_000, 1_000);
+    let bytes = |t: &mut TransferTracker, key: &EntryKey, now| {
+        t.apply(
+            ActionEvent::Bytes {
+                key,
+                bytes: 100_000,
+            },
+            now,
+        );
+    };
+    let side = Side::Right;
+    tracker.apply(ActionEvent::Started { key: &k1, side }, 1_000);
+    tracker.apply(ActionEvent::Started { key: &k2, side }, 1_000);
 
     // Before enough active time, ETA is None ("Estimating").
-    tracker.record_bytes(&k1, 5_000, 1_000, 1_200);
+    bytes(&mut tracker, &k1, 1_200);
     assert_eq!(tracker.snapshot(1_200).eta_seconds, None);
 
-    // Steady parallel transfer at 1_000 bytes/sec across 2 active seconds.
-    tracker.record_bytes(&k2, 5_000, 1_000, 2_000);
-    tracker.record_bytes(&k1, 5_000, 1_000, 3_000);
+    // Steady parallel transfer at 100_000 bytes/sec across 2 active seconds.
+    bytes(&mut tracker, &k2, 2_000);
+    bytes(&mut tracker, &k1, 3_000);
     let snap = tracker.snapshot(3_000);
     assert_eq!(snap.active_files.len(), 2);
-    assert_eq!(snap.bytes_completed, 3_000);
-    assert_eq!(snap.current_bytes_per_sec, 1_000);
-    assert_eq!(snap.eta_seconds, Some(7));
+    assert_eq!(snap.bytes_completed, 300_000);
+    assert_eq!(snap.current_bytes_per_sec, 100_000);
+    assert_eq!(
+        (snap.eta_seconds, snap.stage_eta_seconds),
+        (Some(7), Some(7))
+    );
     assert_eq!(snap.samples_60s.len(), 60);
 
     // Pause for 10 seconds -> paused time is excluded and ETA suppressed while paused.
@@ -107,8 +124,12 @@ fn transfer_tracker_excludes_paused_time_detects_stalls_and_computes_eta() {
     assert_eq!(stalled.eta_seconds, None);
 
     // Completing items clears them from active_files and records newest-first activity.
-    tracker.finish_item(&k1, "copy", false, None, 17_100);
-    tracker.finish_item(&k2, "copy", true, None, 17_200);
+    for (key, outcome, now) in [
+        (&k1, ActionOutcome::Copied { bytes: 200_000 }, 17_100),
+        (&k2, ActionOutcome::Skipped, 17_200),
+    ] {
+        tracker.apply(ActionEvent::Finished { key, side, outcome }, now);
+    }
     let done = tracker.snapshot(17_200);
     assert!(done.active_files.is_empty());
     assert_eq!(done.items_completed, 1);
@@ -146,6 +167,8 @@ fn history_tracks_last_sync_and_log_independently_overdue_boundary_and_recovery(
             copied_files: vec![],
             created_dirs: vec![],
             trashed: vec![],
+            recycling_confirmed: true,
+            timings: Default::default(),
             permanently_deleted: vec![],
             skipped: vec![],
             failed: vec![],
@@ -274,7 +297,7 @@ fn execute_plan_handles_dry_run_overlap_rejection_and_partial_failure_reporting(
         .plan(PlanOptions {
             now_unix_s: 2_000_000,
             lifetime_s: 600,
-            large_delete_threshold: 100,
+            large_delete_threshold: 1,
         })
         .unwrap();
     let store = PlanStore::open(&data).unwrap();
@@ -312,6 +335,11 @@ fn execute_plan_handles_dry_run_overlap_rejection_and_partial_failure_reporting(
     )
     .unwrap();
     assert!(dry.dry_run);
+    assert!(
+        dry.warnings
+            .iter()
+            .any(|w| w.message.starts_with("Plan schedules "))
+    );
     assert!(!right.join("copied.txt").exists());
     assert!(right.join("old.txt").exists());
     assert_eq!(
@@ -367,6 +395,9 @@ fn execute_plan_handles_dry_run_overlap_rejection_and_partial_failure_reporting(
     .unwrap();
     assert_eq!(partial.state, JobState::Completed);
     assert_eq!(partial.outcome, RunOutcome::Error);
+    assert!(partial.warnings.is_empty());
+    assert_eq!(partial.warning_issue_count(), 0);
+    assert_eq!(partial.error_issue_count(), 1);
     assert_eq!(partial.copied_files.len(), 1);
     assert_eq!(partial.failed.len(), 1);
     assert_eq!(partial.failed[0].1.code, ErrorCode::SafetyCheckFailed);
@@ -380,4 +411,102 @@ fn execute_plan_handles_dry_run_overlap_rejection_and_partial_failure_reporting(
         .unwrap();
     assert_eq!(summary.last_sync_unix_s, Some(2_000_030));
     assert_eq!(summary.latest_log_outcome, Some(RunOutcome::Error));
+}
+
+#[test]
+fn approved_deletion_prompts_do_not_make_a_clean_run_a_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let left = dir.path().join("empty");
+    let right = dir.path().join("dst");
+    fs::create_dir(&left).unwrap();
+    write_at(&right.join("old.txt"), b"obsolete", 1_700_000_100);
+    let cancel = CancellationToken::default();
+    let plan = RunRequest {
+        profile: Profile {
+            name: "Mirror".into(),
+            folders: vec![FolderPair::new(&left, &right)],
+            mode: SyncMode::Mirror,
+            comparison: Comparison::TimeAndSize,
+            filters: Filters::default(),
+            safety: Safety::default(),
+            performance: Performance::default(),
+            custom_rules: None,
+        },
+        excluded_pairs: BTreeSet::new(),
+    }
+    .scan(dir.path(), &FilterOptions::default(), &cancel, |_| {})
+    .unwrap()
+    .compare(CompareOptions::default(), &cancel, |_| {})
+    .unwrap()
+    .plan(PlanOptions {
+        now_unix_s: 2_000_000,
+        lifetime_s: 600,
+        large_delete_threshold: 1,
+    })
+    .unwrap();
+    assert!(plan.requires_approval);
+    assert_eq!(plan.warnings.len(), 2);
+    let store = PlanStore::open(&data).unwrap();
+    let stored = store.save(&plan).unwrap();
+    store
+        .approve(
+            &plan.plan_id,
+            &stored.action_digest,
+            ApprovalActor::CliUser,
+            2_000_010,
+        )
+        .unwrap();
+    let mut run = execute_plan(
+        &data,
+        &plan.plan_id,
+        &ExecuteOptions {
+            profile_id: Some("p1".into()),
+            now_unix_s: Some(2_000_020),
+            ..Default::default()
+        },
+        &OsCopyBackend,
+        &TestTrash {
+            dir: dir.path().join("trash"),
+            fail: false,
+        },
+        &FakeClock(AtomicU64::new(1_000)),
+        &cancel,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(run.trashed.len(), 1);
+    assert_eq!(run.outcome, RunOutcome::Success);
+    assert!(run.warnings.is_empty() && run.issues.is_empty());
+    let history = HistoryStore::open(&data).unwrap();
+    assert_eq!(
+        history.profile_summary("p1").unwrap().latest_log_outcome,
+        Some(RunOutcome::Success)
+    );
+
+    // Simulate older on-disk reports, both with and without structured issues.
+    run.outcome = RunOutcome::Warning;
+    run.warnings = plan.warnings.clone();
+    history.save_run(&run).unwrap();
+    assert_eq!(
+        history.load_run(&run.job_id).unwrap().outcome,
+        RunOutcome::Success
+    );
+    run.issues = run.effective_issues();
+    history.save_run(&run).unwrap();
+    let loaded = history.list_runs(1).unwrap().pop().unwrap();
+    assert_eq!(loaded.outcome, RunOutcome::Success);
+    assert!(loaded.effective_issues().is_empty());
+
+    run.warnings.push(SyncError::new(
+        ErrorCode::SafetyCheckFailed,
+        "Selected root is protected by ignore rules.",
+    ));
+    run.issues.clear();
+    run.issues = run.effective_issues();
+    history.save_run(&run).unwrap();
+    let loaded = history.load_run(&run.job_id).unwrap();
+    assert_eq!(loaded.outcome, RunOutcome::Warning);
+    assert_eq!(loaded.warnings.len(), 1);
+    assert_eq!(loaded.warning_issue_count(), 1);
 }

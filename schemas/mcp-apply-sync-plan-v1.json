@@ -351,6 +351,12 @@
       "plan_id": {
         "type": "string"
       },
+      "removed_unverified": {
+        "description": "Entries an older version removed without confirming they were recycled.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
       "schema_version": {
         "const": 1,
         "format": "uint8",
@@ -367,6 +373,7 @@
         "$ref": "#/$defs/JobState"
       },
       "trashed": {
+        "description": "Entries confirmed in the Recycle Bin or Trash.",
         "format": "uint",
         "minimum": 0,
         "type": "integer"
@@ -391,6 +398,7 @@
       "copied_files",
       "trashed",
       "permanently_deleted",
+      "removed_unverified",
       "skipped",
       "failed_count",
       "bytes_copied",

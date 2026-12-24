@@ -19,7 +19,7 @@
           },
           "path": {
             "$ref": "#/$defs/RelativePath",
-            "description": "Normalized slash-separated relative path to one regular file."
+            "description": "Normalized slash-separated relative path to one file or folder."
           },
           "pattern": {
             "description": "Exact matching pattern text from the rule (e.g. \"*.log\").",
@@ -28,6 +28,10 @@
           "rule_source": {
             "description": "Rule origin identifier (e.g. \".gitignore\", \"sub/.gitignore\", or \"filters.exclude\").",
             "type": "string"
+          },
+          "scope": {
+            "$ref": "#/$defs/BypassScope",
+            "description": "Bypass scope: \"path\" (default, this file or folder) or \"rule\" (all matching paths in the pair)."
           },
           "side": {
             "$ref": "#/$defs/Side",
@@ -41,6 +45,21 @@
           "pattern"
         ],
         "type": "object"
+      },
+      "BypassScope": {
+        "description": "Scope of an ignore-rule bypass within one folder pair.",
+        "oneOf": [
+          {
+            "const": "path",
+            "description": "Bypass the matched rule for `path` only (for a file, only that file;\nfor a folder, that folder and its descendants while other rules still apply).",
+            "type": "string"
+          },
+          {
+            "const": "rule",
+            "description": "Bypass the matched `(rule_source, side, pattern)` rule for every matching\nfile and folder in the pair.",
+            "type": "string"
+          }
+        ]
       },
       "PairId": {
         "description": "Generated once when a pair is added. Reordering or editing its roots keeps this ID.",
@@ -126,6 +145,21 @@
   },
   "outputSchema": {
     "$defs": {
+      "BypassScope": {
+        "description": "Scope of an ignore-rule bypass within one folder pair.",
+        "oneOf": [
+          {
+            "const": "path",
+            "description": "Bypass the matched rule for `path` only (for a file, only that file;\nfor a folder, that folder and its descendants while other rules still apply).",
+            "type": "string"
+          },
+          {
+            "const": "rule",
+            "description": "Bypass the matched `(rule_source, side, pattern)` rule for every matching\nfile and folder in the pair.",
+            "type": "string"
+          }
+        ]
+      },
       "Exclusion": {
         "oneOf": [
           {
@@ -195,7 +229,7 @@
       },
       "FileBypass": {
         "additionalProperties": false,
-        "description": "Exact single-file exception skipping one matched ignore rule within one pair.",
+        "description": "Exception skipping one matched ignore rule within one pair (either for one\nfile/folder path or for all paths matching that rule in the pair).",
         "properties": {
           "pair_id": {
             "$ref": "#/$defs/PairId"
@@ -208,6 +242,9 @@
           },
           "rule_source": {
             "type": "string"
+          },
+          "scope": {
+            "$ref": "#/$defs/BypassScope"
           },
           "side": {
             "$ref": "#/$defs/Side",

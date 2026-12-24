@@ -31,11 +31,11 @@ Verified by `n30_design_resize_themes_dpi_unicode_and_accessibility_acceptance`,
 | 06 | `06 Scanning` | `scan.rs` (`Dialog::Scanning`) | Verified (Pause, Resume, Cancel) |
 | 07 | `07 Ignored paths` | `scan.rs` (`Dialog::Ignored`) | Verified (rule, source file, line number) |
 | 08 | `08 Conflict` | `dialogs.rs` (`Dialog::Conflict`) | Verified (Skip, Replace destination, Replace source) |
-| 09 | `09 Transfer` (`Transfer monitor` 1060×526) | `transfer.rs` (`Dialog::Transferring`) | Verified (60s throughput graph, active files, Recent activity, responsive 760×560 split) |
+| 09 | `09 Transfer` (`Transfer monitor` 1060×526) | `monitor.rs` (`Dialog::Transferring`) | Verified (60s throughput graph, active files, Recent activity, responsive 760×560 split) |
 | 10 | `10 Interrupted` | `transfer.rs` (`Dialog::Interrupted`) | Verified (Retry, View report, Done) |
 | 11 | `11 Report` | `transfer.rs` (`Dialog::Report`) | Verified (totals, failures, View history, Done) |
 | 12 | `12 History` | `dialogs.rs` (`Dialog::History`) | Verified (persisted runs + Report launcher) |
-| 13 | `13 Settings` | `dialogs.rs` (`Dialog::Settings`) | Verified (Appearance, Copies per device, `.gitignore`, updates opt-out + inline manual check, MCP link) |
+| 13 | `13 Settings` | `dialogs.rs` (`Dialog::Settings`) | Verified (Appearance, `.gitignore`, updates opt-out + inline manual check, MCP link) |
 | 14 | `14 Agent access` | `dialogs.rs` (`Dialog::McpPolicy`) | Verified (Access level, Allow profile changes, Allow deletions) |
 | 15 | `15 Typography` (asset board) | `assets/fonts/`, `theme.rs` | Verified (`embedded_faces_cover_international_paths_and_notices`) |
 | 16 | `16 App icon` (asset board: 16/32/48/96/384 px) | `assets/icon/`, `build.rs` | Verified (`icon_has_transparent_edges_and_all_windows_sizes`) |
@@ -49,7 +49,6 @@ Verified by `n30_design_resize_themes_dpi_unicode_and_accessibility_acceptance`,
 | 23 | `23 Compact / All files` (760×560) | `table.rs` (`Tab::All`, compact) | Verified |
 | 24 | `24 Compact / Conflicts` (760×560) | `table.rs` (`Tab::Conflicts`, compact) | Verified |
 | 25 | `25 Compact / Ignored` (760×560) | `table.rs` (`Tab::Ignored`, compact) | Verified |
-| Tooltips | `Tooltip / Create`, `Tooltip / Update`, `Tooltip / Delete` | `table.rs` (`file()`) | Verified (hover + keyboard focus accessible tooltips) |
 
 ## V2 Frame-by-Frame Verification (N32–N37)
 
@@ -62,6 +61,17 @@ Verified by `n30_design_resize_themes_dpi_unicode_and_accessibility_acceptance`,
 | 31 | `Transfer` modal `Recent activity` focusable full-path tooltips and failure reasons | `transfer.rs` | Verified (`n35_transfer_activity_full_path_tooltips_and_structured_reports`) |
 | 32–33 | Structured `Report` dialogs (severity summary, scrollable **Files needing attention** ordering Errors before Warnings, **Run notices**, pinned `View history` + `Close`) | `transfer.rs`, `dialogs.rs`, `sidebar.rs` | Verified (`n35`) |
 | 34 | `About CleanSync` (embedded 48×48 icon, actual version, platform label, copyright, GNU GPL v3.0 or later, offline full GPL viewer, Third-party notices) | `dialogs.rs`, `theme.rs`, `lib.rs` | Verified (`n36_about_dialog_and_embedded_licenses_work_from_empty_directory`, `n37`) |
+
+## V3 Transfer Progress (N38–N41)
+
+Rendered images of frames 35–40 were compared with the design at 1120×660 and 760×560. Frame 38 is only a transition: the report opens as soon as the run is saved.
+
+Intentional differences:
+
+- Sizes use KiB, MiB and GiB, like the review and report. The frames show MB and GB.
+- Chart steps follow the data.
+- Below about 730 points wide, activity moves under progress in one scrolling body with a fixed footer.
+- The finalizing summary also lists created folders, permanent deletions, skipped entries and errors when there are any.
 
 ## README Gallery Refresh & Privacy Audit (N37)
 

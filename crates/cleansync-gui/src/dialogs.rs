@@ -1,8 +1,7 @@
 use super::*;
 use cleansync_api::{
-    Action, ApprovalActor, Comparison, CopyConcurrency, CustomAction, CustomRules, DeletionPolicy,
-    McpAccess, Plan, PlanOptions, PlanStore, Safety, Settings, Side, SyncMode,
-    parse_copy_concurrency_str,
+    Action, ApprovalActor, Comparison, CustomAction, CustomRules, DeletionPolicy, McpAccess, Plan,
+    PlanOptions, PlanStore, Safety, Settings, Side, SyncMode,
 };
 use egui::{Align, Button, Color32, ComboBox, Layout, RichText, ScrollArea};
 
@@ -10,9 +9,6 @@ use egui::{Align, Button, Color32, ComboBox, Layout, RichText, ScrollArea};
 pub(super) struct SettingsDraft {
     pub respect_gitignore: bool,
     pub check_for_updates_on_startup: bool,
-    pub copy_concurrency: CopyConcurrency,
-    pub custom_mode: bool,
-    pub custom_input: String,
     pub error: Option<String>,
 }
 
@@ -21,9 +17,6 @@ impl Default for SettingsDraft {
         Self {
             respect_gitignore: true,
             check_for_updates_on_startup: true,
-            copy_concurrency: CopyConcurrency::Auto,
-            custom_mode: false,
-            custom_input: "4".into(),
             error: None,
         }
     }
@@ -31,29 +24,10 @@ impl Default for SettingsDraft {
 
 impl SettingsDraft {
     pub fn from_settings(s: &Settings) -> Self {
-        let is_preset = match s.copy_concurrency {
-            CopyConcurrency::Auto => true,
-            CopyConcurrency::Fixed(n) => matches!(n.get(), 1 | 2 | 4 | 8 | 16),
-        };
-        let custom_input = match s.copy_concurrency {
-            CopyConcurrency::Auto => "4".into(),
-            CopyConcurrency::Fixed(n) => n.get().to_string(),
-        };
         Self {
             respect_gitignore: s.respect_gitignore,
             check_for_updates_on_startup: s.check_for_updates_on_startup,
-            copy_concurrency: s.copy_concurrency,
-            custom_mode: !is_preset,
-            custom_input,
             error: None,
-        }
-    }
-
-    pub fn resolved_concurrency(&self) -> Result<CopyConcurrency, String> {
-        if self.custom_mode {
-            parse_copy_concurrency_str(&self.custom_input).map_err(|e| e.message)
-        } else {
-            Ok(self.copy_concurrency)
         }
     }
 }
@@ -88,9 +62,19 @@ pub(super) struct ConfirmDraft {
     pub plan: Plan,
     pub action_digest: String,
     pub deletions: Vec<(String, String)>,
+    /// Why the planned deletions cannot be recycled. Blocks synchronization.
+    pub recycling_blocked: Option<String>,
 }
 
 impl Desktop {
+    pub(super) fn open_sync_settings(&mut self) {
+        self.dialog = Some(Dialog::SyncSettings(SyncDraft {
+            mode: self.preview.mode,
+            custom_rules: self.preview.custom_rules,
+            safety: self.preview.safety.clone(),
+        }));
+    }
+
     pub(super) fn open_confirm_sync(&mut self) {
         let Some(view) = &self.preview.scan else {
             return;
@@ -156,7 +140,13 @@ impl Desktop {
                 (label, size_text)
             })
             .collect();
+        let recycling_blocked = stored
+            .plan
+            .check_recycling(self.trash.as_ref())
+            .err()
+            .map(|e| e.message);
         self.dialog = Some(Dialog::ConfirmSync(ConfirmDraft {
+            recycling_blocked,
             plan: stored.plan,
             action_digest: stored.action_digest,
             deletions,
@@ -173,7 +163,8 @@ impl Desktop {
                 .show(ctx, |ui| {
                     job.show_modal(ui);
                 });
-            if modal.should_close() {
+            // Finalizing can no longer be cancelled.
+            if modal.should_close() && !job.is_finalizing() {
                 job.token.cancel();
             }
             self.dialog = Some(view);
@@ -206,7 +197,7 @@ impl Desktop {
             Dialog::InstallingUpdate(job) => format!("Installing CleanSync {}", job.version),
             Dialog::Ignored(info) => {
                 if info.bypass.is_some() {
-                    "Ignored file".into()
+                    "Bypass ignore rule".into()
                 } else {
                     "Ignored path".into()
                 }
@@ -215,21 +206,28 @@ impl Desktop {
             Dialog::Message(name, _) => name.clone(),
         };
         let mut close = false;
-        let width: f32 = if matches!(view, Dialog::Transferring(_)) {
-            1060.0_f32.min(ctx.content_rect().width() - 32.0).max(440.0)
+        let reviewing_deletions =
+            matches!(&view, Dialog::ConfirmSync(draft) if !draft.deletions.is_empty());
+        let width: f32 = if reviewing_deletions {
+            720.
+        } else if matches!(view, Dialog::EditPairs(_)) {
+            588.
         } else if matches!(view, Dialog::Report(_)) {
             580.
         } else if matches!(
             view,
-            Dialog::EditPairs(_)
-                | Dialog::GplLicense
-                | Dialog::ThirdPartyNotices
-                | Dialog::License(_)
+            Dialog::GplLicense | Dialog::ThirdPartyNotices | Dialog::License(_)
         ) {
             548.
         } else {
             444.
         };
+        let mut body_height = ctx.content_rect().height() - 180.;
+        if reviewing_deletions {
+            body_height = body_height.min(360.);
+        } else if matches!(&view, Dialog::Filters(f) if f.has_error()) {
+            body_height -= 50.;
+        }
         let modal = egui::Modal::new(egui::Id::unique(&title))
             .frame(Frame::window(&ctx.global_style()).inner_margin(22))
             .show(ctx, |ui| {
@@ -244,16 +242,8 @@ impl Desktop {
                 });
                 ui.add_space(6.);
                 ScrollArea::vertical()
-                    .max_height(
-                        (ctx.content_rect().height()
-                            - 180.
-                            - if matches!(&view,Dialog::Filters(f) if f.has_error()) {
-                                50.
-                            } else {
-                                0.
-                            })
-                        .max(60.),
-                    )
+                    .auto_shrink([false, true])
+                    .max_height(body_height.max(60.))
                     .show(ui, |ui| {
                         self.dialog_body(ui, &mut view);
                     });
@@ -349,7 +339,8 @@ impl Desktop {
                                 Color32::from_rgb(34, 91, 211)
                             };
                             if ui
-                                .add(
+                                .add_enabled(
+                                    draft.recycling_blocked.is_none(),
                                     Button::new(RichText::new("Synchronize").color(Color32::WHITE))
                                         .fill(fill),
                                 )
@@ -384,6 +375,12 @@ impl Desktop {
                                 close = true;
                             }
                             close |= ui.button("Cancel").clicked();
+                            if draft.recycling_blocked.is_some()
+                                && ui.button("Deletion settings").clicked()
+                            {
+                                self.open_sync_settings();
+                                close = true;
+                            }
                         } else if let Dialog::McpPolicy(policy) = &view {
                             if ui
                                 .add(
@@ -411,8 +408,6 @@ impl Desktop {
                         } else if let Dialog::Filters(draft) = &mut view {
                             close |= draft.save(ui, self);
                         } else if let Dialog::Scanning(job) = &view {
-                            job.buttons(ui);
-                        } else if let Dialog::Transferring(job) = &view {
                             job.buttons(ui);
                         } else if let Dialog::Interrupted(draft) = &view {
                             if ui.button("Retry").clicked() {
@@ -464,33 +459,30 @@ impl Desktop {
                                 job.token.cancel();
                             }
                         } else if matches!(view, Dialog::Settings) {
-                            if ui.button("Done").clicked() {
-                                match self.settings_draft.resolved_concurrency() {
-                                    Ok(conc) => {
-                                        if let Ok(state) = &mut self.state {
-                                            if let Err(err) = state.save_general_settings(
-                                                self.settings_draft.respect_gitignore,
-                                                self.settings_draft.check_for_updates_on_startup,
-                                                conc,
-                                            ) {
-                                                self.settings_draft.error = Some(err.to_string());
-                                            } else {
-                                                state.settings.respect_gitignore =
-                                                    self.settings_draft.respect_gitignore;
-                                                state.settings.check_for_updates_on_startup = self
-                                                    .settings_draft
-                                                    .check_for_updates_on_startup;
-                                                state.settings.copy_concurrency = conc;
-                                                self.settings_draft.error = None;
-                                                close = true;
-                                            }
-                                        } else {
+                            if ui
+                                .add(
+                                    Button::new(RichText::new("Save").color(Color32::WHITE))
+                                        .fill(Color32::from_rgb(34, 91, 211)),
+                                )
+                                .clicked()
+                            {
+                                let draft = &mut self.settings_draft;
+                                if let Ok(state) = &mut self.state {
+                                    let (gitignore, updates) = (
+                                        draft.respect_gitignore,
+                                        draft.check_for_updates_on_startup,
+                                    );
+                                    match state.save_general_settings(gitignore, updates) {
+                                        Ok(()) => {
+                                            state.settings.respect_gitignore = gitignore;
+                                            state.settings.check_for_updates_on_startup = updates;
+                                            draft.error = None;
                                             close = true;
                                         }
+                                        Err(err) => draft.error = Some(err.to_string()),
                                     }
-                                    Err(msg) => {
-                                        self.settings_draft.error = Some(msg);
-                                    }
+                                } else {
+                                    close = true;
                                 }
                             }
                             close |= ui.button("Cancel").clicked();
@@ -533,7 +525,12 @@ impl Desktop {
                                             }
                                         }
                                     } else {
-                                        if !self.preview.temp_bypasses.contains(&bypass) {
+                                        if !self
+                                            .preview
+                                            .temp_bypasses
+                                            .iter()
+                                            .any(|existing| existing.same_target(&bypass))
+                                        {
                                             self.preview.temp_bypasses.push(bypass);
                                         }
                                         close = true;
@@ -580,11 +577,6 @@ impl Desktop {
         if let Dialog::Scanning(job) = &view {
             if dismissed {
                 job.cancel();
-            }
-            self.dialog = Some(view);
-        } else if let Dialog::Transferring(job) = &view {
-            if dismissed {
-                job.token.cancel();
             }
             self.dialog = Some(view);
         } else if let Dialog::InstallingUpdate(job) = &view {
@@ -808,7 +800,18 @@ impl Desktop {
             Dialog::ConfirmSync(draft) => {
                 let counts = draft.plan.counts();
                 if !draft.deletions.is_empty() {
+                    if let Some(reason) = &draft.recycling_blocked {
+                        ui.colored_label(
+                            ui.visuals().error_fg_color,
+                            "These deletions can't go to the Recycle Bin. Nothing has been changed.",
+                        );
+                        ui.label(reason);
+                        ui.add_space(6.);
+                    }
                     let target_text = match draft.plan.profile.safety.deletion_policy {
+                        DeletionPolicy::Trash if draft.recycling_blocked.is_some() => {
+                            format!("Planned deletions: {}", draft.deletions.len())
+                        }
                         DeletionPolicy::Trash => format!(
                             "Move {} destination {} to the Recycle Bin?",
                             draft.deletions.len(),
@@ -832,9 +835,17 @@ impl Desktop {
                     ui.add_space(4.);
                     for (path, size) in &draft.deletions {
                         ui.horizontal(|ui| {
-                            ui.colored_label(ui.visuals().error_fg_color, path);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.weak(size);
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(path).color(ui.visuals().error_fg_color),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(path);
+                                });
                             });
                         });
                         ui.separator();
@@ -901,73 +912,6 @@ impl Desktop {
                 });
                 ui.separator();
 
-                ui.horizontal(|ui| {
-                    ui.label("Copies per device");
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let current_label = if self.settings_draft.custom_mode {
-                            "Custom".to_owned()
-                        } else {
-                            match self.settings_draft.copy_concurrency {
-                                CopyConcurrency::Auto => "Auto".to_owned(),
-                                CopyConcurrency::Fixed(n) => n.get().to_string(),
-                            }
-                        };
-                        ComboBox::from_id_salt("copies per device")
-                            .selected_text(current_label)
-                            .show_ui(ui, |ui| {
-                                if ui
-                                    .selectable_label(
-                                        !self.settings_draft.custom_mode
-                                            && self.settings_draft.copy_concurrency
-                                                == CopyConcurrency::Auto,
-                                        "Auto",
-                                    )
-                                    .clicked()
-                                {
-                                    self.settings_draft.custom_mode = false;
-                                    self.settings_draft.copy_concurrency = CopyConcurrency::Auto;
-                                    self.settings_draft.error = None;
-                                }
-                                for preset in [1usize, 2, 4, 8, 16] {
-                                    let val = CopyConcurrency::Fixed(
-                                        std::num::NonZeroUsize::new(preset).unwrap(),
-                                    );
-                                    if ui
-                                        .selectable_label(
-                                            !self.settings_draft.custom_mode
-                                                && self.settings_draft.copy_concurrency == val,
-                                            preset.to_string(),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.settings_draft.custom_mode = false;
-                                        self.settings_draft.copy_concurrency = val;
-                                        self.settings_draft.error = None;
-                                    }
-                                }
-                                if ui
-                                    .selectable_label(self.settings_draft.custom_mode, "Custom")
-                                    .clicked()
-                                {
-                                    self.settings_draft.custom_mode = true;
-                                }
-                            });
-                    });
-                });
-                if self.settings_draft.custom_mode {
-                    ui.horizontal(|ui| {
-                        ui.weak("Custom limit (1–64)");
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let ed = ui.add(
-                                egui::TextEdit::singleline(&mut self.settings_draft.custom_input)
-                                    .desired_width(64.),
-                            );
-                            ui.ctx().accesskit_node_builder(ed.id, |n| {
-                                n.set_label("Custom copies per device");
-                            });
-                        });
-                    });
-                }
                 if let Some(err) = &self.settings_draft.error {
                     ui.colored_label(ui.visuals().error_fg_color, err);
                 }
@@ -1109,7 +1053,8 @@ impl Desktop {
             Dialog::Filters(draft) => draft.body(ui),
             Dialog::EditPairs(draft) => draft.body(ui, self.picker),
             Dialog::Scanning(job) => job.body(ui, &self.preview),
-            Dialog::Transferring(job) => job.body(ui),
+            // Drawn by the monitor before this point.
+            Dialog::Transferring(_) => {}
             Dialog::Interrupted(draft) => transfer::interrupted_body(ui, draft),
             Dialog::Report(record) => transfer::report_body(ui, record),
             Dialog::History(runs) => {
@@ -1137,12 +1082,18 @@ impl Desktop {
                             cleansync_api::RunOutcome::Cancelled => "Cancelled".into(),
                         };
                         ui.horizontal(|ui| {
-                            ui.strong(&run.profile_name);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if ui.button("Report").clicked() {
                                     open_record = Some(run.clone());
                                 }
                                 ui.weak(status);
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.add(
+                                        egui::Label::new(RichText::new(&run.profile_name).strong())
+                                            .truncate(),
+                                    )
+                                    .on_hover_text(&run.profile_name);
+                                });
                             });
                         });
                         ui.separator();
