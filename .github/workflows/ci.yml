@@ -2,11 +2,20 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
   check:
@@ -18,21 +27,30 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up stable Rust
-        run: |
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt --no-self-update
-          rustup default stable
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
       - name: Check formatting
         run: cargo fmt --all --check
+
       - name: Lint all targets
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
       - name: Run workspace tests
         run: cargo test --locked --workspace
+
       - name: Build release
         run: cargo build --locked --workspace --release
+
       - name: Verify both release executables
         shell: bash
         run: |
