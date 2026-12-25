@@ -717,7 +717,7 @@ impl TransferTracker {
         let stage_eta_seconds = if self.cancelling || paused || !enough || entries_left == 0 {
             None
         } else if deleting {
-            (entry_rate > 0.).then(|| entries_left as f64 / entry_rate)
+            (entry_rate > 0.).then_some(entries_left as f64 / entry_rate)
         } else {
             let idle = entry_rate == 0.
                 && samples_60s[WINDOW_SECS - ENTRY_RATE_SECS as usize..]
