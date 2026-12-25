@@ -9,8 +9,6 @@
 
 Both executables share the same sync engine, ignore rules, portable profiles, settings, and history. Preview every change in the desktop app, automate backups from your terminal or OS scheduler, or inspect and plan safely through an AI agent—keeping both binaries in the same folder.
 
----
-
 ## Screenshots
 
 <p align="center">
@@ -21,8 +19,6 @@ Both executables share the same sync engine, ignore rules, portable profiles, se
   <img src="docs/screenshots/all-files.png" alt="Compact dark theme comparison showing matching files and proposed actions" width="416" />
   <img src="docs/screenshots/ignored.png" alt="Ignored tab showing skipped paths, matched patterns, rule sources, and bypass links" width="416" />
 </p>
-
----
 
 ## Highlights
 
@@ -42,8 +38,6 @@ Both executables share the same sync engine, ignore rules, portable profiles, se
 - **Headless CLI & unattended scheduling:** `cleansync-cli` runs without graphics libraries or windows, emits schema-versioned `--json` / `--jsonl` envelopes with documented exit codes (`0`–`10`), and works cleanly from Windows Task Scheduler, `systemd` timers, or `cron` with stdin closed.
 - **Built-in MCP server:** `cleansync-cli mcp serve` exposes 15 JSON-RPC 2.0 tools over stdio—defaulting to `read_only` with live `[mcp]` policy rechecks, immutable expiring sync plans, human approval gates for deletions, and a JSONL audit trail (`mcp-audit.jsonl`).
 
----
-
 ## Workspace Layout
 
 | Crate | Binary / Library | Description |
@@ -53,8 +47,6 @@ Both executables share the same sync engine, ignore rules, portable profiles, se
 | `crates/cleansync-gui` | `cleansync` | Native `egui` desktop application |
 | `crates/cleansync-cli` | `cleansync-cli` | Headless CLI and MCP stdio entrypoint |
 | `crates/cleansync-mcp` | `cleansync_mcp` | 15-tool Model Context Protocol server, live policy enforcement, and audit logging |
-
----
 
 ## Build & Test
 
@@ -82,16 +74,12 @@ Release binaries are written to:
 
 See [docs/testing.md](docs/testing.md) for the test index and verification scenarios.
 
----
-
 ## Portable Mode & Data Directory
 
 CleanSync is **portable by default** and never writes to OS application data folders (`%APPDATA%`, `%LOCALAPPDATA%`, `~/.config`, or `~/Library`). Keep `cleansync` and `cleansync-cli` in the same folder so both executables share `settings.toml`, saved profiles, history, and `logs/` (`cleansync.log`, `runs/<job_id>.log`, `mcp-audit.jsonl`):
 
 1. `--data-dir <path>` CLI flag (absolute path to a writable directory, optional override)
 2. **Default portable directory:** `<exe_dir>/.usrdata` alongside `cleansync` and `cleansync-cli`
-
----
 
 ## CLI Quick Reference
 
@@ -124,8 +112,6 @@ cleansync-cli history list --profile "Projects" --limit 20 --json
 cleansync-cli config set copy_concurrency 4 --json
 ```
 
----
-
 ## MCP Configuration for AI Agents
 
 Point any MCP-compatible client at `cleansync-cli` with `mcp serve`:
@@ -150,8 +136,6 @@ claude mcp add cleansync -- /path/to/cleansync-cli mcp serve
 ```
 
 Pass `--data-dir <ABSOLUTE_DIR>` if the executables live in a read-only folder. MCP defaults to `read_only` under `[mcp]` in `settings.toml` and cannot escalate its own permissions. See [MCP Server Guide](docs/mcp-guide.md), [Agent Guide (`AGENTS.md`)](AGENTS.md), and the 15 tool schemas in [`schemas/`](schemas/).
-
----
 
 ## Development Note
 
