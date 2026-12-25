@@ -110,6 +110,41 @@ pub struct PortableState {
 }
 
 impl PortableState {
+    /// Resolve and open the data directory at startup, with an error that tells
+    /// the user what to do. Shared by the desktop app and the CLI.
+    pub fn start(data_dir: Option<PathBuf>) -> Result<(Self, File), crate::SyncError> {
+        use crate::{ErrorCode, SyncError};
+        let root = Self::resolve(data_dir).map_err(|error| {
+            let code = if error.kind() == io::ErrorKind::InvalidInput {
+                ErrorCode::InvalidArguments
+            } else {
+                ErrorCode::PathUnavailable
+            };
+            SyncError::new(code, error.to_string())
+        })?;
+        Self::open(root.clone()).map_err(|error| {
+            let code = match error.kind() {
+                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+                    ErrorCode::PermissionDenied
+                }
+                io::ErrorKind::InvalidData => ErrorCode::SafetyCheckFailed,
+                _ => ErrorCode::PathUnavailable,
+            };
+            let advice = if code == ErrorCode::SafetyCheckFailed {
+                "Check settings.toml before restarting."
+            } else {
+                "Use --data-dir with a writable absolute path."
+            };
+            SyncError::new(
+                code,
+                format!(
+                    "Cannot open portable data in {}. {error}. {advice}",
+                    root.display()
+                ),
+            )
+        })
+    }
+
     /// Resolve once at startup. Never fall back to the working directory or a user profile.
     pub fn resolve(data_dir: Option<PathBuf>) -> io::Result<PathBuf> {
         match data_dir {

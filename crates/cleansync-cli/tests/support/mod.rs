@@ -40,9 +40,9 @@ impl Sandbox {
     pub fn command(&self) -> io::Result<Command> {
         let executable = self
             .data
-            .with_file_name(format!("cleansync{}", std::env::consts::EXE_SUFFIX));
+            .with_file_name(format!("cleansync-cli{}", std::env::consts::EXE_SUFFIX));
         if !executable.try_exists()? {
-            fs::copy(env!("CARGO_BIN_EXE_cleansync"), &executable)?;
+            fs::copy(env!("CARGO_BIN_EXE_cleansync-cli"), &executable)?;
         }
         let mut command = Command::new(executable);
         command.current_dir(self.working_dir());

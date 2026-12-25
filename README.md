@@ -8,9 +8,10 @@
 **CleanSync** compares and synchronizes folders, respects `.gitignore` by
 default and shows you which files will change before you sync.
 
-One portable Rust executable includes a native desktop app (`egui`), a
-headless CLI (`clap`) for scripts and an MCP stdio server (`rmcp`) for AI
-agents. All three use the same sync engine and filter rules.
+CleanSync is two portable Rust executables: `cleansync`, a native desktop app
+(`egui`), and `cleansync-cli`, a headless CLI (`clap`) for scripts with an MCP
+stdio server (`rmcp`) for AI agents. Both use the same sync engine and filter
+rules. Keep them in the same folder to share profiles, settings and history.
 
 - **Guides:** [Agent Guide (`AGENTS.md`)](AGENTS.md) · [CLI & Scheduling Guide](docs/cli-guide.md) · [MCP Server Guide](docs/mcp-guide.md) · [Test Index](docs/testing.md)
 - **Schemas:** [`schemas/cli-v1.json`](schemas/cli-v1.json) and all 15 MCP tool definitions in [`schemas/`](schemas/).
@@ -45,24 +46,24 @@ Run these commands from the repository root.
 ```sh
 rustup component add rustfmt clippy
 cargo build --locked --workspace
-cargo run --locked -- --help
-cargo run --locked --bin cleansync -- --version
+cargo run --locked --bin cleansync
+cargo run --locked --bin cleansync-cli -- --help
 cargo build --locked --workspace --release
 ```
 
-The application is `target/release/cleansync.exe` on Windows and
-`target/release/cleansync` on Linux and macOS. Cargo also generates intermediate
-libraries, dependency metadata and platform-specific debug files.
+The desktop app is `target/release/cleansync` and the CLI is
+`target/release/cleansync-cli`, both with `.exe` on Windows. Cargo also generates
+intermediate libraries, dependency metadata and platform-specific debug files.
 
 ## CLI and agent discovery
 
-Run these commands with the built executable on your path.
+Run these commands with `cleansync-cli` on your path.
 
 ```sh
-cleansync version --json
-cleansync schema
-cleansync doctor --non-interactive --jsonl
-cleansync mcp serve
+cleansync-cli version --json
+cleansync-cli schema
+cleansync-cli doctor --non-interactive --jsonl
+cleansync-cli mcp serve
 ```
 
 - `version` and `--version` report the application version.
@@ -101,12 +102,12 @@ comparison and transfer outcomes are reserved for later commands.
 ## Scan and explain from the command line
 
 ```sh
-cleansync scan ./source --json
-cleansync scan ./source --limit 50 --json
-cleansync scan ./source --no-gitignore --include "*.rs" --exclude "generated/" --json
-cleansync scan --profile ./projects.toml --exclude-pair 1276fb05-7834-45e6-bd5b-e628337ba801 --json
-cleansync explain ./source/node_modules/package.json
-cleansync explain --root ./source node_modules/package.json --json
+cleansync-cli scan ./source --json
+cleansync-cli scan ./source --limit 50 --json
+cleansync-cli scan ./source --no-gitignore --include "*.rs" --exclude "generated/" --json
+cleansync-cli scan --profile ./projects.toml --exclude-pair 1276fb05-7834-45e6-bd5b-e628337ba801 --json
+cleansync-cli explain ./source/node_modules/package.json
+cleansync-cli explain --root ./source node_modules/package.json --json
 ```
 
 - `scan` defaults to a summary. `--summary` makes this explicit.
@@ -141,12 +142,12 @@ cleansync explain --root ./source node_modules/package.json --json
 ## Compare and verify from the command line
 
 ```sh
-cleansync compare ./source ./backup --summary --json
-cleansync compare ./source ./backup --method blake3 --filter differences --limit 50 --json
-cleansync compare --profile ./projects.toml --exclude-pair 1276fb05-7834-45e6-bd5b-e628337ba801 --json
-cleansync verify ./source ./backup --json
-cleansync verify ./source ./backup --method byte-by-byte --limit 50 --json
-cleansync verify --profile ./projects.toml --json
+cleansync-cli compare ./source ./backup --summary --json
+cleansync-cli compare ./source ./backup --method blake3 --filter differences --limit 50 --json
+cleansync-cli compare --profile ./projects.toml --exclude-pair 1276fb05-7834-45e6-bd5b-e628337ba801 --json
+cleansync-cli verify ./source ./backup --json
+cleansync-cli verify ./source ./backup --method byte-by-byte --limit 50 --json
+cleansync-cli verify --profile ./projects.toml --json
 ```
 
 - `compare` takes either two folders (`LEFT RIGHT`) or `--profile FILE` with
@@ -171,17 +172,19 @@ cleansync verify --profile ./projects.toml --json
 
 ## Portable startup
 
-Launch the executable with no arguments to open the desktop window. The
-desktop uses egui with OpenGL and needs a graphical session. CLI commands
-and MCP run without a desktop window.
+Launch `cleansync` to open the desktop window. The desktop uses egui with
+OpenGL and needs a graphical session. `cleansync-cli` never opens a window and
+runs without graphics libraries. **Install and restart** in the desktop app
+updates both executables together. It waits for syncs to finish, then stops
+`cleansync-cli` commands and MCP servers running from the same folder.
 
-By default, the desktop, doctor, scan, explain and MCP server use `.usrdata` beside the executable,
+By default, the desktop, doctor, scan, explain and MCP server use `.usrdata` beside the executables,
 regardless of the current directory. For read-only installations, supply
 `--data-dir` with an absolute path to a writable folder. CleanSync stops
 if it cannot initialize storage in the chosen location.
 
-For example, set the command in an MCP client to the absolute path of the
-executable and supply these arguments, replacing the data path as needed.
+For example, set the command in an MCP client to the absolute path of
+`cleansync-cli` and supply these arguments, replacing the data path as needed.
 
 ```json
 ["mcp", "serve", "--data-dir", "D:\\CleanSync Data"]
@@ -434,15 +437,14 @@ cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 cargo build --locked --workspace --release
-cargo run --locked --release -- --version
+cargo run --locked --release --bin cleansync -- --version
+cargo run --locked --release --bin cleansync-cli -- --version
 ```
 
 The [CI workflow](.github/workflows/ci.yml) runs these checks on Windows,
 Linux and macOS. The ignore tests need `git` on PATH to compare results
-against Git. CleanSync itself runs without Git installed. The startup tests
-require a binary named `cleansync`.
-The release check omits `--bin` so Cargo must find a single runnable target
-in the workspace. CI also checks its version output.
+against Git. CleanSync itself runs without Git installed. CI also checks
+the version output of both release executables.
 
 See the [test index](docs/testing.md) for individual scenarios and fixture rules.
 
@@ -452,8 +454,8 @@ See the [test index](docs/testing.md) for individual scenarios and fixture rules
 |---|---|
 | `cleansync-core` | Filesystem operations, comparison and sync planning |
 | `cleansync-api` | Shared commands, job management and results |
-| `cleansync-cli` | The single `cleansync` binary, startup and CLI |
-| `cleansync-gui` | Desktop interface |
+| `cleansync-cli` | The `cleansync-cli` binary: commands and MCP startup |
+| `cleansync-gui` | The `cleansync` binary: desktop interface |
 | `cleansync-mcp` | Agent tools and stdio transport |
 
 The [shared API](crates/cleansync-api/src/lib.rs) exposes the core types for

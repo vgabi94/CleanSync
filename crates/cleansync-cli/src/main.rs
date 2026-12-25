@@ -1,10 +1,10 @@
-//! Single entry point for the desktop, command-line and MCP interfaces.
-#![cfg_attr(windows, windows_subsystem = "windows")]
+//! Entry point for the command-line and MCP interfaces. The desktop app is a
+//! separate executable in cleansync-gui.
 
 mod inspection;
 mod output;
 
-use std::{fs::File, io, path::PathBuf, process::ExitCode};
+use std::{path::PathBuf, process::ExitCode};
 
 use clap::{Parser, Subcommand, error::ErrorKind};
 use cleansync_api::{ErrorCode, PortableState, SyncError};
@@ -16,7 +16,7 @@ use tracing_subscriber::{filter::Targets, layer::SubscriberExt, util::Subscriber
     name = "CleanSync",
     version,
     color = clap::ColorChoice::Never,
-    about = "Launch the CleanSync desktop app or run a headless command."
+    about = "Run CleanSync commands and the MCP server. The desktop app is cleansync."
 )]
 struct Args {
     /// Absolute path for settings and logs (default: .usrdata beside the executable).
@@ -34,7 +34,7 @@ struct Args {
     /// Disable color (plain text is already the default).
     #[arg(long, global = true)]
     no_color: bool,
-    /// Run without a window or prompts. Requires a command.
+    /// Never prompt. Commands already run without a window.
     #[arg(long, global = true)]
     non_interactive: bool,
     #[command(subcommand)]
@@ -83,11 +83,6 @@ enum Mcp {
 }
 
 fn main() -> ExitCode {
-    #[cfg(windows)]
-    if std::env::args_os().len() > 1 {
-        attach_console();
-    }
-
     let args = match Args::try_parse() {
         Ok(args) => args,
         Err(error) => return parse_result(error),
@@ -105,23 +100,18 @@ fn main() -> ExitCode {
     match args.command {
         Some(Command::Version) => return format.finish(Ok(Body::version())),
         Some(Command::Schema) => return format.finish(Ok(Body::schema())),
-        None if args.json || args.jsonl || args.non_interactive || args.quiet || args.no_color => {
+        None => {
             return format.finish(Err(SyncError::new(
                 ErrorCode::InvalidArguments,
-                "A headless command is required. See cleansync --help.",
+                "A command is required. See cleansync-cli --help.",
             )));
         }
         _ => {}
     }
 
-    let (state, log) = match startup(args.data_dir) {
+    let (state, log) = match PortableState::start(args.data_dir) {
         Ok(opened) => opened,
-        Err(error) => {
-            if args.command.is_none() {
-                let _ = cleansync_gui::run(Err(error.to_string()));
-            }
-            return format.finish(Err(error));
-        }
+        Err(error) => return format.finish(Err(error)),
     };
     // Keep client-supplied MCP initialization metadata out of the startup log.
     tracing_subscriber::registry()
@@ -134,10 +124,6 @@ fn main() -> ExitCode {
         .init();
 
     let result: Result<(), Box<dyn std::error::Error>> = match args.command {
-        None => {
-            tracing::info!("Starting desktop");
-            cleansync_gui::run(Ok(state)).map_err(Into::into)
-        }
         Some(Command::Mcp(Mcp::Serve)) => {
             tracing::info!("Starting MCP stdio");
             cleansync_mcp::serve(state.root, state.settings.filter_options(None))
@@ -165,7 +151,7 @@ fn main() -> ExitCode {
             tracing::info!("Checked portable startup");
             return format.finish(Body::doctor(&state));
         }
-        Some(Command::Version | Command::Schema) => unreachable!("handled before startup"),
+        None | Some(Command::Version | Command::Schema) => unreachable!("handled before startup"),
     };
     if let Err(error) = result {
         tracing::error!("{error}");
@@ -176,38 +162,6 @@ fn main() -> ExitCode {
     }
     tracing::info!("Shutdown complete");
     ExitCode::SUCCESS
-}
-
-fn startup(data_dir: Option<PathBuf>) -> Result<(PortableState, File), SyncError> {
-    let root = PortableState::resolve(data_dir).map_err(|error| {
-        let code = if error.kind() == io::ErrorKind::InvalidInput {
-            ErrorCode::InvalidArguments
-        } else {
-            ErrorCode::PathUnavailable
-        };
-        SyncError::new(code, error.to_string())
-    })?;
-    PortableState::open(root.clone()).map_err(|error| {
-        let code = match error.kind() {
-            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
-                ErrorCode::PermissionDenied
-            }
-            io::ErrorKind::InvalidData => ErrorCode::SafetyCheckFailed,
-            _ => ErrorCode::PathUnavailable,
-        };
-        let advice = if code == ErrorCode::SafetyCheckFailed {
-            "Check settings.toml before restarting."
-        } else {
-            "Use --data-dir with a writable absolute path."
-        };
-        SyncError::new(
-            code,
-            format!(
-                "Cannot open portable data in {}. {error}. {advice}",
-                root.display()
-            ),
-        )
-    })
 }
 
 // Global flags may appear on opposite sides of the subcommand. Validate the
@@ -272,35 +226,15 @@ fn parse_result(error: clap::Error) -> ExitCode {
     })
 }
 
-#[cfg(windows)]
-fn attach_console() {
-    use windows_sys::Win32::System::Console::{
-        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
-    };
-    // SAFETY: These calls take only predefined constants. The GUI subsystem
-    // avoids a console on double-click. Leave redirected CLI and MCP pipes intact.
-    unsafe {
-        if GetStdHandle(STD_OUTPUT_HANDLE).is_null() && GetStdHandle(STD_ERROR_HANDLE).is_null() {
-            AttachConsole(ATTACH_PARENT_PROCESS);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn desktop_is_the_default_and_mcp_requires_serve() {
-        assert!(
-            Args::try_parse_from(["cleansync"])
-                .unwrap()
-                .command
-                .is_none()
-        );
-        assert!(Args::try_parse_from(["cleansync", "mcp"]).is_err());
+    fn mcp_requires_serve() {
+        assert!(Args::try_parse_from(["cleansync-cli", "mcp"]).is_err());
         assert!(matches!(
-            Args::try_parse_from(["cleansync", "mcp", "serve"])
+            Args::try_parse_from(["cleansync-cli", "mcp", "serve"])
                 .unwrap()
                 .command,
             Some(Command::Mcp(Mcp::Serve))

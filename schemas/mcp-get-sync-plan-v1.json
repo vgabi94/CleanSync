@@ -6,7 +6,7 @@
     "additionalProperties": false,
     "properties": {
       "plan_id": {
-        "description": "Plan identifier returned by create_sync_plan or `cleansync plan`.",
+        "description": "Plan identifier returned by create_sync_plan or `cleansync-cli plan`.",
         "type": "string"
       }
     },

@@ -678,12 +678,14 @@ version = "0.1.0-dev"
 dependencies = [
  "blake3",
  "cleansync-core",
+ "libc",
  "schemars",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "toml_edit",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -692,7 +694,6 @@ version = "0.1.0-dev"
 dependencies = [
  "clap",
  "cleansync-api",
- "cleansync-gui",
  "cleansync-mcp",
  "schemars",
  "serde",
@@ -701,7 +702,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "windows-sys 0.61.2",
  "winresource",
 ]
 
@@ -729,12 +729,15 @@ dependencies = [
 name = "cleansync-gui"
 version = "0.1.0-dev"
 dependencies = [
+ "clap",
  "cleansync-api",
  "eframe",
  "rfd",
  "tempfile",
  "tracing",
+ "tracing-subscriber",
  "windows-sys 0.61.2",
+ "winresource",
 ]
 
 [[package]]

@@ -1133,6 +1133,7 @@ impl Desktop {
                     ui.add_space(6.);
                 }
                 ui.weak("CleanSync will restart. Your profiles will be preserved.");
+                ui.weak("Running CLI commands and AI connections will stop.");
             }
             Dialog::InstallingUpdate(job) => {
                 let prog = *job.progress.lock().unwrap();

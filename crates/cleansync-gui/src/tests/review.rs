@@ -876,11 +876,13 @@ fn update_checks_respect_opt_out_quiet_offline_manual_inline_and_not_now_dismiss
         prerelease: false,
         html_url: "https://github.com/cleansync/cleansync/releases/tag/v9.9.9".into(),
         body: "Release notes".into(),
-        assets: vec![cleansync_api::GitHubAsset {
-            name: format!("cleansync-9.9.9-{}", target.expected_asset_suffix()),
-            browser_download_url: "http://127.0.0.1/asset".into(),
-            size: 12_500_000,
-        }],
+        assets: ["cleansync", "cleansync-cli"]
+            .map(|name| cleansync_api::GitHubAsset {
+                name: format!("{name}-9.9.9-{}", target.expected_asset_suffix()),
+                browser_download_url: "http://127.0.0.1/asset".into(),
+                size: 12_500_000,
+            })
+            .into(),
     };
 
     // 1. Default-on startup check opens Frame 17; "Not now" dismisses with ZERO downloads.
@@ -1001,11 +1003,12 @@ fn frame_18_installs_signed_release_and_preserves_settings() {
     };
     let target = cleansync_api::ReleaseTarget::current();
     let asset_name = format!("cleansync-2.0.0-{}", target.expected_asset_suffix());
+    let cli_name = format!("cleansync-cli-2.0.0-{}", target.expected_asset_suffix());
     let signed_manifest = verifier.sign_payload_json(
         "2.0.0",
         target,
-        &asset_name,
-        &new_bin,
+        cleansync_api::ManifestAsset::new(&asset_name, &new_bin),
+        cleansync_api::ManifestAsset::new(&cli_name, &new_bin),
         1_700_000_000,
         i64::MAX / 2,
     );
@@ -1019,6 +1022,11 @@ fn frame_18_installs_signed_release_and_preserves_settings() {
             cleansync_api::GitHubAsset {
                 name: asset_name,
                 browser_download_url: "mem://bin".into(),
+                size: new_bin.len() as u64,
+            },
+            cleansync_api::GitHubAsset {
+                name: cli_name,
+                browser_download_url: "mem://cli".into(),
                 size: new_bin.len() as u64,
             },
             cleansync_api::GitHubAsset {
@@ -1036,6 +1044,8 @@ fn frame_18_installs_signed_release_and_preserves_settings() {
     });
     app.update_verifier = Arc::new(verifier);
     app.update_restart = Arc::new(AcceptRestart);
+    // The first attempt cannot start the new app, the second can.
+    app.relaunch = |_| Err(std::io::Error::other("blocked"));
     app.exe_path_override = Some(exe.clone());
     app.installed_version = "1.0.0".into();
     app.startup_update_checked = false;
@@ -1053,7 +1063,29 @@ fn frame_18_installs_signed_release_and_preserves_settings() {
     }
     assert!(matches!(&app.dialog, Some(Dialog::Message(t, _)) if t == "Update installed"));
     assert_eq!(fs::read(&exe).unwrap(), new_bin);
+    assert_eq!(fs::read(cleansync_api::cli_beside(&exe)).unwrap(), new_bin);
     assert_eq!(app.installed_version, "2.0.0");
+
+    // Once the new app has started, this one closes.
+    app.relaunch = |exe| fs::write(exe.with_extension("started"), b"");
+    app.installed_version = "1.0.0".into();
+    app.dialog = None;
+    app.startup_update_checked = false;
+    drain_update_check(&ctx, &mut app);
+    click(&ctx, &mut app, 1120., "Install and restart", 0);
+    let mut closed = false;
+    for _ in 0..80 {
+        let out = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+        closed |= out
+            .viewport_output
+            .values()
+            .any(|v| v.commands.contains(&egui::ViewportCommand::Close));
+        if closed {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(closed && exe.with_extension("started").exists());
 }
 
 #[test]
@@ -1164,9 +1196,16 @@ fn n30_design_resize_themes_dpi_unicode_and_accessibility_acceptance() {
         version: "1.1.0".into(),
         current_version: "1.0.0".into(),
         release_notes_url: "https://github.com/cleansync/cleansync/releases/tag/v1.1.0".into(),
-        asset_name: "cleansync-1.1.0-windows-x86_64.exe".into(),
-        asset_url: "http://127.0.0.1/bin".into(),
-        asset_size: 12_500_000,
+        desktop: cleansync_api::ReleaseAsset {
+            name: "cleansync-1.1.0-windows-x86_64.exe".into(),
+            url: "http://127.0.0.1/bin".into(),
+            size: 12_500_000,
+        },
+        cli: cleansync_api::ReleaseAsset {
+            name: "cleansync-cli-1.1.0-windows-x86_64.exe".into(),
+            url: "http://127.0.0.1/cli".into(),
+            size: 8_500_000,
+        },
         manifest_url: None,
     };
 

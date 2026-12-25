@@ -15,11 +15,11 @@ use std::{
 
 use cleansync_api::{
     AnchoredKeyVerifier, CancellationToken, CompareOptions, Comparison, ErrorCode, ExecuteOptions,
-    FilterOptions, Filters, FolderPair, GitHubRelease, HistoryStore, JobState, OsCopyBackend,
-    Performance, PlanOptions, PlanStore, PortableState, Profile, ProfileStore, ReleaseOffer,
-    ReleaseTarget, ReleaseTransport, RestartRunner, RunOutcome, RunRecord, RunRequest, Safety,
-    SyncError, SyncMode, SystemClock, TrashAdapter, UpdateConsent, UpdateError, execute_plan,
-    install_verified_release,
+    FilterOptions, Filters, FolderPair, GitHubRelease, HistoryStore, JobState, ManifestAsset,
+    OsCopyBackend, Performance, PlanOptions, PlanStore, PortableState, Profile, ProfileStore,
+    ReleaseAsset, ReleaseOffer, ReleaseTarget, ReleaseTransport, RestartRunner, RunOutcome,
+    RunRecord, RunRequest, Safety, SyncError, SyncMode, SystemClock, TrashAdapter, UpdateConsent,
+    UpdateError, cli_beside, execute_plan, install_verified_release,
 };
 use serde_json::{Value, json};
 use support::Sandbox;
@@ -636,7 +636,8 @@ fn scenario_5_upgrade_and_rollback_preserve_state() {
         .unwrap();
     let _ = run_cli_json(&s, &["sync", "--profile", "UpgradeProfile"], 0);
 
-    // Disposable executable directory with a real copy of cleansync binary!
+    // Disposable executable directory with real executables! The CLI also stands in
+    // for the desktop app, which belongs to another crate.
     let bin_dir = s.working_dir().join("disposable_install");
     fs::create_dir_all(&bin_dir).unwrap();
     let exe_copy = bin_dir.join(if cfg!(windows) {
@@ -644,8 +645,10 @@ fn scenario_5_upgrade_and_rollback_preserve_state() {
     } else {
         "cleansync"
     });
-    let real_bin_bytes = fs::read(env!("CARGO_BIN_EXE_cleansync")).unwrap();
-    fs::write(&exe_copy, &real_bin_bytes).unwrap();
+    let real_bin_bytes = fs::read(env!("CARGO_BIN_EXE_cleansync-cli")).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_cleansync-cli"), &exe_copy).unwrap();
+    let cli_copy = cli_beside(&exe_copy);
+    fs::copy(&exe_copy, &cli_copy).unwrap();
 
     let verifier = AnchoredKeyVerifier {
         key_id: "e2e-key".into(),
@@ -653,11 +656,17 @@ fn scenario_5_upgrade_and_rollback_preserve_state() {
     };
     let target = ReleaseTarget::current();
     let asset_name = format!("cleansync-1.1.0-{}", target.expected_asset_suffix());
+    let cli_name = format!("cleansync-cli-1.1.0-{}", target.expected_asset_suffix());
+    let asset = |name: &str, url: &str, bytes: &[u8]| ReleaseAsset {
+        name: name.into(),
+        url: url.into(),
+        size: bytes.len() as u64,
+    };
     let manifest_bytes = verifier.sign_payload_json(
         "1.1.0",
         target,
-        &asset_name,
-        &real_bin_bytes,
+        ManifestAsset::new(&asset_name, &real_bin_bytes),
+        ManifestAsset::new(&cli_name, &real_bin_bytes),
         1_700_000_000,
         i64::MAX / 2,
     );
@@ -665,20 +674,31 @@ fn scenario_5_upgrade_and_rollback_preserve_state() {
         version: "1.1.0".into(),
         current_version: "0.1.0-dev".into(),
         release_notes_url: "https://example.invalid/1.1.0".into(),
-        asset_name: asset_name.clone(),
-        asset_url: "mem://bin".into(),
-        asset_size: real_bin_bytes.len() as u64,
+        desktop: asset(&asset_name, "mem://bin", &real_bin_bytes),
+        cli: asset(&cli_name, "mem://bin", &real_bin_bytes),
         manifest_url: Some("mem://manifest".into()),
     };
-    let consent = UpdateConsent {
-        consented_version: "1.1.0".into(),
-        consented_asset: asset_name,
-    };
+    let consent = UpdateConsent::to(&offer);
     let mut map = HashMap::new();
     map.insert("mem://manifest".into(), manifest_bytes);
     map.insert("mem://bin".into(), real_bin_bytes.clone());
     let transport = LocalMemTransport(map);
     let cancel = CancellationToken::default();
+
+    // Two AI clients are connected: one to this install, one to a copy elsewhere.
+    let serve = |exe: &Path| {
+        std::process::Command::new(exe)
+            .args(["mcp", "serve", "--data-dir"])
+            .arg(&s.data)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let mut connected = serve(&cli_copy);
+    let mut elsewhere = s.command().unwrap();
+    let mut elsewhere = serve(Path::new(elsewhere.arg("mcp").get_program()));
 
     // 1. Successful verified upgrade using real compiled binary & `--version` check!
     let outcome = install_verified_release(
@@ -697,9 +717,17 @@ fn scenario_5_upgrade_and_rollback_preserve_state() {
     )
     .unwrap();
     assert_eq!(outcome.installed_version, "1.1.0");
+    assert_eq!(outcome.stopped_commands, 1);
+    assert!(!connected.wait().unwrap().success());
+    assert!(
+        elsewhere.try_wait().unwrap().is_none(),
+        "only commands from the updated folder stop"
+    );
+    drop(elsewhere.stdin.take());
+    elsewhere.wait().unwrap();
 
     // Re-run no-op sync with the upgraded binary against the preserved portable data!
-    let noop = std::process::Command::new(&exe_copy)
+    let noop = std::process::Command::new(&cli_copy)
         .args([
             "--data-dir",
             s.data.to_str().unwrap(),
@@ -718,11 +746,12 @@ fn scenario_5_upgrade_and_rollback_preserve_state() {
     // 2. Failed restart on next upgrade rolls back cleanly and preserves profile & history!
     let bad_payload = b"CORRUPT-NEW-BINARY-THAT-CRASHES".to_vec();
     let asset2 = format!("cleansync-1.2.0-{}", target.expected_asset_suffix());
+    let cli2 = format!("cleansync-cli-1.2.0-{}", target.expected_asset_suffix());
     let m2 = verifier.sign_payload_json(
         "1.2.0",
         target,
-        &asset2,
-        &bad_payload,
+        ManifestAsset::new(&asset2, &bad_payload),
+        ManifestAsset::new(&cli2, &bad_payload),
         1_700_000_000,
         i64::MAX / 2,
     );
@@ -730,9 +759,8 @@ fn scenario_5_upgrade_and_rollback_preserve_state() {
         version: "1.2.0".into(),
         current_version: "1.1.0".into(),
         release_notes_url: "https://example.invalid/1.2.0".into(),
-        asset_name: asset2.clone(),
-        asset_url: "mem://badbin".into(),
-        asset_size: bad_payload.len() as u64,
+        desktop: asset(&asset2, "mem://badbin", &bad_payload),
+        cli: asset(&cli2, "mem://badbin", &bad_payload),
         manifest_url: Some("mem://manifest2".into()),
     };
     let mut map2 = HashMap::new();
@@ -742,10 +770,7 @@ fn scenario_5_upgrade_and_rollback_preserve_state() {
         &s.data,
         &exe_copy,
         &offer2,
-        &UpdateConsent {
-            consented_version: "1.2.0".into(),
-            consented_asset: asset2,
-        },
+        &UpdateConsent::to(&offer2),
         target,
         &LocalMemTransport(map2),
         &verifier,
@@ -761,6 +786,7 @@ fn scenario_5_upgrade_and_rollback_preserve_state() {
         cleansync_api::InstallError::RestartFailedRolledBack { .. }
     ));
     assert_eq!(fs::read(&exe_copy).unwrap(), real_bin_bytes);
+    assert_eq!(fs::read(&cli_copy).unwrap(), real_bin_bytes);
     assert_eq!(
         ProfileStore::open(&s.data)
             .unwrap()

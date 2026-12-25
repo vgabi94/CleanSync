@@ -94,18 +94,24 @@ impl ReleaseTarget {
         }
     }
 
-    pub fn matches_asset_name(self, name: &str) -> bool {
-        let lower = name.to_ascii_lowercase();
-        let slug = self.slug().to_ascii_lowercase();
-        if lower.ends_with(".sig") || lower.ends_with(".json") || lower.ends_with(".sha256") {
-            return false;
-        }
-        if self.os == "windows" {
-            lower.contains(&slug) && lower.ends_with(".exe")
-        } else {
-            lower.contains(&slug) && !lower.ends_with(".exe")
-        }
+    /// Whether this is the desktop app for this platform.
+    pub fn matches_desktop_asset(self, name: &str) -> bool {
+        !is_cli(name) && self.matches(name)
     }
+
+    /// Whether this is the command-line program for this platform.
+    pub fn matches_cli_asset(self, name: &str) -> bool {
+        is_cli(name) && self.matches(name)
+    }
+
+    fn matches(self, name: &str) -> bool {
+        let lower = name.to_ascii_lowercase();
+        lower.starts_with("cleansync-") && lower.ends_with(&self.expected_asset_suffix())
+    }
+}
+
+fn is_cli(name: &str) -> bool {
+    name.to_ascii_lowercase().starts_with("cleansync-cli-")
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -132,14 +138,37 @@ pub struct GitHubRelease {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReleaseAsset {
+    pub name: String,
+    pub url: String,
+    pub size: u64,
+}
+
+impl From<&GitHubAsset> for ReleaseAsset {
+    fn from(asset: &GitHubAsset) -> Self {
+        Self {
+            name: asset.name.clone(),
+            url: asset.browser_download_url.clone(),
+            size: asset.size,
+        }
+    }
+}
+
+/// The desktop app and the CLI are always offered and installed together.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReleaseOffer {
     pub version: String,
     pub current_version: String,
     pub release_notes_url: String,
-    pub asset_name: String,
-    pub asset_url: String,
-    pub asset_size: u64,
+    pub desktop: ReleaseAsset,
+    pub cli: ReleaseAsset,
     pub manifest_url: Option<String>,
+}
+
+impl ReleaseOffer {
+    pub fn total_size(&self) -> u64 {
+        self.desktop.size.saturating_add(self.cli.size)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -361,11 +390,18 @@ pub fn check_for_updates(
         };
     }
     let clean_ver = format!("{}.{}.{}", latest.major, latest.minor, latest.patch);
-    let Some(asset) = release
-        .assets
-        .iter()
-        .find(|a| target.matches_asset_name(&a.name))
-    else {
+    let find = |matches: &dyn Fn(&str) -> bool| {
+        release
+            .assets
+            .iter()
+            .find(|a| matches(&a.name))
+            .map(ReleaseAsset::from)
+    };
+    // A release with only one of the two files would leave them out of step.
+    let (Some(desktop), Some(cli)) = (
+        find(&|name| target.matches_desktop_asset(name)),
+        find(&|name| target.matches_cli_asset(name)),
+    ) else {
         return UpdateCheckOutcome::UnsupportedTarget {
             latest_version: clean_ver,
             target: target.slug(),
@@ -383,9 +419,8 @@ pub fn check_for_updates(
         version: clean_ver,
         current_version: installed_version.to_owned(),
         release_notes_url: release.html_url,
-        asset_name: asset.name.clone(),
-        asset_url: asset.browser_download_url.clone(),
-        asset_size: asset.size,
+        desktop,
+        cli,
         manifest_url,
     })
 }

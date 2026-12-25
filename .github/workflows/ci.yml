@@ -33,7 +33,9 @@ jobs:
         run: cargo test --locked --workspace
       - name: Build release
         run: cargo build --locked --workspace --release
-      - name: Verify the single release executable
-        # Omit --bin so Cargo fails if the workspace has multiple binaries.
+      - name: Verify both release executables
         shell: bash
-        run: cargo run --locked --release -- --version | grep -E '^CleanSync [0-9]+\.[0-9]+\.[0-9]+'
+        run: |
+          for bin in cleansync cleansync-cli; do
+            cargo run --locked --release --bin "$bin" -- --version | grep -E '^CleanSync [0-9]+\.[0-9]+\.[0-9]+'
+          done

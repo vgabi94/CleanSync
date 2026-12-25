@@ -1,6 +1,6 @@
 //! Verified release installation: signed manifest verification, consent binding,
-//! busy-job deferral, staged replacement beside the executable, restart health
-//! check, automatic rollback, and orphan artifact cleanup.
+//! busy-job deferral, staged replacement of the desktop app and CLI together,
+//! restart health check, automatic rollback, and orphan artifact cleanup.
 
 use std::{
     fs::{self, File},
@@ -12,21 +12,47 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ActiveJobRegistry, CancellationToken, ReleaseOffer, ReleaseTarget, ReleaseTransport,
-    UpdateError, plan_store::now_unix_s,
+    ActiveJobRegistry, CancellationToken, ReleaseAsset, ReleaseOffer, ReleaseTarget,
+    ReleaseTransport, UpdateError, cli_process::stop_running, plan_store::now_unix_s,
 };
 
 pub const UPDATE_STAGING_PREFIX: &str = ".cleansync-update-";
 
+/// Version 1 described a single executable.
+const MANIFEST_VERSION: u8 = 2;
+
+/// Where the CLI lives: beside the desktop app, under its fixed name.
+pub fn cli_beside(desktop_exe: &Path) -> PathBuf {
+    desktop_exe.with_file_name(format!("cleansync-cli{}", std::env::consts::EXE_SUFFIX))
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManifestAsset {
+    pub name: String,
+    pub size_bytes: u64,
+    pub blake3_hex: String,
+}
+
+impl ManifestAsset {
+    pub fn new(name: &str, payload: &[u8]) -> Self {
+        Self {
+            name: name.to_owned(),
+            size_bytes: payload.len() as u64,
+            blake3_hex: blake3::hash(payload).to_hex().to_string(),
+        }
+    }
+}
+
+/// One signature covers both files, so they cannot be mixed between releases.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReleaseManifest {
     pub schema_version: u8,
     pub version: String,
     pub target: String,
-    pub asset_name: String,
-    pub size_bytes: u64,
-    pub blake3_hex: String,
+    pub desktop: ManifestAsset,
+    pub cli: ManifestAsset,
     pub published_at_unix_s: i64,
     pub expires_at_unix_s: i64,
     pub key_id: String,
@@ -35,19 +61,21 @@ pub struct ReleaseManifest {
 impl ReleaseManifest {
     /// Deterministic canonical representation covered by the release signature.
     pub fn canonical_bytes(&self) -> Vec<u8> {
-        format!(
-            "cleansync-release-v{}\nversion={}\ntarget={}\nasset={}\nsize={}\nblake3={}\npublished={}\nexpires={}\nkey_id={}\n",
-            self.schema_version,
-            self.version,
-            self.target,
-            self.asset_name,
-            self.size_bytes,
-            self.blake3_hex,
-            self.published_at_unix_s,
-            self.expires_at_unix_s,
-            self.key_id,
-        )
-        .into_bytes()
+        let mut text = format!(
+            "cleansync-release-v{}\nversion={}\ntarget={}\n",
+            self.schema_version, self.version, self.target
+        );
+        for (role, asset) in [("desktop", &self.desktop), ("cli", &self.cli)] {
+            text += &format!(
+                "{role}={}\nsize={}\nblake3={}\n",
+                asset.name, asset.size_bytes, asset.blake3_hex
+            );
+        }
+        text += &format!(
+            "published={}\nexpires={}\nkey_id={}\n",
+            self.published_at_unix_s, self.expires_at_unix_s, self.key_id
+        );
+        text.into_bytes()
     }
 }
 
@@ -79,23 +107,22 @@ impl AnchoredKeyVerifier {
         }
     }
 
-    /// Sign a binary payload into a serialized `SignedManifest` JSON document.
+    /// Sign both files into a serialized `SignedManifest` JSON document.
     pub fn sign_payload_json(
         &self,
         version: &str,
         target: ReleaseTarget,
-        asset_name: &str,
-        payload: &[u8],
+        desktop: ManifestAsset,
+        cli: ManifestAsset,
         published_at_unix_s: i64,
         expires_at_unix_s: i64,
     ) -> Vec<u8> {
         let manifest = ReleaseManifest {
-            schema_version: 1,
+            schema_version: MANIFEST_VERSION,
             version: version.to_owned(),
             target: target.slug(),
-            asset_name: asset_name.to_owned(),
-            size_bytes: payload.len() as u64,
-            blake3_hex: blake3::hash(payload).to_hex().to_string(),
+            desktop,
+            cli,
             published_at_unix_s,
             expires_at_unix_s,
             key_id: self.key_id.clone(),
@@ -140,8 +167,20 @@ pub fn default_release_verifier() -> AnchoredKeyVerifier {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UpdateConsent {
-    pub consented_version: String,
-    pub consented_asset: String,
+    pub version: String,
+    pub desktop_asset: String,
+    pub cli_asset: String,
+}
+
+impl UpdateConsent {
+    /// The user agreed to install exactly this offer.
+    pub fn to(offer: &ReleaseOffer) -> Self {
+        Self {
+            version: offer.version.clone(),
+            desktop_asset: offer.desktop.name.clone(),
+            cli_asset: offer.cli.name.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -162,16 +201,34 @@ pub struct UpdateInstallProgress {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum InstallError {
     BusyJob(String),
-    ConsentMismatch { expected: String, actual: String },
+    ConsentMismatch {
+        expected: String,
+        actual: String,
+    },
     MissingManifest,
     InvalidSignature(String),
     ExpiredManifest,
-    TargetMismatch { expected: String, actual: String },
-    DigestMismatch { expected: String, actual: String },
-    SizeMismatch { expected: u64, actual: u64 },
+    TargetMismatch {
+        expected: String,
+        actual: String,
+    },
+    DigestMismatch {
+        expected: String,
+        actual: String,
+    },
+    SizeMismatch {
+        expected: u64,
+        actual: u64,
+    },
     ReadOnlyInstall(String),
     Transport(UpdateError),
-    RestartFailedRolledBack { reason: String },
+    /// A running command could not be stopped. Nothing was replaced.
+    CliStillRunning(String),
+    RestartFailedRolledBack {
+        reason: String,
+    },
+    /// The previous files could not all be put back.
+    RollbackIncomplete(String),
     Io(String),
     Cancelled,
 }
@@ -216,6 +273,14 @@ impl std::fmt::Display for InstallError {
                 f,
                 "Updated executable failed to start ({reason}). Restored previous version."
             ),
+            Self::CliStillRunning(m) => write!(
+                f,
+                "Could not stop a running cleansync-cli command ({m}). Nothing was replaced. End it and try again."
+            ),
+            Self::RollbackIncomplete(m) => write!(
+                f,
+                "The update failed and the previous version could not be fully restored. {m}"
+            ),
             Self::Io(m) => write!(f, "Update I/O error: {m}"),
             Self::Cancelled => write!(f, "Update cancelled."),
         }
@@ -240,8 +305,15 @@ impl RestartRunner for OsRestartRunner {
         installed_exe: &Path,
         expected_version: &str,
     ) -> Result<(), String> {
-        let out = Command::new(installed_exe)
-            .arg("--version")
+        let mut command = Command::new(installed_exe);
+        command.arg("--version");
+        #[cfg(windows)]
+        {
+            // The CLI is a console program. Do not flash its window.
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        }
+        let out = command
             .output()
             .map_err(|e| format!("failed to launch new binary: {e}"))?;
         if !out.status.success() {
@@ -262,7 +334,10 @@ impl RestartRunner for OsRestartRunner {
 pub struct InstallOutcome {
     pub installed_version: String,
     pub exe_path: PathBuf,
-    pub backup_path: PathBuf,
+    pub cli_path: PathBuf,
+    pub backup_paths: Vec<PathBuf>,
+    /// Running CLI commands and MCP servers ended for the update.
+    pub stopped_commands: usize,
 }
 
 /// Check if any local or cross-process sync write lock is currently held.
@@ -321,14 +396,111 @@ pub fn cleanup_update_artifacts(exe_dir: &Path) -> usize {
     removed
 }
 
+/// One executable being replaced.
+struct Swap {
+    exe: PathBuf,
+    staged: PathBuf,
+    backup: PathBuf,
+    had_previous: bool,
+}
+
+impl Swap {
+    fn stage(exe: &Path, payload: &[u8], tag: &str) -> Result<Self, InstallError> {
+        let dir = exe
+            .parent()
+            .ok_or_else(|| InstallError::Io("executable has no parent directory".into()))?;
+        let name = exe
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| InstallError::Io("invalid executable filename".into()))?;
+        // Dropping the swap removes a staged file that was never placed.
+        let swap = Self {
+            exe: exe.to_path_buf(),
+            staged: dir.join(format!("{UPDATE_STAGING_PREFIX}{tag}-{name}.staged")),
+            backup: dir.join(format!("{name}.update-bak")),
+            had_previous: exe.exists(),
+        };
+        let write = || -> io::Result<()> {
+            let mut file = File::create(&swap.staged)?;
+            file.write_all(payload)?;
+            file.sync_all()
+        };
+        write().map_err(|e| classify_write_err(e, dir))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&swap.staged, fs::Permissions::from_mode(0o755));
+        }
+        Ok(swap)
+    }
+
+    /// Current -> backup, then staged -> current. Undone if the second step fails.
+    fn place(&self) -> io::Result<()> {
+        if self.backup.exists() {
+            let _ = fs::remove_file(&self.backup);
+        }
+        if self.had_previous {
+            fs::rename(&self.exe, &self.backup)?;
+        }
+        fs::rename(&self.staged, &self.exe).inspect_err(|_| {
+            if self.had_previous {
+                let _ = fs::rename(&self.backup, &self.exe);
+            }
+        })
+    }
+
+    fn undo(&self) -> io::Result<()> {
+        fs::remove_file(&self.exe)?;
+        if self.had_previous {
+            fs::rename(&self.backup, &self.exe)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Swap {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.staged);
+    }
+}
+
+/// Put back every replaced file, then report why.
+fn roll_back(placed: &[&Swap], cause: InstallError) -> InstallError {
+    let stuck: Vec<_> = placed
+        .iter()
+        .rev()
+        .filter_map(|swap| {
+            let error = swap.undo().err()?;
+            Some(format!(
+                "Restore {} from {} ({error}).",
+                swap.exe.display(),
+                swap.backup.display()
+            ))
+        })
+        .collect();
+    if stuck.is_empty() {
+        cause
+    } else {
+        InstallError::RollbackIncomplete(stuck.join(" "))
+    }
+}
+
+fn transport_error(e: UpdateError) -> InstallError {
+    match e {
+        UpdateError::Cancelled => InstallError::Cancelled,
+        other => InstallError::Transport(other),
+    }
+}
+
 /// Execute the complete verified release install pipeline:
 /// 1. Defer if any local or cross-process sync job is active.
-/// 2. Check consent binding against the offered version & asset.
+/// 2. Check consent binding against the offered version & files.
 /// 3. Download and verify the signed manifest (signature, expiry, version, target).
-/// 4. Download binary with progress & cancellation support.
-/// 5. Verify exact byte length and BLAKE3 digest.
-/// 6. Stage beside the current executable (detecting read-only install directories).
-/// 7. Atomically swap with backup and verify restart; roll back automatically on failure.
+/// 4. Download the desktop app and CLI with progress & cancellation support.
+/// 5. Verify exact byte lengths and BLAKE3 digests.
+/// 6. Stage both beside the current executable (detecting read-only install directories).
+/// 7. Stop CLI commands and MCP servers running from this folder.
+/// 8. Swap both with backups and check that both start; roll both back on failure.
 #[allow(clippy::too_many_arguments)]
 pub fn install_verified_release(
     data_dir: &Path,
@@ -349,9 +521,9 @@ pub fn install_verified_release(
     }
     check_no_busy_jobs(data_dir, registry)?;
 
-    if offer.version != consent.consented_version || offer.asset_name != consent.consented_asset {
+    if *consent != UpdateConsent::to(offer) {
         return Err(InstallError::ConsentMismatch {
-            expected: consent.consented_version.clone(),
+            expected: consent.version.clone(),
             actual: offer.version.clone(),
         });
     }
@@ -361,169 +533,162 @@ pub fn install_verified_release(
         .as_deref()
         .ok_or(InstallError::MissingManifest)?;
 
-    let total_expected = offer.asset_size.max(1);
     on_progress(UpdateInstallProgress {
         phase: UpdateInstallPhase::Downloading,
         downloaded_bytes: 0,
-        total_bytes: total_expected,
+        total_bytes: offer.total_size().max(1),
     });
 
-    // Fetch and verify signed manifest before downloading the binary.
+    // Fetch and verify signed manifest before downloading either file.
     let manifest_bytes = transport
         .download_bytes(manifest_url, cancel, &mut |_, _| {})
-        .map_err(|e| match e {
-            UpdateError::Cancelled => InstallError::Cancelled,
-            other => InstallError::Transport(other),
-        })?;
+        .map_err(transport_error)?;
     let signed: SignedManifest = serde_json::from_slice(&manifest_bytes).map_err(|e| {
         InstallError::InvalidSignature(format!("malformed signed manifest JSON: {e}"))
     })?;
     verifier.verify(&signed.manifest, &signed.signature)?;
+    let manifest = signed.manifest;
+    if manifest.schema_version != MANIFEST_VERSION {
+        return Err(InstallError::InvalidSignature(format!(
+            "unsupported manifest version {}",
+            manifest.schema_version
+        )));
+    }
 
     let now = now_s.unwrap_or_else(now_unix_s);
-    if now >= signed.manifest.expires_at_unix_s {
+    if now >= manifest.expires_at_unix_s {
         return Err(InstallError::ExpiredManifest);
     }
-    if signed.manifest.version != consent.consented_version {
+    if manifest.version != consent.version {
         return Err(InstallError::ConsentMismatch {
-            expected: consent.consented_version.clone(),
-            actual: signed.manifest.version.clone(),
+            expected: consent.version.clone(),
+            actual: manifest.version,
         });
     }
-    if signed.manifest.target != target.slug() {
+    if manifest.target != target.slug() {
         return Err(InstallError::TargetMismatch {
             expected: target.slug(),
-            actual: signed.manifest.target.clone(),
+            actual: manifest.target,
         });
     }
-    if signed.manifest.asset_name != offer.asset_name {
-        return Err(InstallError::TargetMismatch {
-            expected: offer.asset_name.clone(),
-            actual: signed.manifest.asset_name.clone(),
-        });
-    }
-
-    // Download binary with live progress reporting and cooperative cancellation.
-    let expected_size = signed.manifest.size_bytes;
-    let payload = transport
-        .download_bytes(&offer.asset_url, cancel, &mut |dl, tot| {
-            on_progress(UpdateInstallProgress {
-                phase: UpdateInstallPhase::Downloading,
-                downloaded_bytes: dl,
-                total_bytes: tot.unwrap_or(expected_size).max(1),
+    for (signed, offered) in [
+        (&manifest.desktop, &offer.desktop),
+        (&manifest.cli, &offer.cli),
+    ] {
+        if signed.name != offered.name {
+            return Err(InstallError::TargetMismatch {
+                expected: offered.name.clone(),
+                actual: signed.name.clone(),
             });
-        })
-        .map_err(|e| match e {
-            UpdateError::Cancelled => InstallError::Cancelled,
-            other => InstallError::Transport(other),
-        })?;
-
-    if cancel.is_cancelled() {
-        return Err(InstallError::Cancelled);
+        }
     }
 
-    // Verify exact byte count and BLAKE3 digest BEFORE touching the install directory!
+    // Download both under one progress total. Check each against the manifest
+    // BEFORE touching the install directory!
+    let total_bytes = manifest
+        .desktop
+        .size_bytes
+        .saturating_add(manifest.cli.size_bytes)
+        .max(1);
+    let mut done = 0;
+    let mut fetch = |asset: &ReleaseAsset, signed: &ManifestAsset| {
+        let payload = transport
+            .download_bytes(&asset.url, cancel, &mut |bytes, _| {
+                on_progress(UpdateInstallProgress {
+                    phase: UpdateInstallPhase::Downloading,
+                    downloaded_bytes: done + bytes,
+                    total_bytes,
+                });
+            })
+            .map_err(transport_error)?;
+        if cancel.is_cancelled() {
+            return Err(InstallError::Cancelled);
+        }
+        done += payload.len() as u64;
+        on_progress(UpdateInstallProgress {
+            phase: UpdateInstallPhase::Verifying,
+            downloaded_bytes: done,
+            total_bytes,
+        });
+        if payload.len() as u64 != signed.size_bytes {
+            return Err(InstallError::SizeMismatch {
+                expected: signed.size_bytes,
+                actual: payload.len() as u64,
+            });
+        }
+        let actual = blake3::hash(&payload).to_hex().to_string();
+        if !actual.eq_ignore_ascii_case(&signed.blake3_hex) {
+            return Err(InstallError::DigestMismatch {
+                expected: signed.blake3_hex.clone(),
+                actual,
+            });
+        }
+        Ok(payload)
+    };
+    let desktop_payload = fetch(&offer.desktop, &manifest.desktop)?;
+    let cli_payload = fetch(&offer.cli, &manifest.cli)?;
+
     on_progress(UpdateInstallProgress {
-        phase: UpdateInstallPhase::Verifying,
-        downloaded_bytes: payload.len() as u64,
-        total_bytes: expected_size.max(1),
+        phase: UpdateInstallPhase::Staging,
+        downloaded_bytes: total_bytes,
+        total_bytes,
     });
-    if payload.len() as u64 != expected_size {
-        return Err(InstallError::SizeMismatch {
-            expected: expected_size,
-            actual: payload.len() as u64,
-        });
-    }
-    let actual_digest = blake3::hash(&payload).to_hex().to_string();
-    if !actual_digest.eq_ignore_ascii_case(&signed.manifest.blake3_hex) {
-        return Err(InstallError::DigestMismatch {
-            expected: signed.manifest.blake3_hex.clone(),
-            actual: actual_digest,
-        });
-    }
 
-    // Recheck busy jobs and cancellation right before touching disk.
+    // Write both files first, so a full or read-only folder changes nothing.
+    let cli_path = cli_beside(exe_path);
+    if cli_path == exe_path {
+        return Err(InstallError::Io(
+            "the desktop app is using the CLI's file name".into(),
+        ));
+    }
+    let tag = format!("{}-{}-{now}", manifest.version, std::process::id());
+    let swaps = [
+        Swap::stage(&cli_path, &cli_payload, &tag)?,
+        Swap::stage(exe_path, &desktop_payload, &tag)?,
+    ];
+
+    // Recheck cancellation and busy jobs right before the first lasting step.
     if cancel.is_cancelled() {
         return Err(InstallError::Cancelled);
     }
     check_no_busy_jobs(data_dir, registry)?;
+    let stopped_commands =
+        stop_running(&cli_path).map_err(|e| InstallError::CliStillRunning(e.to_string()))?;
 
-    on_progress(UpdateInstallProgress {
-        phase: UpdateInstallPhase::Staging,
-        downloaded_bytes: expected_size,
-        total_bytes: expected_size.max(1),
-    });
-
-    let exe_dir = exe_path
-        .parent()
-        .ok_or_else(|| InstallError::Io("executable has no parent directory".into()))?;
-    let exe_name = exe_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| InstallError::Io("invalid executable filename".into()))?;
-    let staged_path = exe_dir.join(format!(
-        "{UPDATE_STAGING_PREFIX}{}-{}-{}.staged",
-        signed.manifest.version,
-        std::process::id(),
-        now
-    ));
-    let backup_path = exe_dir.join(format!("{exe_name}.update-bak"));
-
-    // Write staged file beside executable; fail cleanly on read-only install directory.
-    let mut staged_file = File::create(&staged_path).map_err(|e| classify_write_err(e, exe_dir))?;
-    if let Err(e) = staged_file
-        .write_all(&payload)
-        .and_then(|()| staged_file.sync_all())
-    {
-        let _ = fs::remove_file(&staged_path);
-        return Err(classify_write_err(e, exe_dir));
-    }
-    drop(staged_file);
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&staged_path, fs::Permissions::from_mode(0o755));
+    let mut placed: Vec<&Swap> = Vec::new();
+    for swap in &swaps {
+        if let Err(e) = swap.place() {
+            let dir = swap.exe.parent().unwrap_or(&swap.exe);
+            return Err(roll_back(&placed, classify_write_err(e, dir)));
+        }
+        placed.push(swap);
     }
 
-    if cancel.is_cancelled() {
-        let _ = fs::remove_file(&staged_path);
-        return Err(InstallError::Cancelled);
-    }
-
-    // Remove any stale backup file from an older upgrade.
-    if backup_path.exists() {
-        let _ = fs::remove_file(&backup_path);
-    }
-
-    // Swap current executable -> backup, then staged -> executable.
-    if let Err(e) = fs::rename(exe_path, &backup_path) {
-        let _ = fs::remove_file(&staged_path);
-        return Err(classify_write_err(e, exe_dir));
-    }
-    if let Err(e) = fs::rename(&staged_path, exe_path) {
-        // Immediately restore backup if moving staged file into place fails.
-        let _ = fs::rename(&backup_path, exe_path);
-        let _ = fs::remove_file(&staged_path);
-        return Err(classify_write_err(e, exe_dir));
-    }
-
-    // Verify new executable starts cleanly; roll back automatically on failure!
+    // Verify both new executables start cleanly; roll back automatically on failure!
     on_progress(UpdateInstallProgress {
         phase: UpdateInstallPhase::Restarting,
-        downloaded_bytes: expected_size,
-        total_bytes: expected_size.max(1),
+        downloaded_bytes: total_bytes,
+        total_bytes,
     });
-    if let Err(reason) = restart.verify_and_restart(exe_path, &signed.manifest.version) {
-        let _ = fs::remove_file(exe_path);
-        let _ = fs::rename(&backup_path, exe_path);
-        return Err(InstallError::RestartFailedRolledBack { reason });
+    for swap in &swaps {
+        if let Err(reason) = restart.verify_and_restart(&swap.exe, &manifest.version) {
+            return Err(roll_back(
+                &placed,
+                InstallError::RestartFailedRolledBack { reason },
+            ));
+        }
     }
 
     Ok(InstallOutcome {
-        installed_version: signed.manifest.version,
+        installed_version: manifest.version,
         exe_path: exe_path.to_path_buf(),
-        backup_path,
+        backup_paths: swaps
+            .iter()
+            .filter(|s| s.had_previous)
+            .map(|s| s.backup.clone())
+            .collect(),
+        cli_path,
+        stopped_commands,
     })
 }
 

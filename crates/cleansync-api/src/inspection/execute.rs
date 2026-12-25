@@ -20,7 +20,7 @@ use crate::{
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ApplyPlanInput {
-    /// Plan identifier returned by create_sync_plan or `cleansync plan`.
+    /// Plan identifier returned by create_sync_plan or `cleansync-cli plan`.
     pub plan_id: String,
     /// Validate and preflight without modifying files or recording sync history.
     #[serde(default)]
@@ -61,7 +61,7 @@ pub struct SyncInput {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JobStatusInput {
-    /// Job identifier returned by apply_sync_plan or `cleansync apply` / `sync`.
+    /// Job identifier returned by apply_sync_plan or `cleansync-cli apply` / `sync`.
     pub job_id: String,
 }
 
@@ -349,7 +349,7 @@ impl SyncInput {
             return Err(SyncError::new(
                 ErrorCode::SafetyCheckFailed,
                 format!(
-                    "Plan {} requires explicit approval before execution. Inspect with `cleansync plan show {}` and approve with `cleansync plan approve {}`.",
+                    "Plan {} requires explicit approval before execution. Inspect with `cleansync-cli plan show {}` and approve with `cleansync-cli plan approve {}`.",
                     summary.plan_id, summary.plan_id, summary.plan_id
                 ),
             ));

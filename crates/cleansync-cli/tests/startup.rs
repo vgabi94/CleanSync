@@ -39,6 +39,17 @@ fn version_runs_from_an_unrelated_directory() -> io::Result<()> {
 }
 
 #[test]
+fn a_command_is_required_and_nothing_is_created_without_one() -> io::Result<()> {
+    let sandbox = Sandbox::new()?;
+    let output = sandbox.command()?.output()?;
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("cleansync-cli --help"));
+    assert!(!sandbox.data.join("settings.toml").exists());
+    Ok(())
+}
+
+#[test]
 fn invalid_command_fails_without_modifying_files() -> io::Result<()> {
     let sandbox = Sandbox::new()?;
     let existing = sandbox.destination.join("keep.txt");

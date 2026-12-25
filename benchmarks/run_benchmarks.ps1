@@ -4,7 +4,7 @@
 
 param(
     [int]$Repeats = 5,
-    [string]$Binary = (Join-Path $PSScriptRoot "..\target\release\cleansync.exe")
+    [string]$Binary = (Join-Path $PSScriptRoot "..\target\release\cleansync-cli.exe")
 )
 
 $ErrorActionPreference = "Stop"

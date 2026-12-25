@@ -102,14 +102,14 @@ pub struct CreatePlanInput {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetPlanInput {
-    /// Plan identifier returned by create_sync_plan or `cleansync plan`.
+    /// Plan identifier returned by create_sync_plan or `cleansync-cli plan`.
     pub plan_id: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListChangesInput {
-    /// Plan identifier returned by create_sync_plan or `cleansync plan`.
+    /// Plan identifier returned by create_sync_plan or `cleansync-cli plan`.
     pub plan_id: String,
     /// Optional action filter. Omit for all plan entries.
     pub action: Option<ActionFilter>,

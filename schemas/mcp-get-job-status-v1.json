@@ -6,7 +6,7 @@
     "additionalProperties": false,
     "properties": {
       "job_id": {
-        "description": "Job identifier returned by apply_sync_plan or `cleansync apply` / `sync`.",
+        "description": "Job identifier returned by apply_sync_plan or `cleansync-cli apply` / `sync`.",
         "type": "string"
       }
     },

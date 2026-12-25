@@ -1,6 +1,6 @@
 # CleanSync CLI & External Scheduling Guide
 
-CleanSync runs headlessly whenever a subcommand is passed. It never opens a window, never checks for updates, and resolves portable storage from `.usrdata` beside the executable (or an explicit absolute `--data-dir`) regardless of the working directory.
+`cleansync-cli` runs headlessly. The desktop app is the separate `cleansync` executable. The CLI never opens a window, never checks for updates, and resolves portable storage from `.usrdata` beside the executable (or an explicit absolute `--data-dir`) regardless of the working directory.
 
 ## Global Flags
 
@@ -17,54 +17,54 @@ Stdout carries machine output only; diagnostics and plain-text errors go to stde
 
 ### Inspection
 ```sh
-cleansync scan ./source --summary --json
-cleansync scan ./source --limit 50 --cursor <CURSOR> --json
-cleansync explain --root ./source node_modules/package.json --json
-cleansync explain --root ./source preview.log --bypass 'preview.log::.gitignore::*.log' --json
-cleansync compare ./source ./backup --method blake3 --filter differences --limit 50 --json
-cleansync verify ./source ./backup --method blake3 --json
+cleansync-cli scan ./source --summary --json
+cleansync-cli scan ./source --limit 50 --cursor <CURSOR> --json
+cleansync-cli explain --root ./source node_modules/package.json --json
+cleansync-cli explain --root ./source preview.log --bypass 'preview.log::.gitignore::*.log' --json
+cleansync-cli compare ./source ./backup --method blake3 --filter differences --limit 50 --json
+cleansync-cli verify ./source ./backup --method blake3 --json
 ```
 
 ### Planning & Execution
 ```sh
-cleansync plan ./source ./backup --mode mirror --json
-cleansync plan show <PLAN_ID> --action delete --limit 20 --json
-cleansync plan approve <PLAN_ID> --digest <ACTION_DIGEST> --json
-cleansync apply <PLAN_ID> --copy-concurrency auto --verify --non-interactive --json
-cleansync sync --profile "Projects" --dry-run --non-interactive --json
-cleansync sync --profile "Projects" --non-interactive --json
+cleansync-cli plan ./source ./backup --mode mirror --json
+cleansync-cli plan show <PLAN_ID> --action delete --limit 20 --json
+cleansync-cli plan approve <PLAN_ID> --digest <ACTION_DIGEST> --json
+cleansync-cli apply <PLAN_ID> --copy-concurrency auto --verify --non-interactive --json
+cleansync-cli sync --profile "Projects" --dry-run --non-interactive --json
+cleansync-cli sync --profile "Projects" --non-interactive --json
 ```
 
 ### Profiles, Jobs, History & Config
 ```sh
-cleansync profile create "Projects" /data/src /data/dst --mode update --copy-concurrency auto
-cleansync profile list --json
-cleansync profile show "Projects" --json
-cleansync profile update "Projects" --rename "Projects Backup" --copy-concurrency 4
-cleansync profile bypass add "Projects Backup" --path preview.log --rule-source .gitignore --pattern "*.log"
-cleansync profile bypass remove "Projects Backup" --path preview.log
-cleansync profile duplicate "Projects Backup" "Projects Copy"
-cleansync profile export "Projects Backup" ./projects-backup.toml
-cleansync profile import ./projects-backup.toml
-cleansync profile delete "Projects Copy"
+cleansync-cli profile create "Projects" /data/src /data/dst --mode update --copy-concurrency auto
+cleansync-cli profile list --json
+cleansync-cli profile show "Projects" --json
+cleansync-cli profile update "Projects" --rename "Projects Backup" --copy-concurrency 4
+cleansync-cli profile bypass add "Projects Backup" --path preview.log --rule-source .gitignore --pattern "*.log"
+cleansync-cli profile bypass remove "Projects Backup" --path preview.log
+cleansync-cli profile duplicate "Projects Backup" "Projects Copy"
+cleansync-cli profile export "Projects Backup" ./projects-backup.toml
+cleansync-cli profile import ./projects-backup.toml
+cleansync-cli profile delete "Projects Copy"
 
-cleansync jobs list --limit 20 --json
-cleansync jobs status <JOB_ID> --json
-cleansync jobs cancel <JOB_ID> --json
-cleansync history list --profile "Projects Backup" --limit 20 --json
-cleansync history show <JOB_ID> --json
+cleansync-cli jobs list --limit 20 --json
+cleansync-cli jobs status <JOB_ID> --json
+cleansync-cli jobs cancel <JOB_ID> --json
+cleansync-cli history list --profile "Projects Backup" --limit 20 --json
+cleansync-cli history show <JOB_ID> --json
 
-cleansync config get copy_concurrency --json
-cleansync config set copy_concurrency 4 --json
-cleansync config set batch_files 64 --json
-cleansync doctor --non-interactive --json
-cleansync schema
-cleansync version --json
+cleansync-cli config get copy_concurrency --json
+cleansync-cli config set copy_concurrency 4 --json
+cleansync-cli config set batch_files 64 --json
+cleansync-cli doctor --non-interactive --json
+cleansync-cli schema
+cleansync-cli version --json
 ```
 
 ### Sync Logs
 
-Each run writes `<data-dir>/logs/runs/<JOB_ID>.log`. It lists every folder and file created, updated, recycled, permanently deleted, skipped or failed, and planned work a cancelled or failed run did not finish. The file is written when the run ends, so a crash leaves none. Dry runs do not write one. Turn logs off with `cleansync config set keep_sync_logs false`.
+Each run writes `<data-dir>/logs/runs/<JOB_ID>.log`. It lists every folder and file created, updated, recycled, permanently deleted, skipped or failed, and planned work a cancelled or failed run did not finish. The file is written when the run ends, so a crash leaves none. Dry runs do not write one. Turn logs off with `cleansync-cli config set keep_sync_logs false`.
 
 ### Copy Limits
 
@@ -84,22 +84,24 @@ The MCP server reports live progress for the jobs it runs. See [Live Progress](m
 
 CleanSync intentionally has no built-in daemon, tray watcher, or scheduler. Use your OS scheduler to invoke the portable executable once per run in the foreground with stdin closed.
 
+An update installed from the desktop app replaces the CLI as well. It waits for a running sync that uses the same data directory, and stops other commands started from the same folder.
+
 ### Windows Task Scheduler
-- **Program/script:** `D:\Tools\CleanSync\cleansync.exe`
+- **Program/script:** `D:\Tools\CleanSync\cleansync-cli.exe`
 - **Arguments:** `sync --profile "Projects" --non-interactive --json`
-- **Start in:** Any directory (portable state resolves beside `cleansync.exe`).
+- **Start in:** Any directory (portable state resolves beside `cleansync-cli.exe`).
 
 ### Linux `systemd` Timer / Service
 ```ini
 [Service]
 Type=oneshot
-ExecStart=/opt/cleansync/cleansync sync --profile "Projects" --non-interactive --json
+ExecStart=/opt/cleansync/cleansync-cli sync --profile "Projects" --non-interactive --json
 StandardInput=null
 ```
 
 ### Cron (Linux / macOS)
 ```cron
-0 2 * * * /opt/cleansync/cleansync sync --profile "Projects" --non-interactive --json </dev/null >>/var/log/cleansync-cron.jsonl 2>>/var/log/cleansync-cron.err
+0 2 * * * /opt/cleansync/cleansync-cli sync --profile "Projects" --non-interactive --json </dev/null >>/var/log/cleansync-cron.jsonl 2>>/var/log/cleansync-cron.err
 ```
 
 ### Unattended Safety Guarantees

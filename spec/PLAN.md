@@ -20,7 +20,7 @@ CleanSync is a Rust desktop utility for comparing and synchronizing folders, ins
 4. Keep idle CPU and memory usage low.
 5. Provide a clean, compact interface with minimal animation.
 
-Ship one self-contained executable per supported OS and architecture (Windows, Linux, macOS). Accept filesystem paths exposed by the OS. A mounted share or external disk needs no special source type. Direct cloud and FTP clients are out of scope.
+Ship two self-contained executables per supported OS and architecture (Windows, Linux, macOS): `cleansync` for the desktop app and `cleansync-cli` for commands and MCP. They work from the same folder and are updated together. Accept filesystem paths exposed by the OS. A mounted share or external disk needs no special source type. Direct cloud and FTP clients are out of scope.
 
 ### Implementation instructions for agents
 
@@ -28,7 +28,7 @@ Read this plan and inspect [CleanSync.figcraft](CleanSync.figcraft) before UI wo
 
 ## 2. Architecture
 
-Build one binary crate with GUI, CLI and MCP library adapters. No arguments opens the GUI. Commands run headlessly. Embed assets and bundle SQLite. Store settings, profiles, logs, plans and history in .usrdata beside the executable by default. Allow --data-dir for read-only locations. Never silently redirect to OS profile folders. Test launch from a different working directory, GUI startup without a stray console, CLI redirection and MCP pipes on each OS.
+Build the desktop app and the CLI as separate binaries over the shared API, with MCP as a library used by the CLI. The CLI is a console program without graphics dependencies, so shells wait for it and get its output and exit code. Embed assets and bundle SQLite. Store settings, profiles, logs, plans and history in .usrdata beside the executable by default. Allow --data-dir for read-only locations. Never silently redirect to OS profile folders. Test launch from a different working directory, GUI startup without a stray console, CLI redirection and MCP pipes on each OS.
 
 GUI (egui), CLI (clap) and MCP (rmcp) share the application API and Rust core. All interfaces use the same validation, filtering, planning and execution logic. CLI and MCP work without a running GUI. The MCP server calls the Rust API directly. CleanSync has no built-in scheduler, folder watcher, tray process or resident service. Closing the desktop app exits after handling active work.
 
@@ -170,9 +170,9 @@ Treat sizes below as initial design targets in egui logical points. Measure the 
 - When enabled, check once after the first GUI paint on a worker with a finite timeout. Avoid blocking the UI. Show frame 17 only for a newer compatible stable release. Up-to-date, offline and rate-limited startup checks stay quiet. Disabling checks suppresses any pending startup prompt.
 - When disabled, make no startup update request and show no update dialog. A manual check displays progress, up-to-date status, errors or a newer version inline in Settings. Include release notes and an explicit Install and restart action. Keep manual progress inline when disabled. Manual checks never change the preference.
 - Use the official repository configured at build time and the [GitHub latest release endpoint](https://docs.github.com/en/rest/releases/releases#get-the-latest-release). Compare semantic versions, ignoring drafts, prereleases, equal versions and downgrades. Match the exact OS, architecture and packaging target. The mock versions and download size are examples.
-- Show installed and offered versions, a GitHub release notes link, Not now and Install and restart. Dismissal leaves the binary untouched. Only download the binary after consent. Show progress and allow cancellation before replacement (frame 18). Defer installation while any instance has active jobs. Recheck consent if the target version changes.
+- Show installed and offered versions, a GitHub release notes link, Not now and Install and restart. Dismissal leaves the binary untouched. Only download the binary after consent. Download and replace the desktop app and the CLI together. State before consent that running CLI commands and AI connections will be stopped. Show progress and allow cancellation before replacement (frame 18). Defer installation while any instance has active jobs. After verification, stop CLI processes started from the installation folder. Replace nothing if one cannot be stopped. Recheck consent if the target version changes.
 - Publish signed metadata binding version, target, size and digest to each asset. Use a maintained verifier with trust anchored in the shipped app. Verify metadata and the staged file before running or replacing anything. Reject missing or invalid signatures and mismatched payloads. Follow [TUF update security guidance](https://theupdateframework.io/docs/security/).
-- Stage next to the executable, preserve executable permissions, portable settings, profiles and history, and coordinate exclusive replacement across processes. On Windows use a temporary helper copy that waits for process exit. Restart the GUI only after successful replacement. Restore the previous binary if startup fails. Clean up temporary files after a successful launch. No installed service or permanent helper. For read-only locations leave the installation intact and offer the official release page.
+- Stage next to the executable, preserve executable permissions, portable settings, profiles and history, and coordinate exclusive replacement across processes. On Windows use a temporary helper copy that waits for process exit. Restart the GUI only after successful replacement. Restore both previous binaries if either fails to start. Clean up temporary files after a successful launch. No installed service or permanent helper. For read-only locations leave the installation intact and offer the official release page.
 - Test with local release fixtures, including disabled startup with zero requests, manual checks with no dialog, offline and rate-limited checks, decline, cancellation, incompatible builds, invalid signatures, locked files, active sync, restart failure and successful upgrades on all supported platforms.
 
 ## 4. Git ignore behavior
@@ -253,17 +253,17 @@ Implement these checks once in the existing planner and executor for all interfa
 ## 7. CLI contract
 
 ~~~powershell
-cleansync scan ./source --json --limit 50
-cleansync scan --profile ./projects.toml --summary --json
-cleansync explain --root ./source node_modules/package.json --json
-cleansync compare "D:\Projects" "E:\Backup" --json --summary
-cleansync compare ./source ./backup --no-gitignore
-cleansync explain ./source/node_modules/package.json
-cleansync plan ./source ./backup --mode mirror --json
-cleansync plan show plan_8f23a1 --action delete --limit 20 --json
-cleansync apply plan_8f23a1 --non-interactive --json
-cleansync sync --profile Projects --dry-run
-cleansync verify ./source ./backup
+cleansync-cli scan ./source --json --limit 50
+cleansync-cli scan --profile ./projects.toml --summary --json
+cleansync-cli explain --root ./source node_modules/package.json --json
+cleansync-cli compare "D:\Projects" "E:\Backup" --json --summary
+cleansync-cli compare ./source ./backup --no-gitignore
+cleansync-cli explain ./source/node_modules/package.json
+cleansync-cli plan ./source ./backup --mode mirror --json
+cleansync-cli plan show plan_8f23a1 --action delete --limit 20 --json
+cleansync-cli apply plan_8f23a1 --non-interactive --json
+cleansync-cli sync --profile Projects --dry-run
+cleansync-cli verify ./source ./backup
 ~~~
 
 The example plan ID stands for the ID returned by the planning command. Non-interactive execution fails if required approval is missing. The sync shortcut uses the same planning and safety checks as explicit plan and apply.
@@ -299,7 +299,7 @@ Proposed exit codes: 0 success, 1 unexpected error, 2 invalid arguments, 3 permi
 External tools such as Windows Task Scheduler, cron or systemd timers own timing, triggers and retries. They invoke the portable executable once per run. Example CLI contract for a saved profile named Projects:
 
 ~~~powershell
-cleansync sync --profile "Projects" --non-interactive --json
+cleansync-cli sync --profile "Projects" --non-interactive --json
 ~~~
 
 - Configure the scheduler with an absolute executable path and an account that can access the profile and both endpoints. Resolve portable state relative to the executable regardless of the working directory. Support an explicit absolute --data-dir.
@@ -464,7 +464,7 @@ Build tests alongside each feature, starting at N01. Use Rust unit tests for dec
 
 | Area | Required tests and observable outcomes |
 |---|---|
-| Startup and portability | Launch the same built artifact with no arguments, CLI arguments and MCP stdio. Check executable-relative state, alternate working directory, read-only media, --data-dir, missing settings and clean shutdown. CLI and MCP must never open windows or check for updates. |
+| Startup and portability | Launch the desktop app, and the CLI with commands and MCP stdio. Check executable-relative state, alternate working directory, read-only media, --data-dir, missing settings and clean shutdown. CLI and MCP must never open windows or check for updates. |
 | Profiles, config and SQLite | Round-trip multiple pairs, reorder, rename, duplicate, import and export. Restart after a settings change and a schema migration. Test malformed TOML, interrupted saves, database contention and corrupt state. Never treat missing history as proof of deletion. |
 | Scanning and filters | Compare patterns with git check-ignore fixtures. Cover nested and inherited rules, negation, custom filters, explanations, overrides, plain folders and excluded offline pairs. Ensure unreadable subtrees never trigger mirror deletions. |
 | Filesystem differences | Exercise Unicode and non-UTF-8 paths where supported, case and normalization collisions, timestamp precision, long paths, links, junctions, loops, locked files, network mounts and overlapping roots. Detect unsupported operations explicitly. |
@@ -508,7 +508,7 @@ Build tests alongside each feature, starting at N01. Use Rust unit tests for dec
 ## 12. Decisions and release checks
 
 - [x] Review whole-app test results and outstanding platform gaps. Review adaptive copy traces and hardware results. Record validated probe thresholds, resource limits, cache lifetime and conservative fallbacks.
-- [x] Verify the same binary runs GUI, CLI and MCP on each platform. *(Verified on Windows x64; Linux/macOS CI pending.)*
+- [x] Verify the desktop, CLI and MCP on each platform. *(Verified on Windows x64; Linux/macOS CI pending.)*
 - [x] Verify Update is the default and unsupported trash operations never cause permanent deletion.
 - [x] Apply ignore patterns to tracked files by default. Decide whether Git-index awareness belongs in v1. *(Path-based matching ships in v1; Git-index awareness deferred post-v1.)*
 - [x] Confirm source-controlled ignore rules for one-way sync and protection from either side for two-way sync.
@@ -529,7 +529,7 @@ Build tests alongside each feature, starting at N01. Use Rust unit tests for dec
 4. Run the checks in section 1 plus the task-specific tests. Check a box only when its acceptance criteria pass. Record the task ID, changed files, commands, results, tested OS and remaining gaps. Leave platform checks pending where evidence is missing.
 5. Track the plan, editable design and public frame exports together. Keep only private verification files under `spec/verification/`. Record completion evidence in the task handoff below.
 
-**Scope limits.** Ship one executable per OS and architecture. No file versioning, built-in scheduling, folder watching, tray service or MCP folder allowlist. Keep automatic update checks enabled by default for GUI starts only.
+**Scope limits.** Ship two executables per OS and architecture. No file versioning, built-in scheduling, folder watching, tray service or MCP folder allowlist. Keep automatic update checks enabled by default for GUI starts only.
 
 ### Phase 1. Foundation
 
@@ -619,6 +619,10 @@ Use the **V3 · Transfer progress** page and section 3. Preserve the approved pl
 - [x] **N42 · Recycle whole folders** (N20, N38) — Implement the whole-folder rule in section 4. Test ignored, new and edited files at any depth, a folder that is too large and one that is in use. Check the drive once per batch in permanent mode while still checking each entry just before it goes.
 - [x] **N43 · Simple copy limits** (N21a) — Replace the adaptive controller with the drive type rule in section 10. Apply one precedence rule to GUI, CLI and MCP.
 
+### Packaging tasks
+
+- [x] **N44 · Separate desktop and CLI executables** (N28, N31) — Build `cleansync` and `cleansync-cli`. Sign both files in one manifest, and install or roll back both together. Stop running CLI commands and MCP servers before replacement, and restart the desktop app afterwards.
+
 ### Decisions that affect implementation
 
 Use section 12 to track unresolved choices. Continue independent work while a decision is open. N27 and N28 can use fixtures until the official repository and signing process are available. Confirm supported OS versions before publishing.
@@ -676,3 +680,4 @@ For each completed or blocked task, record the following in the handoff. Keep th
 | N41 | Transfer monitor complete on Windows x64 | crates/cleansync-gui/src/{monitor,transfer,dialogs,controls,lib}.rs, crates/cleansync-gui/src/tests/{monitor,review}.rs, docs/{design-verification,testing}.md | Windows x64 passed fmt, Clippy, the workspace tests (218 passed) and the release build. Rendered images were compared with frames 35–40. | Not yet watched during a real sync in the app window. |
 | N42 | Whole-folder recycling complete on Windows x64 | crates/cleansync-core/src/{remove,remove/windows_bin,drive}.rs, crates/cleansync-api/tests/remove.rs | Windows x64 passed fmt, Clippy, the workspace tests (216 passed) and the release build. Real Recycle Bin runs with throwaway files took 0.38 s for 200 files in 5 whole folders and 1.5 s one by one. A folder with a locked file fell back to single entries. | Hard disks, Linux and macOS untested. |
 | N43 | Simple copy limits complete on Windows x64 | crates/cleansync-core/src/{budget,copy,drive}.rs, crates/cleansync-api/src/{jobs,portable}.rs, crates/cleansync-gui/src/transfer.rs, crates/cleansync-api/tests/{budgets,copy_stress}.rs, crates/cleansync-cli/tests/execution.rs | Windows x64 passed fmt, Clippy, the workspace tests (216 passed) and the release build. Auto chose 4 on an NVMe SSD. | Hard disk and USB detection, Linux and macOS untested. |
+| N44 | Two executables and joint updates complete on Windows x64 | crates/cleansync-gui/{src/main.rs,build.rs,tests/startup.rs}, crates/cleansync-cli/src/main.rs, crates/cleansync-api/src/{cli_process,update_install,updates,portable}.rs, .github/workflows/ci.yml, docs, schemas | Windows x64 passed fmt, Clippy, the workspace tests and the release build. A real MCP server was stopped during an update from local signed files. | Stopping processes on Linux and macOS is not compiled or run yet. |

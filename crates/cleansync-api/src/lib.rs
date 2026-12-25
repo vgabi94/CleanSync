@@ -5,6 +5,7 @@ use std::{collections::BTreeSet, path::Path};
 use serde::{Deserialize, Serialize};
 
 pub mod baseline_store;
+mod cli_process;
 pub mod history;
 pub mod inspection;
 pub mod jobs;
@@ -43,14 +44,15 @@ pub use progress::{
 };
 pub use run_log::run_log_path;
 pub use update_install::{
-    AnchoredKeyVerifier, InstallError, InstallOutcome, OsRestartRunner, ReleaseManifest,
-    RestartRunner, SignatureVerifier, SignedManifest, UPDATE_STAGING_PREFIX, UpdateConsent,
-    UpdateInstallPhase, UpdateInstallProgress, cleanup_update_artifacts, default_release_verifier,
-    install_verified_release,
+    AnchoredKeyVerifier, InstallError, InstallOutcome, ManifestAsset, OsRestartRunner,
+    ReleaseManifest, RestartRunner, SignatureVerifier, SignedManifest, UPDATE_STAGING_PREFIX,
+    UpdateConsent, UpdateInstallPhase, UpdateInstallProgress, cleanup_update_artifacts, cli_beside,
+    default_release_verifier, install_verified_release,
 };
 pub use updates::{
-    DEFAULT_RELEASES_URL, GitHubAsset, GitHubRelease, HttpReleaseTransport, ReleaseOffer,
-    ReleaseTarget, ReleaseTransport, SemVer, UpdateCheckOutcome, UpdateError, check_for_updates,
+    DEFAULT_RELEASES_URL, GitHubAsset, GitHubRelease, HttpReleaseTransport, ReleaseAsset,
+    ReleaseOffer, ReleaseTarget, ReleaseTransport, SemVer, UpdateCheckOutcome, UpdateError,
+    check_for_updates,
 };
 
 /// Wire format version, independent of the settings file and app release.

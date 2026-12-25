@@ -6,7 +6,7 @@ fn main() {
         winresource::WindowsResource::new()
             .set_icon(icon)
             .set("ProductName", "CleanSync")
-            .set("FileDescription", "CleanSync")
+            .set("FileDescription", "CleanSync command line")
             .compile()
             .expect("embed CleanSync Windows application icon");
     }

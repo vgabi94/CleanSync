@@ -1,6 +1,6 @@
 # CleanSync MCP Server Guide
 
-CleanSync embeds a standard Model Context Protocol (MCP) server inside the same executable using the stdio transport (`cleansync mcp serve`).
+CleanSync embeds a standard Model Context Protocol (MCP) server in `cleansync-cli`, using the stdio transport (`cleansync-cli mcp serve`).
 
 ## Configuration
 
@@ -8,7 +8,7 @@ CleanSync embeds a standard Model Context Protocol (MCP) server inside the same 
 {
   "mcpServers": {
     "cleansync": {
-      "command": "D:\\Tools\\CleanSync\\cleansync.exe",
+      "command": "D:\\Tools\\CleanSync\\cleansync-cli.exe",
       "args": ["mcp", "serve"]
     }
   }

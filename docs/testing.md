@@ -13,7 +13,7 @@ the paths it describes.
 | N01 | `sandbox_isolates_runs_and_cleans_up` | Two test trees have independent lifetimes and file contents. | Windows, Linux, macOS |
 | N01 | `version_runs_from_an_unrelated_directory` | The copied binary reports the package version on stdout and succeeds outside the executable directory. | Windows, Linux, macOS |
 | N01 | `invalid_command_fails_without_modifying_files` | An invalid command returns 2, writes diagnostics to stderr and preserves an existing destination file and the sentinel. | Windows, Linux, macOS |
-| N01 | [Release check](../.github/workflows/ci.yml) | Cargo can run the single release executable without choosing a binary, and it reports a CleanSync version. | Windows, Linux, macOS |
+| N01 | [Release check](../.github/workflows/ci.yml) | Both release executables report a CleanSync version. | Windows, Linux, macOS |
 | N02 | `matching_names_stay_distinct_after_reordering` | Reordering pairs and renaming a profile preserve both keys, their actions and the warning location. | Windows, Linux, macOS |
 | N02 | `scan_states_and_rule_origin_survive_serialization` | Missing, excluded, unreadable and unknown states remain distinct. Exclusions retain their rule and line number. | Windows, Linux, macOS |
 | N02 | `pair_ids_are_created_once_and_required_on_read` | New pairs get distinct IDs. Empty lists and missing, malformed or duplicate IDs fail to load. | Windows, Linux, macOS |
@@ -183,7 +183,7 @@ the paths it describes.
 
 ## N03 desktop smoke test
 
-On each supported desktop OS, copy the release executable into a fresh
+On each supported desktop OS, copy the `cleansync` release executable into a fresh
 temporary folder and launch it without arguments from a different directory.
 Expect one CleanSync window, no extra console and a data path pointing to
 `.usrdata` beside the copy. Close the window and check for a successful exit,
@@ -223,7 +223,7 @@ the MCP definitions for [discovery](../schemas/mcp-get-capabilities-v1.json),
 [explain](../schemas/mcp-explain-ignore-v1.json) and
 [verify](../schemas/mcp-verify-sync-v1.json).
 When the wire format changes, review the schema diff and compatibility before
-updating the snapshots. Generate CLI schema data with `cleansync schema`.
+updating the snapshots. Generate CLI schema data with `cleansync-cli schema`.
 Each MCP snapshot is the corresponding tool object returned in `tools/list`.
 
 For independent validation, use a JSON Schema Draft 2020-12 validator on
@@ -289,7 +289,7 @@ sources, line numbers and pair identities. Keep the N06 snapshots current.
 A client cancellation suppresses the response for that request. The test
 sends a ping on the same connection and checks that no extra record leaks
 onto stdout. A separate worker test waits for a start signal before cancelling.
-For manual checks, run `cleansync scan PATH --json` on a large disposable
+For manual checks, run `cleansync-cli scan PATH --json` on a large disposable
 fixture and interrupt it with Ctrl+C. Expect exit 8 and no inventory.
 Use `--timeout 0` for a deterministic check without a console.
 
@@ -326,7 +326,7 @@ Run `cargo test --locked -p cleansync-cli --test comparison` and
 compiled binary and stdio MCP server against isolated trees, including the GUI
 review fixture, same-size content corruption, cross-interface pagination, cursor
 invalidation and exit codes 0, 2, 4, 6, 7, 8 and 9. Keep the published schemas
-in `schemas/` aligned with `cleansync schema` and `tools/list`.
+in `schemas/` aligned with `cleansync-cli schema` and `tools/list`.
 
 ## N15 Update and Mirror planning
 
@@ -460,8 +460,8 @@ Run `cargo test --locked -p cleansync-api --test updates` and
 `cargo test --locked -p cleansync-gui reviewing`. The
 [update tests](../crates/cleansync-api/tests/updates.rs) run against an isolated
 local HTTP fixture server with zero external network access. They verify SemVer
-ordering, draft/prerelease filtering, OS/arch asset matching, unsupported target
-detection, rate-limit and offline error handling, default-on desktop startup
+ordering, draft/prerelease filtering, OS/arch matching of the desktop and CLI
+assets, no offer when either file is missing, unsupported target detection, rate-limit and offline error handling, default-on desktop startup
 checks, explicit opt-out making zero requests, quiet offline startup, Frame 13
 manual inline status, Frame 17 `Not now` dismissal with zero downloads, and no
 CLI or MCP startup update checks.
@@ -474,9 +474,9 @@ Run `cargo test --locked -p cleansync-api --test update_install` and
 local signed fixtures and injectable restart runners to verify anchored
 cryptographic manifest signatures, manifest expiry, consent version binding,
 BLAKE3 digest and byte-size checks, cancellation with zero staged residue,
-active-job and cross-process write-lock deferral, atomic staging beside the
-executable, automatic rollback on failed restart, orphan `.update-bak` cleanup,
-Frame 18 progress UI, and preservation of portable settings and profiles.
+active-job and cross-process write-lock deferral, atomic staging of the desktop
+app and CLI, rollback of both when either fails to start, orphan `.update-bak`
+cleanup, Frame 18 progress UI, restart into the new app, and preservation of portable settings and profiles.
 
 ## N28a Whole-application end-to-end validation
 
@@ -489,7 +489,7 @@ MCP stdio server, and portable storage:
 2. **Interface parity (`scenario_2_interface_parity_with_independent_assertions`)** — identical fixtures across API/GUI, CLI and MCP with independent filesystem manifest assertions covering protected `.gitignore` subtrees, creates, updates, conflicts and preserved destination-only files.
 3. **Unsafe Mirror (`scenario_3_unsafe_mirror_blocks_unauthorized_deletions`)** — offline source (exit 4), unapproved Mirror (exit 7), post-preview mutation (exit 10), and live MCP policy revocation (`permission_denied`).
 4. **Interrupted transfer (`scenario_4_interrupted_transfer_recovery_and_reconciliation`)** — crashed running-job recovery, partial reconciliation without duplication, and zero-write rerun.
-5. **Upgrade and recovery (`scenario_5_upgrade_and_rollback_preserve_state`)** — real binary swap with `--version` restart check, no-op post-upgrade sync, and failed-restart automatic rollback preserving profiles and history.
+5. **Upgrade and recovery (`scenario_5_upgrade_and_rollback_preserve_state`)** — real swap of both executables with `--version` restart check, a connected MCP server from the updated folder is stopped while one from another folder keeps running, no-op post-upgrade sync, and failed-restart automatic rollback preserving profiles and history.
 
 ### Subsystem Coverage Index (Section 10)
 
@@ -530,7 +530,7 @@ are documented in [`docs/design-verification.md`](design-verification.md).
 ## N31 Release artifact validation
 
 Build the release binary with `cargo build --locked --workspace --release`, copy
-only the standalone binary into an isolated directory with no repository assets,
+only the standalone binaries into an isolated directory with no repository assets,
 and verify `--version`, `--help`, `doctor --json` (`.usrdata` creation), `.gitignore`
 `sync`, `verify`, and live MCP stdio (`tools/list` = 15 tools, `read_only` default,
 clean EOF shutdown). Full verification results, artifact metadata and remaining

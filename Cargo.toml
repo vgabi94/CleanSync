@@ -18,7 +18,6 @@ publish = false
 [workspace.dependencies]
 cleansync-api = { path = "crates/cleansync-api" }
 cleansync-core = { path = "crates/cleansync-core" }
-cleansync-gui = { path = "crates/cleansync-gui" }
 cleansync-mcp = { path = "crates/cleansync-mcp" }
 blake3 = "1"
 clap = { version = "4", features = ["derive"] }

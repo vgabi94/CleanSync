@@ -433,7 +433,7 @@ impl From<CliResolution> for ResolutionChoice {
 enum PlanSubcommand {
     /// Inspect a stored plan summary or paginate its actions.
     Show {
-        /// Plan identifier returned by `cleansync plan`.
+        /// Plan identifier returned by `cleansync-cli plan`.
         plan_id: String,
         /// Filter items by action kind.
         #[arg(long, value_enum)]
@@ -450,7 +450,7 @@ enum PlanSubcommand {
     },
     /// Explicitly approve a stored plan bound to its exact action digest.
     Approve {
-        /// Plan identifier returned by `cleansync plan`.
+        /// Plan identifier returned by `cleansync-cli plan`.
         plan_id: String,
         /// Optional expected action digest to verify before approving.
         #[arg(long)]
@@ -458,7 +458,7 @@ enum PlanSubcommand {
     },
     /// Derive a new immutable plan with an explicit conflict or action override.
     Resolve {
-        /// Source plan identifier returned by `cleansync plan`.
+        /// Source plan identifier returned by `cleansync-cli plan`.
         plan_id: String,
         /// Optional pair UUID (required for multi-pair plans).
         #[arg(long)]
@@ -474,7 +474,7 @@ enum PlanSubcommand {
 
 #[derive(Args)]
 pub struct ApplyCmd {
-    /// Plan identifier returned by `cleansync plan`.
+    /// Plan identifier returned by `cleansync-cli plan`.
     plan_id: String,
     /// Validate and preflight without modifying any files or sync history.
     #[arg(long)]

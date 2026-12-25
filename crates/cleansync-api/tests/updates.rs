@@ -75,6 +75,11 @@ fn release_checker_matches_target_filters_drafts_and_handles_http_errors() {
                 "size": 11_000_000
             },
             {
+                "name": "cleansync-cli-1.1.0-windows-x86_64.exe",
+                "browser_download_url": "http://127.0.0.1/cli.exe",
+                "size": 8_500_000
+            },
+            {
                 "name": "cleansync-1.1.0-windows-x86_64.exe",
                 "browser_download_url": "http://127.0.0.1/win.exe",
                 "size": 12_500_000
@@ -94,8 +99,11 @@ fn release_checker_matches_target_filters_drafts_and_handles_http_errors() {
         UpdateCheckOutcome::Available(offer) => {
             assert_eq!(offer.version, "1.1.0");
             assert_eq!(offer.current_version, "1.0.0");
-            assert_eq!(offer.asset_name, "cleansync-1.1.0-windows-x86_64.exe");
-            assert_eq!(offer.asset_size, 12_500_000);
+            assert_eq!(offer.desktop.name, "cleansync-1.1.0-windows-x86_64.exe");
+            assert_eq!(offer.desktop.url, "http://127.0.0.1/win.exe");
+            assert_eq!(offer.cli.name, "cleansync-cli-1.1.0-windows-x86_64.exe");
+            assert_eq!(offer.cli.url, "http://127.0.0.1/cli.exe");
+            assert_eq!(offer.total_size(), 21_000_000);
             assert!(offer.manifest_url.is_some());
         }
         other => panic!("expected Available, got {other:?}"),
@@ -128,20 +136,30 @@ fn release_checker_matches_target_filters_drafts_and_handles_http_errors() {
         );
     }
 
-    // 4. Unsupported target (only macOS asset present).
-    let mac_only = serde_json::json!({
-        "tag_name": "v1.2.0",
-        "assets": [{"name": "cleansync-1.2.0-macos-aarch64", "browser_download_url": "http://x", "size": 1}]
-    })
-    .to_string();
-    let (url, _) = spawn_fixture_server("200 OK", mac_only);
-    assert_eq!(
-        check_for_updates("1.0.0", target, &url, &transport),
-        UpdateCheckOutcome::UnsupportedTarget {
-            latest_version: "1.2.0".into(),
-            target: "windows-x86_64".into()
-        }
-    );
+    // 4. Unsupported target: other platforms only, or one of the two files missing.
+    for names in [
+        vec![
+            "cleansync-1.2.0-macos-aarch64",
+            "cleansync-cli-1.2.0-macos-aarch64",
+        ],
+        vec!["cleansync-1.2.0-windows-x86_64.exe"],
+        vec!["cleansync-cli-1.2.0-windows-x86_64.exe"],
+    ] {
+        let assets: Vec<_> = names
+            .iter()
+            .map(|n| serde_json::json!({"name": n, "browser_download_url": "http://x", "size": 1}))
+            .collect();
+        let body = serde_json::json!({"tag_name": "v1.2.0", "assets": assets}).to_string();
+        let (url, _) = spawn_fixture_server("200 OK", body);
+        assert_eq!(
+            check_for_updates("1.0.0", target, &url, &transport),
+            UpdateCheckOutcome::UnsupportedTarget {
+                latest_version: "1.2.0".into(),
+                target: "windows-x86_64".into()
+            },
+            "{names:?}"
+        );
+    }
 
     // 5. Rate limit (HTTP 403 / 429).
     let (url, _) = spawn_fixture_server("403 Forbidden", r#"{"message":"rate limit"}"#.into());

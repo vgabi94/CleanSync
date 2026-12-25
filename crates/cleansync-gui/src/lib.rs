@@ -59,6 +59,14 @@ pub fn run(state: Result<PortableState, String>) -> eframe::Result {
     )
 }
 
+/// Open the updated app with the options this one was started with.
+fn relaunch(exe: &std::path::Path) -> std::io::Result<()> {
+    std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .spawn()
+        .map(drop)
+}
+
 enum Dialog {
     Settings,
     Comparison(cleansync_api::Comparison),
@@ -151,6 +159,8 @@ struct Desktop {
     update_transport: Arc<dyn ReleaseTransport>,
     update_verifier: Arc<dyn SignatureVerifier>,
     update_restart: Arc<dyn RestartRunner>,
+    /// Starts the updated app. This one closes once it succeeds.
+    relaunch: fn(&std::path::Path) -> std::io::Result<()>,
     exe_path_override: Option<std::path::PathBuf>,
     update_endpoint: String,
     update_target: ReleaseTarget,
@@ -230,6 +240,7 @@ impl Desktop {
             update_transport: Arc::new(HttpReleaseTransport::default()),
             update_verifier: Arc::new(default_release_verifier()),
             update_restart: Arc::new(OsRestartRunner),
+            relaunch,
             exe_path_override: None,
             update_endpoint: DEFAULT_RELEASES_URL.to_owned(),
             update_target: ReleaseTarget::current(),
@@ -261,10 +272,7 @@ impl Desktop {
                 return;
             }
         };
-        let consent = UpdateConsent {
-            consented_version: offer.version.clone(),
-            consented_asset: offer.asset_name.clone(),
-        };
+        let consent = UpdateConsent::to(&offer);
         let version = offer.version.clone();
         let target = self.update_target;
         let transport = self.update_transport.clone();
@@ -275,7 +283,7 @@ impl Desktop {
         let progress = Arc::new(std::sync::Mutex::new(UpdateInstallProgress {
             phase: UpdateInstallPhase::Downloading,
             downloaded_bytes: 0,
-            total_bytes: offer.asset_size.max(1),
+            total_bytes: offer.total_size().max(1),
         }));
         let progress_bg = progress.clone();
         let ctx_bg = ctx.clone();
@@ -337,13 +345,19 @@ impl Desktop {
             Ok(outcome) => {
                 self.installed_version = outcome.installed_version.clone();
                 self.update_status = UpdateUiStatus::UpToDate;
-                Some(Dialog::Message(
-                    "Update installed".into(),
-                    format!(
-                        "CleanSync {} was verified and installed. Restart CleanSync to finish.",
-                        outcome.installed_version
-                    ),
-                ))
+                match (self.relaunch)(&outcome.exe_path) {
+                    Ok(()) => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        None
+                    }
+                    Err(error) => Some(Dialog::Message(
+                        "Update installed".into(),
+                        format!(
+                            "CleanSync {} was verified and installed, but could not restart by itself ({error}). Close and open CleanSync to finish.",
+                            outcome.installed_version
+                        ),
+                    )),
+                }
             }
             Err(InstallError::Cancelled) => None,
             Err(err) => Some(Dialog::Message("Update failed".into(), err.to_string())),
@@ -379,6 +393,8 @@ impl Desktop {
             self.startup_update_checked = true;
             if let Some(dir) = self
                 .exe_path_override
+                .clone()
+                .or_else(|| std::env::current_exe().ok())
                 .as_deref()
                 .and_then(std::path::Path::parent)
             {

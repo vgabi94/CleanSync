@@ -4,9 +4,9 @@
 
 | Check | Result | Evidence |
 |---|---|---|
-| Single application binary per target | **Pass** | `cargo metadata --no-deps`: single bin target `["cleansync"]` |
-| Artifact version | **Pass** | `CleanSync 0.1.0-dev` (`target/release/cleansync.exe`) |
-| Stripped LTO release size | **20.94 MB** | `21,958,656` bytes |
+| Two application binaries per target | **Pass** | `cleansync` (desktop) and `cleansync-cli` (CLI and MCP) |
+| Artifact version | **Pass** | `CleanSync 0.1.0-dev` (`target/release/cleansync.exe`, `target/release/cleansync-cli.exe`) |
+| Stripped LTO release size | **15.7 MB** desktop, **9.8 MB** CLI | `16,479,232` and `10,229,760` bytes |
 | Standalone CLI smoke (isolated dir, no `assets/` or repo) | **Pass** | `--version`, `--help`, `doctor --json` (creates `.usrdata` beside exe), `sync` (`.gitignore` protected), `verify` (`verified: true`) |
 | Standalone MCP stdio smoke (isolated dir) | **Pass** | `initialize`, `tools/list` (15 tools), `get_capabilities` (`access: "read_only"`), clean EOF shutdown with zero stderr/stdout noise |
 | Embedded icon, GPLv3 license & font notices | **Pass** | `icon_has_transparent_edges_and_all_windows_sizes`, `embedded_faces_cover_international_paths_and_notices`, `n36_about_dialog_and_embedded_licenses_work_from_empty_directory` |
@@ -21,7 +21,7 @@
 | Linting | `cargo clippy --locked --workspace --all-targets -- -D warnings` | Pass (0 warnings) |
 | Full test suite | `cargo test --locked --workspace` | Pass (**181 tests passed**, 0 failed, 0 ignored) |
 | Release build | `cargo build --locked --workspace --release` | Pass |
-| Version check | `cargo run --locked --release -- --version` | Pass (`CleanSync 0.1.0-dev`) |
+| Version check | `cargo run --locked --release --bin <name> -- --version` | Pass (`CleanSync 0.1.0-dev`) |
 | Performance benchmarks | `pwsh -File benchmarks/run_benchmarks.ps1 -Repeats 5` | Pass (see [`benchmarks/RESULTS.md`](../benchmarks/RESULTS.md)) |
 | Design & accessibility | `cleansync-gui` 34-test suite (N30 + N32–N37) | Pass (see [`docs/design-verification.md`](design-verification.md)) |
 | E2E scenarios 1–5 | `cargo test --locked -p cleansync-cli --test e2e_scenarios` | Pass (all 5 scenarios) |
@@ -30,14 +30,15 @@
 
 ### Verified Engineering Checks
 - Whole-app test suite (181 tests covering N01–N37), adaptive deterministic traces, and local Windows NVMe benchmarks reviewed and documented.
-- Same binary launches GUI (no args), CLI (subcommands), and MCP (`mcp serve`) cleanly.
+- `cleansync` launches the GUI. `cleansync-cli` runs commands and MCP (`mcp serve`).
 - `Update` is the default sync mode; Trash failures halt the affected pair and never silently fall back to permanent deletion.
 - `.gitignore` rules apply to tracked paths by default (Git-index awareness deferred post-v1).
 - Source-controlled ignore rules protect destination-only paths in one-way modes; either-side ignore rules protect paths in Two-way and Custom modes.
-- Destructive agent plans require human approval via CLI (`cleansync plan approve <id> --digest <digest>`) or desktop UI, bound by BLAKE3 action digest with 15-minute default expiry (`DEFAULT_PLAN_LIFETIME_S = 900`).
+- Destructive agent plans require human approval via CLI (`cleansync-cli plan approve <id> --digest <digest>`) or desktop UI, bound by BLAKE3 action digest with 15-minute default expiry (`DEFAULT_PLAN_LIFETIME_S = 900`).
 - MCP client disconnect (EOF on stdin) or `notifications/cancelled` cooperatively cancels in-flight tokens, drains workers at safe file boundaries, releases cross-process locks, and exits cleanly with no detached processes.
 
 ### Outstanding Release Blockers / Platform Gaps Before Public v1.0 Tag
 1. **Native Linux & macOS CI runs:** All tests, release builds, and standalone binary smoke checks have been verified on Windows x64; native Linux (`x86_64`) and macOS (`aarch64`/`x86_64`) CI validation and desktop window/picker smoke checks remain pending CI runner execution.
 2. **Untested hardware matrix:** Rotational HDD, SATA SSD, removable USB storage, mounted SMB/NFS network shares, cold-cache transfers, and FreeFileSync side-by-side benchmarks remain documented as untested in [`benchmarks/RESULTS.md`](../benchmarks/RESULTS.md).
-3. Confirm minimum supported OS versions, the official GitHub `owner/repo` release URL and the production release signing key/HSM before publishing live binaries. The project uses [GPL-3.0-or-later](../LICENSE).
+3. Confirm minimum supported OS versions, the official GitHub `owner/repo` release URL and the production release signing key/HSM before publishing live binaries.
+4. **Release files:** each platform needs `cleansync-<version>-<os>-<arch>` and `cleansync-cli-<version>-<os>-<arch>` (`.exe` on Windows). The updater offers nothing if either is missing. It looks for one `cleansync-release-manifest.json`, which describes a single platform, so releases for several platforms need a manifest per platform first. The project uses [GPL-3.0-or-later](../LICENSE).
