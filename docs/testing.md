@@ -496,7 +496,7 @@ MCP stdio server, and portable storage:
 
 | Subsystem | Automated Test Suites | Platforms Verified | Notes |
 |---|---|---|---|
-| Startup & portability | `cleansync-cli/tests/startup.rs`, `cleansync-api/src/portable.rs` | Windows x64 | Linux/macOS CI pending |
+| Startup & portability | `cleansync-cli/tests/startup.rs`, `cleansync-api/src/portable.rs` | Windows x64, Linux x86_64, macOS aarch64 | CI |
 | Profiles, config & state | `cleansync-api/tests/profiles.rs`, `cleansync-cli/tests/profiles_workflow.rs` | Windows x64 | Portable atomic TOML/JSON stores |
 | Scanning & `.gitignore` | `cleansync-api/tests/{ignore,scanner}.rs`, `cleansync-cli/tests/inspection.rs` | Windows x64 | Verified against Git `check-ignore` |
 | Filesystem differences | `cleansync-core/src/compare/tests.rs`, `cleansync-api/tests/{scanner,comparison}.rs` | Windows x64 | Unix symlink/non-UTF-8 pending CI |
@@ -604,8 +604,8 @@ Run `cargo test --locked -p cleansync-gui --lib` for
 (Frames 26–34). See [`docs/design-verification.md`](design-verification.md)
 for the complete V2 frame audit and README gallery privacy inspection, and
 [`docs/release-readiness.md`](release-readiness.md) for the standalone V2
-release artifact smoke test (`20.94 MB`, 181 tests on Windows x64; native
-Linux and macOS CI runs remain pending).
+release artifact smoke test (`20.94 MB`, 181 tests on Windows x64 at
+that time).
 
 ## N38–N41 Transfer progress
 

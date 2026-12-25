@@ -1,6 +1,6 @@
 # CleanSync project plan
 
-**Status** V3 transfer progress ([N38–N41](#v3-transfer-progress-tasks)) is implemented and checked on Windows x64. Native Linux and macOS checks are pending.
+**Status** V3 transfer progress ([N38–N41](#v3-transfer-progress-tasks)) is implemented and checked on Windows x64. All tests and release builds also pass in CI on Linux x86_64 and macOS aarch64 ([CI run](https://github.com/vgabi94/CleanSync/actions/runs/51805247272)). The desktop app has not been opened by hand on either.
 
 CleanSync is a Rust desktop utility for comparing and synchronizing folders, inspired by [FreeFileSync](https://freefilesync.org/). It respects .gitignore by default and lets users disable filtering. Humans and AI agents can use the same engine through the desktop app, CLI and MCP server.
 
@@ -508,7 +508,7 @@ Build tests alongside each feature, starting at N01. Use Rust unit tests for dec
 ## 12. Decisions and release checks
 
 - [x] Review whole-app test results and outstanding platform gaps. Review adaptive copy traces and hardware results. Record validated probe thresholds, resource limits, cache lifetime and conservative fallbacks.
-- [x] Verify the desktop, CLI and MCP on each platform. *(Verified on Windows x64; Linux/macOS CI pending.)*
+- [x] Verify the desktop, CLI and MCP on each platform. *(Windows x64 by hand and in CI. Linux and macOS in CI only.)*
 - [x] Verify Update is the default and unsupported trash operations never cause permanent deletion.
 - [x] Apply ignore patterns to tracked files by default. Decide whether Git-index awareness belongs in v1. *(Path-based matching ships in v1; Git-index awareness deferred post-v1.)*
 - [x] Confirm source-controlled ignore rules for one-way sync and protection from either side for two-way sync.
@@ -517,7 +517,8 @@ Build tests alongside each feature, starting at N01. Use Rust unit tests for dec
 - [x] Use [GNU GPL v3.0 or later](../LICENSE) (`GPL-3.0-or-later`) and `Copyright (C) 2026 Gabriel-Eugen Vaduva.` Keep the standard GPL text intact. All five Rust packages inherit the author and license from the workspace. Keep bundled font notices separate.
 - [x] Present five native screenshots in the [README gallery](../README.md#screenshots) with a large review view and two pairs of linked images. Use real builds with synthetic folders and update captures as the UI ships.
 - [ ] Select minimum supported OS versions.
-- [ ] Create the public GitHub repository `vgabi94/CleanSync` and run the release workflow before shipping updates.
+- [x] Create the public GitHub repository `vgabi94/CleanSync`.
+- [ ] Install an update from one published release to the next.
 
 ## 13. Neon implementation tasks
 

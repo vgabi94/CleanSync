@@ -88,4 +88,4 @@ fixture and visually inspected at full resolution to confirm:
 
 1. **Frame 03 (symbolic links)**: There is no option to follow links. The dialog states `"Symbolic links and junctions are always skipped."` per the v1 safety invariant that protects links and directory junctions from loop traversal or out-of-root writes.
 2. **Frame 08 (`Both copies changed`)**: For structural conflicts that cannot safely be overwritten (`TypeMismatch`, `NameCollision`, `Inaccessible`, `Unknown`), `Replace destination` and `Replace source` are intentionally disabled while `Skip this file` remains active.
-3. **Native Linux & macOS visual runs**: Headless egui layout, AccessKit, theme, and DPI tests are cross-platform and run cleanly on Windows x64; native Linux (Wayland/X11) and macOS desktop window/picker verification remains pending native CI runners.
+3. **Native Linux & macOS visual runs**: Headless egui layout, AccessKit, theme, and DPI tests are cross-platform and run cleanly on Windows x64; native Linux (Wayland/X11) and macOS desktop window/picker verification remains pending. CI runs the headless tests on all three systems, but opens no visible window.

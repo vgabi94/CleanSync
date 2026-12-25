@@ -711,7 +711,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "cleansync-api"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "blake3",
  "cleansync-core",
@@ -732,7 +732,7 @@ dependencies = [
 
 [[package]]
 name = "cleansync-cli"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "clap",
  "cleansync-api",
@@ -753,7 +753,7 @@ dependencies = [
 
 [[package]]
 name = "cleansync-core"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "blake3",
  "ignore",
@@ -773,7 +773,7 @@ dependencies = [
 
 [[package]]
 name = "cleansync-gui"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "clap",
  "cleansync-api",
@@ -792,7 +792,7 @@ dependencies = [
 
 [[package]]
 name = "cleansync-mcp"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "cleansync-api",
  "rmcp",
