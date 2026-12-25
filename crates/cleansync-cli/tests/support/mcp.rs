@@ -52,6 +52,7 @@ pub fn mcp_session(command: &mut Command, requests: &[(&str, Value)]) -> io::Res
         writeln!(input, "{}", json!({"jsonrpc":"2.0","id":2,"method":"ping"}))?;
         let ping = response()?;
         let mut replies = Vec::new();
+        let mut after_cancel = false;
         for (index, (method, params)) in requests.iter().enumerate() {
             let id = index + 3;
             let (method, cancel) = match *method {
@@ -70,7 +71,16 @@ pub fn mcp_session(command: &mut Command, requests: &[(&str, Value)]) -> io::Res
             } else {
                 writeln!(input, "{call}")?;
             }
-            replies.push(response()?);
+            let mut reply = response()?;
+            // A cancelled inspection keeps its slot until its worker stops.
+            // Until then the server asks the client to retry.
+            while after_cancel && reply["result"]["structuredContent"]["code"] == "conflict" {
+                thread::sleep(Duration::from_millis(10));
+                writeln!(input, "{call}")?;
+                reply = response()?;
+            }
+            after_cancel = cancel;
+            replies.push(reply);
         }
         Ok((init, ping, replies))
     })();

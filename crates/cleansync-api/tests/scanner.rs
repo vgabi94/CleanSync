@@ -445,11 +445,16 @@ fn unrepresentable_names_and_special_files_fail_closed() {
     let tree = tempfile::tempdir().unwrap();
     let base = tree.path();
     file(base, "source/a\\b", "");
-    file(&base.join("source"), OsString::from_vec(vec![0xff]), "");
+    // macOS refuses to create names that are not UTF-8.
+    let mut unreadable = 2;
+    if !cfg!(target_os = "macos") {
+        file(&base.join("source"), OsString::from_vec(vec![0xff]), "");
+        unreadable += 1;
+    }
     file(base, "target/only", "keep");
     let _socket = UnixListener::bind(base.join("source/socket")).unwrap();
     let report = scan(request(), base);
-    assert_eq!(report.pairs()[0].errors.len(), 3);
+    assert_eq!(report.pairs()[0].errors.len(), unreadable);
     assert!(report.require_complete().is_err());
     assert_eq!(row(&report, "only").left, ScanOutcome::Unknown);
     assert!(matches!(
