@@ -18,10 +18,9 @@ mod workspace;
 use cleansync_api::{
     DEFAULT_RELEASES_URL, DesktopLayout, HistoryStore, HttpReleaseTransport, InstallError,
     InstallOutcome, OsRestartRunner, OsTrashAdapter, PortableState, ProfileStore, ReleaseOffer,
-    ReleaseTarget, ReleaseTransport, RestartRunner, SignatureVerifier, TrashAdapter,
-    UpdateCheckOutcome, UpdateConsent, UpdateInstallPhase, UpdateInstallProgress,
-    check_for_updates, cleanup_update_artifacts, default_release_verifier,
-    install_verified_release, plan_store::now_unix_s,
+    ReleaseTarget, ReleaseTransport, RestartRunner, TrashAdapter, UpdateCheckOutcome,
+    UpdateConsent, UpdateInstallPhase, UpdateInstallProgress, check_for_updates,
+    cleanup_update_artifacts, install_verified_release, plan_store::now_unix_s,
 };
 use controls::Icon;
 use eframe::egui::{self, Frame, Ui, Vec2, vec2};
@@ -157,7 +156,6 @@ struct Desktop {
     dialog: Option<Dialog>,
     settings_draft: dialogs::SettingsDraft,
     update_transport: Arc<dyn ReleaseTransport>,
-    update_verifier: Arc<dyn SignatureVerifier>,
     update_restart: Arc<dyn RestartRunner>,
     /// Starts the updated app. This one closes once it succeeds.
     relaunch: fn(&std::path::Path) -> std::io::Result<()>,
@@ -238,7 +236,6 @@ impl Desktop {
             dialog: None,
             settings_draft,
             update_transport: Arc::new(HttpReleaseTransport::default()),
-            update_verifier: Arc::new(default_release_verifier()),
             update_restart: Arc::new(OsRestartRunner),
             relaunch,
             exe_path_override: None,
@@ -276,14 +273,13 @@ impl Desktop {
         let version = offer.version.clone();
         let target = self.update_target;
         let transport = self.update_transport.clone();
-        let verifier = self.update_verifier.clone();
         let restart = self.update_restart.clone();
         let token = cleansync_api::CancellationToken::default();
         let cancel = token.clone();
         let progress = Arc::new(std::sync::Mutex::new(UpdateInstallProgress {
             phase: UpdateInstallPhase::Downloading,
             downloaded_bytes: 0,
-            total_bytes: offer.total_size().max(1),
+            total_bytes: offer.archive.size.max(1),
         }));
         let progress_bg = progress.clone();
         let ctx_bg = ctx.clone();
@@ -297,9 +293,7 @@ impl Desktop {
                     &consent,
                     target,
                     transport.as_ref(),
-                    verifier.as_ref(),
                     restart.as_ref(),
-                    None,
                     None,
                     &cancel,
                     |p| {

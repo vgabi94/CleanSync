@@ -6,11 +6,11 @@
 |---|---|---|
 | Two application binaries per target | **Pass** | `cleansync` (desktop) and `cleansync-cli` (CLI and MCP) |
 | Artifact version | **Pass** | `CleanSync 0.1.0-dev` (`target/release/cleansync.exe`, `target/release/cleansync-cli.exe`) |
-| Stripped LTO release size | **15.7 MB** desktop, **9.8 MB** CLI | `16,479,232` and `10,229,760` bytes |
+| Stripped LTO release size | **18.6 MB** desktop, **9.8 MB** CLI | `19,493,376` and `10,230,784` bytes |
 | Standalone CLI smoke (isolated dir, no `assets/` or repo) | **Pass** | `--version`, `--help`, `doctor --json` (creates `.usrdata` beside exe), `sync` (`.gitignore` protected), `verify` (`verified: true`) |
 | Standalone MCP stdio smoke (isolated dir) | **Pass** | `initialize`, `tools/list` (15 tools), `get_capabilities` (`access: "read_only"`), clean EOF shutdown with zero stderr/stdout noise |
 | Embedded icon, GPLv3 license & font notices | **Pass** | `icon_has_transparent_edges_and_all_windows_sizes`, `embedded_faces_cover_international_paths_and_notices`, `n36_about_dialog_and_embedded_licenses_work_from_empty_directory` |
-| Release manifest signing & rollback | **Pass** | `cleansync-api/tests/{updates,update_install}.rs`, `scenario_5_upgrade_and_rollback_preserve_state` |
+| Release checksum verification & rollback | **Pass** | `cleansync-api/tests/{updates,update_install}.rs`, `scenario_5_upgrade_and_rollback_preserve_state` |
 | README gallery & relative Markdown links | **Pass** | All 5 `docs/screenshots/*.png` recaptured from V2 release build and visually inspected for zero private data; 0 broken relative links across 8 docs |
 
 ## Section 1 & Section 10 Gate Results (Windows x64)
@@ -40,5 +40,5 @@
 ### Outstanding Release Blockers / Platform Gaps Before Public v1.0 Tag
 1. **Native Linux & macOS CI runs:** All tests, release builds, and standalone binary smoke checks have been verified on Windows x64; native Linux (`x86_64`) and macOS (`aarch64`/`x86_64`) CI validation and desktop window/picker smoke checks remain pending CI runner execution.
 2. **Untested hardware matrix:** Rotational HDD, SATA SSD, removable USB storage, mounted SMB/NFS network shares, cold-cache transfers, and FreeFileSync side-by-side benchmarks remain documented as untested in [`benchmarks/RESULTS.md`](../benchmarks/RESULTS.md).
-3. Confirm minimum supported OS versions, the official GitHub `owner/repo` release URL and the production release signing key/HSM before publishing live binaries.
-4. **Release files:** each platform needs `cleansync-<version>-<os>-<arch>` and `cleansync-cli-<version>-<os>-<arch>` (`.exe` on Windows). The updater offers nothing if either is missing. It looks for one `cleansync-release-manifest.json`, which describes a single platform, so releases for several platforms need a manifest per platform first. The project uses [GPL-3.0-or-later](../LICENSE).
+3. Confirm minimum supported OS versions, and create the GitHub repository. The updater reads releases from `vgabi94/CleanSync` (`DEFAULT_RELEASES_URL`). It cannot find updates until that repository exists and is public.
+4. **Release files:** set the version in `Cargo.toml`, then push the matching tag, such as `v1.0.0`. The [release workflow](../.github/workflows/release.yml) builds one archive per platform (`cleansync-<tag>-windows-x86_64.zip`, `cleansync-<tag>-linux-x86_64.tar.gz`, `cleansync-<tag>-macos-aarch64.tar.gz`) and one `SHA256SUMS.txt` that lists them all. Each archive holds both executables. The workflow has not run yet. Downloads are checked against `SHA256SUMS.txt` from the same release, so the updater trusts the GitHub account that publishes it. The project uses [GPL-3.0-or-later](../LICENSE).

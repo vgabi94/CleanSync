@@ -460,20 +460,21 @@ Run `cargo test --locked -p cleansync-api --test updates` and
 `cargo test --locked -p cleansync-gui reviewing`. The
 [update tests](../crates/cleansync-api/tests/updates.rs) run against an isolated
 local HTTP fixture server with zero external network access. They verify SemVer
-ordering, draft/prerelease filtering, OS/arch matching of the desktop and CLI
-assets, no offer when either file is missing, unsupported target detection, rate-limit and offline error handling, default-on desktop startup
+ordering, draft/prerelease filtering, OS/arch matching of the release archive,
+an error when `SHA256SUMS.txt` is missing, unsupported target detection, rate-limit and offline error handling, default-on desktop startup
 checks, explicit opt-out making zero requests, quiet offline startup, Frame 13
 manual inline status, Frame 17 `Not now` dismissal with zero downloads, and no
-CLI or MCP startup update checks.
+CLI or MCP startup update checks. A unit test limits downloads to HTTPS on
+GitHub hosts.
 
 ## N28 Verified release installation and rollback
 
 Run `cargo test --locked -p cleansync-api --test update_install` and
 `cargo test --locked -p cleansync-gui reviewing`. The
 [update install tests](../crates/cleansync-api/tests/update_install.rs) use
-local signed fixtures and injectable restart runners to verify anchored
-cryptographic manifest signatures, manifest expiry, consent version binding,
-BLAKE3 digest and byte-size checks, cancellation with zero staged residue,
+local release archives and injectable restart runners to verify SHA-256
+checksums, checksum lists without the archive, archives missing either
+executable, consent version binding, cancellation with zero staged residue,
 active-job and cross-process write-lock deferral, atomic staging of the desktop
 app and CLI, rollback of both when either fails to start, orphan `.update-bak`
 cleanup, Frame 18 progress UI, restart into the new app, and preservation of portable settings and profiles.
@@ -506,7 +507,7 @@ MCP stdio server, and portable storage:
 | Desktop GUI | `cleansync-gui/src/tests.rs`, `tests/{scanning,review}.rs` | Windows x64 | Headless AccessKit + visual checks |
 | CLI & unattended scheduling | `cleansync-cli/tests/{startup,inspection,comparison,planning,execution,profiles_workflow,unattended,e2e_scenarios}.rs` | Windows x64 | Closed stdin from unrelated CWD |
 | MCP stdio & policy | `cleansync-api/tests/mcp_policy.rs`, `cleansync-cli/tests/{startup,inspection,comparison,planning,execution,profiles_workflow,unattended,e2e_scenarios}.rs` | Windows x64 | All 15 Section 8 tools live-tested |
-| Updates & rollback | `cleansync-api/tests/{updates,update_install}.rs`, `cleansync-gui/src/tests/review.rs`, `cleansync-cli/tests/e2e_scenarios.rs` | Windows x64 | Local HTTP & signed fixtures |
+| Updates & rollback | `cleansync-api/tests/{updates,update_install}.rs`, `cleansync-gui/src/tests/review.rs`, `cleansync-cli/tests/e2e_scenarios.rs` | Windows x64 | Local HTTP & archive fixtures |
 
 ## N29 Performance benchmarks and advanced-mode parity
 

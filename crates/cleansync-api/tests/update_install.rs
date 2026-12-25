@@ -1,7 +1,10 @@
-//! N28 tests: signed release metadata verification, consent binding, busy-job
-//! deferral, cancellation, read-only install detection, staged replacement,
+//! N28 tests: checksum verification, consent binding, busy-job deferral,
+//! cancellation, read-only install detection, staged replacement,
 //! automatic rollback on failed restart, orphan cleanup, and preservation of
 //! portable settings and profiles.
+
+#[path = "support/release.rs"]
+mod release;
 
 use std::{
     collections::HashMap,
@@ -11,11 +14,10 @@ use std::{
 };
 
 use cleansync_api::{
-    ActiveJobRegistry, AnchoredKeyVerifier, CancellationToken, FolderPair, GitHubRelease,
-    InstallError, ManifestAsset, PlanStore, PortableState, Profile, ProfileStore, ReleaseAsset,
-    ReleaseOffer, ReleaseTarget, ReleaseTransport, RestartRunner, SyncMode, TransferTracker,
-    UpdateConsent, UpdateError, UpdateInstallPhase, cleanup_update_artifacts, cli_beside,
-    install_verified_release,
+    ActiveJobRegistry, CancellationToken, FolderPair, GitHubRelease, InstallError, PlanStore,
+    PortableState, Profile, ProfileStore, ReleaseTarget, ReleaseTransport, RestartRunner, SyncMode,
+    TransferTracker, UpdateConsent, UpdateError, UpdateInstallPhase, cleanup_update_artifacts,
+    cli_beside, install_verified_release,
 };
 
 struct MemoryTransport {
@@ -86,51 +88,18 @@ impl RestartRunner for MockRestart {
     }
 }
 
-fn test_verifier() -> AnchoredKeyVerifier {
-    AnchoredKeyVerifier {
-        key_id: "test-key-v1".into(),
-        key: [0x42; 32],
-    }
-}
-
-fn make_signed_fixture(
-    verifier: &AnchoredKeyVerifier,
-    version: &str,
-    target: ReleaseTarget,
-    payload: &[u8],
-    expires_at: i64,
-) -> (ReleaseOffer, Vec<u8>) {
-    let name = format!("cleansync-{version}-{}", target.expected_asset_suffix());
-    let cli_name = format!("cleansync-cli-{version}-{}", target.expected_asset_suffix());
-    let manifest_bytes = verifier.sign_payload_json(
-        version,
-        target,
-        ManifestAsset::new(&name, payload),
-        ManifestAsset::new(&cli_name, NEW_CLI),
-        1_700_000_000,
-        expires_at,
-    );
-    let offer = ReleaseOffer {
-        version: version.into(),
-        current_version: "1.0.0".into(),
-        release_notes_url: "https://example.invalid/notes".into(),
-        desktop: ReleaseAsset {
-            name,
-            url: "mem://asset".into(),
-            size: payload.len() as u64,
-        },
-        cli: ReleaseAsset {
-            name: cli_name,
-            url: "mem://cli".into(),
-            size: NEW_CLI.len() as u64,
-        },
-        manifest_url: Some("mem://manifest".into()),
-    };
-    (offer, manifest_bytes)
+fn files(offer: &cleansync_api::ReleaseOffer, archive: Vec<u8>) -> HashMap<String, Vec<u8>> {
+    HashMap::from([
+        (
+            offer.checksums_url.clone(),
+            release::checksums(&offer.archive.name, &archive),
+        ),
+        (offer.archive.url.clone(), archive),
+    ])
 }
 
 #[test]
-fn signed_install_succeeds_and_failed_restart_rolls_back_preserving_settings_and_profiles() {
+fn verified_install_succeeds_and_failed_restart_rolls_back_preserving_settings_and_profiles() {
     let dir = tempfile::tempdir().unwrap();
     let install_dir = dir.path().join("bin");
     let data_dir = dir.path().join("data");
@@ -166,17 +135,12 @@ fn signed_install_succeeds_and_failed_restart_rolls_back_preserving_settings_and
     let cli_path = cli_beside(&exe_path);
     fs::write(&cli_path, b"ORIGINAL-CLI").unwrap();
 
-    let verifier = test_verifier();
     let target = ReleaseTarget::current();
-    let (offer, manifest_bytes) =
-        make_signed_fixture(&verifier, "1.1.0", target, &new_bytes, 1_800_000_000);
+    let archive = release::release(target, &new_bytes, NEW_CLI);
+    let offer = release::offer(target, "1.1.0", &archive);
     let consent = UpdateConsent::to(&offer);
-    let mut files = HashMap::new();
-    files.insert("mem://manifest".into(), manifest_bytes);
-    files.insert("mem://asset".into(), new_bytes.clone());
-    files.insert("mem://cli".into(), NEW_CLI.to_vec());
     let transport = MemoryTransport {
-        files,
+        files: files(&offer, archive),
         cancel_on_download: None,
     };
 
@@ -198,10 +162,8 @@ fn signed_install_succeeds_and_failed_restart_rolls_back_preserving_settings_and
             &consent,
             target,
             &transport,
-            &verifier,
             &failing_restart,
             None,
-            Some(1_700_001_000),
             &cancel,
             |_| {},
         )
@@ -232,10 +194,8 @@ fn signed_install_succeeds_and_failed_restart_rolls_back_preserving_settings_and
         &consent,
         target,
         &transport,
-        &verifier,
         &ok_restart,
         None,
-        Some(1_700_001_000),
         &cancel,
         |p| {
             phases.push(p.phase);
@@ -247,7 +207,7 @@ fn signed_install_succeeds_and_failed_restart_rolls_back_preserving_settings_and
     assert_eq!(outcome.installed_version, "1.1.0");
     assert_eq!(fs::read(&exe_path).unwrap(), new_bytes);
     assert_eq!(fs::read(&cli_path).unwrap(), NEW_CLI);
-    assert!(downloaded.is_sorted(), "one total covers both downloads");
+    assert!(downloaded.is_sorted(), "progress never goes back");
     assert!(phases.contains(&UpdateInstallPhase::Downloading));
     assert!(phases.contains(&UpdateInstallPhase::Verifying));
     assert!(phases.contains(&UpdateInstallPhase::Staging));
@@ -272,7 +232,7 @@ fn signed_install_succeeds_and_failed_restart_rolls_back_preserving_settings_and
 }
 
 #[test]
-fn verification_rejects_bad_signatures_digests_expiry_consent_cancellation_and_busy_jobs() {
+fn verification_rejects_bad_checksums_archives_consent_cancellation_and_busy_jobs() {
     let dir = tempfile::tempdir().unwrap();
     let install_dir = dir.path().join("bin");
     let data_dir = dir.path().join("data");
@@ -283,194 +243,125 @@ fn verification_rejects_bad_signatures_digests_expiry_consent_cancellation_and_b
     let new_bytes = b"NEW-VERIFIED-EXE-PAYLOAD".to_vec();
     fs::write(&exe_path, &old_bytes).unwrap();
 
-    let verifier = test_verifier();
     let target = ReleaseTarget::current();
-    let (offer, good_manifest) =
-        make_signed_fixture(&verifier, "1.2.0", target, &new_bytes, 1_800_000_000);
+    let archive = release::release(target, &new_bytes, NEW_CLI);
+    let offer = release::offer(target, "1.2.0", &archive);
+    let good = files(&offer, archive.clone());
     let consent = UpdateConsent::to(&offer);
-    let ok_restart = MockRestart {
+    let restart = MockRestart {
         should_fail: AtomicBool::new(false),
         cli_only: false,
         expected_bytes: new_bytes.clone(),
     };
-    let cancel = CancellationToken::default();
-
-    // 1. Invalid signature (wrong signing key).
-    let wrong_verifier = AnchoredKeyVerifier {
-        key_id: "test-key-v1".into(),
-        key: [0x99; 32],
-    };
-    let mut files = HashMap::new();
-    files.insert("mem://manifest".into(), good_manifest.clone());
-    files.insert("mem://asset".into(), new_bytes.clone());
-    files.insert("mem://cli".into(), NEW_CLI.to_vec());
-    let transport = MemoryTransport {
-        files: files.clone(),
-        cancel_on_download: None,
-    };
-    assert!(matches!(
+    let install = |files: HashMap<String, Vec<u8>>,
+                   consent: &UpdateConsent,
+                   registry: Option<&ActiveJobRegistry>,
+                   cancel_on_download: Option<CancellationToken>| {
+        let cancel = cancel_on_download.clone().unwrap_or_default();
         install_verified_release(
             &data_dir,
             &exe_path,
             &offer,
-            &consent,
-            target,
-            &transport,
-            &wrong_verifier,
-            &ok_restart,
-            None,
-            Some(1_700_001_000),
-            &cancel,
-            |_| {},
-        ),
-        Err(InstallError::InvalidSignature(_))
-    ));
-
-    // 2. Digest mismatch (corrupted download of same byte length).
-    let mut corrupted = new_bytes.clone();
-    corrupted[0] ^= 0xff;
-    let mut bad_files = files.clone();
-    bad_files.insert("mem://asset".into(), corrupted);
-    let bad_transport = MemoryTransport {
-        files: bad_files,
-        cancel_on_download: None,
-    };
-    assert!(matches!(
-        install_verified_release(
-            &data_dir,
-            &exe_path,
-            &offer,
-            &consent,
-            target,
-            &bad_transport,
-            &verifier,
-            &ok_restart,
-            None,
-            Some(1_700_001_000),
-            &cancel,
-            |_| {},
-        ),
-        Err(InstallError::DigestMismatch { .. })
-    ));
-
-    // A bad CLI download stops the update as well.
-    let mut bad_files = files.clone();
-    bad_files.insert("mem://cli".into(), b"SHORT".to_vec());
-    assert!(matches!(
-        install_verified_release(
-            &data_dir,
-            &exe_path,
-            &offer,
-            &consent,
+            consent,
             target,
             &MemoryTransport {
-                files: bad_files,
-                cancel_on_download: None,
+                files,
+                cancel_on_download,
             },
-            &verifier,
-            &ok_restart,
-            None,
-            Some(1_700_001_000),
+            &restart,
+            registry,
             &cancel,
             |_| {},
-        ),
-        Err(InstallError::SizeMismatch { .. })
+        )
+    };
+
+    // 1. A damaged download of the same length.
+    let mut bad = good.clone();
+    bad.get_mut("mem://archive").unwrap()[0] ^= 0xff;
+    assert!(matches!(
+        install(bad, &consent, None, None),
+        Err(InstallError::ChecksumMismatch { .. })
     ));
 
-    // 3. Expired manifest.
-    assert!(matches!(
-        install_verified_release(
-            &data_dir,
-            &exe_path,
-            &offer,
-            &consent,
+    // 2. No checksum for this archive, or one that is not a SHA-256.
+    let name = &offer.archive.name;
+    for list in [
+        String::new(),
+        format!("{}  other.zip", "a".repeat(64)),
+        format!("abc  {name}"),
+        format!("{}  {name}", "z".repeat(64)),
+    ] {
+        let mut bad = good.clone();
+        bad.insert("mem://checksums".into(), list.into_bytes());
+        assert!(matches!(
+            install(bad, &consent, None, None),
+            Err(InstallError::ChecksumMissing(n)) if n == *name
+        ));
+    }
+
+    // 3. A correct checksum, but not both executables at their exact paths.
+    let extension = if cfg!(windows) { ".exe" } else { "" };
+    let desktop = format!("cleansync/cleansync{extension}");
+    let cli = format!("cleansync/cleansync-cli{extension}");
+    let outside = format!("cleansync/../cleansync-cli{extension}");
+    for bad in [
+        b"not an archive".to_vec(),
+        release::archive(target, &[(&desktop, &new_bytes)]),
+        release::archive(target, &[(&cli, NEW_CLI)]),
+        release::archive(target, &[(&desktop, &new_bytes), (&cli, b"")]),
+        release::archive(
             target,
-            &transport,
-            &verifier,
-            &ok_restart,
-            None,
-            Some(1_900_000_000),
-            &cancel,
-            |_| {},
+            &[(&desktop, &new_bytes), ("other/cleansync-cli", NEW_CLI)],
         ),
-        Err(InstallError::ExpiredManifest)
-    ));
+    ] {
+        assert!(matches!(
+            install(files(&offer, bad), &consent, None, None),
+            Err(InstallError::BadArchive(_))
+        ));
+    }
+    if cfg!(windows) {
+        // The tar writer refuses to create such a path in the first place.
+        let bad = release::archive(target, &[(&desktop, &new_bytes), (&outside, NEW_CLI)]);
+        assert!(matches!(
+            install(files(&offer, bad), &consent, None, None),
+            Err(InstallError::BadArchive(_))
+        ));
+    }
 
     // 4. Consent mismatch (user consented to 1.1.0, offer is 1.2.0).
-    let stale_consent = UpdateConsent {
+    let stale = UpdateConsent {
         version: "1.1.0".into(),
         ..consent.clone()
     };
     assert!(matches!(
-        install_verified_release(
-            &data_dir,
-            &exe_path,
-            &offer,
-            &stale_consent,
-            target,
-            &transport,
-            &verifier,
-            &ok_restart,
-            None,
-            Some(1_700_001_000),
-            &cancel,
-            |_| {},
-        ),
+        install(good.clone(), &stale, None, None),
         Err(InstallError::ConsentMismatch { .. })
     ));
 
     // 5. Cancellation during download leaves executable untouched and no staged residue.
-    let mid_cancel = CancellationToken::default();
-    let cancelling_transport = MemoryTransport {
-        files: files.clone(),
-        cancel_on_download: Some(mid_cancel.clone()),
-    };
     assert!(matches!(
-        install_verified_release(
-            &data_dir,
-            &exe_path,
-            &offer,
+        install(
+            good.clone(),
             &consent,
-            target,
-            &cancelling_transport,
-            &verifier,
-            &ok_restart,
             None,
-            Some(1_700_001_000),
-            &mid_cancel,
-            |_| {},
+            Some(CancellationToken::default())
         ),
         Err(InstallError::Cancelled)
     ));
 
     // 6. Busy job deferral (both ActiveJobRegistry and cross-process write lock).
     let registry = ActiveJobRegistry::default();
-    let snap = TransferTracker::new("job_busy".into(), 1, 0, 100, 0).snapshot(0);
     registry.register(
         "job_busy".into(),
         "plan_1".into(),
         100,
-        cancel.clone(),
-        snap,
+        CancellationToken::default(),
+        TransferTracker::new("job_busy".into(), 1, 0, 100, 0).snapshot(0),
     );
     assert!(matches!(
-        install_verified_release(
-            &data_dir,
-            &exe_path,
-            &offer,
-            &consent,
-            target,
-            &transport,
-            &verifier,
-            &ok_restart,
-            Some(&registry),
-            Some(1_700_001_000),
-            &cancel,
-            |_| {},
-        ),
+        install(good.clone(), &consent, Some(&registry), None),
         Err(InstallError::BusyJob(_))
     ));
-    registry.remove("job_busy");
 
     // Cross-process write lock in data_dir/locks/ also defers update!
     let store = PlanStore::open(&data_dir).unwrap();
@@ -478,7 +369,7 @@ fn verification_rejects_bad_signatures_digests_expiry_consent_cancellation_and_b
     let dst = dir.path().join("dst");
     fs::create_dir_all(&src).unwrap();
     fs::create_dir_all(&dst).unwrap();
-    let _write_lock = store
+    let write_lock = store
         .acquire_write_lock(&Profile {
             name: "busy".into(),
             folders: vec![FolderPair::new(&src, &dst)],
@@ -491,25 +382,17 @@ fn verification_rejects_bad_signatures_digests_expiry_consent_cancellation_and_b
         })
         .unwrap();
     assert!(matches!(
-        install_verified_release(
-            &data_dir,
-            &exe_path,
-            &offer,
-            &consent,
-            target,
-            &transport,
-            &verifier,
-            &ok_restart,
-            None,
-            Some(1_700_001_000),
-            &cancel,
-            |_| {},
-        ),
+        install(good.clone(), &consent, None, None),
         Err(InstallError::BusyJob(_))
     ));
-    drop(_write_lock);
+    drop(write_lock);
 
     // Original binary was never modified by any rejected install!
     assert_eq!(fs::read(&exe_path).unwrap(), old_bytes);
     assert_eq!(fs::read_dir(&install_dir).unwrap().count(), 1);
+
+    // The same release installs once nothing is wrong, adding the missing CLI.
+    install(good, &consent, None, None).unwrap();
+    assert_eq!(fs::read(&exe_path).unwrap(), new_bytes);
+    assert_eq!(fs::read(cli_beside(&exe_path)).unwrap(), NEW_CLI);
 }

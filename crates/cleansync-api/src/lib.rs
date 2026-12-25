@@ -44,15 +44,14 @@ pub use progress::{
 };
 pub use run_log::run_log_path;
 pub use update_install::{
-    AnchoredKeyVerifier, InstallError, InstallOutcome, ManifestAsset, OsRestartRunner,
-    ReleaseManifest, RestartRunner, SignatureVerifier, SignedManifest, UPDATE_STAGING_PREFIX,
+    InstallError, InstallOutcome, OsRestartRunner, RestartRunner, UPDATE_STAGING_PREFIX,
     UpdateConsent, UpdateInstallPhase, UpdateInstallProgress, cleanup_update_artifacts, cli_beside,
-    default_release_verifier, install_verified_release,
+    install_verified_release,
 };
 pub use updates::{
-    DEFAULT_RELEASES_URL, GitHubAsset, GitHubRelease, HttpReleaseTransport, ReleaseAsset,
-    ReleaseOffer, ReleaseTarget, ReleaseTransport, SemVer, UpdateCheckOutcome, UpdateError,
-    check_for_updates,
+    CHECKSUMS_NAME, DEFAULT_RELEASES_URL, GitHubAsset, GitHubRelease, HttpReleaseTransport,
+    ReleaseAsset, ReleaseOffer, ReleaseTarget, ReleaseTransport, SemVer, UpdateCheckOutcome,
+    UpdateError, check_for_updates,
 };
 
 /// Wire format version, independent of the settings file and app release.

@@ -1,175 +1,37 @@
-//! Verified release installation: signed manifest verification, consent binding,
-//! busy-job deferral, staged replacement of the desktop app and CLI together,
-//! restart health check, automatic rollback, and orphan artifact cleanup.
+//! Verified release installation: checksum verification, consent binding, busy-job
+//! deferral, staged replacement of the desktop app and CLI together, restart
+//! health check, automatic rollback, and orphan artifact cleanup.
 
 use std::{
     fs::{self, File},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::Command,
 };
 
-use serde::{Deserialize, Serialize};
+use flate2::read::GzDecoder;
+use sha2::{Digest, Sha256};
 
 use crate::{
-    ActiveJobRegistry, CancellationToken, ReleaseAsset, ReleaseOffer, ReleaseTarget,
+    ActiveJobRegistry, CHECKSUMS_NAME, CancellationToken, ReleaseOffer, ReleaseTarget,
     ReleaseTransport, UpdateError, cli_process::stop_running, plan_store::now_unix_s,
 };
 
 pub const UPDATE_STAGING_PREFIX: &str = ".cleansync-update-";
 
-/// Version 1 described a single executable.
-const MANIFEST_VERSION: u8 = 2;
+/// Top folder inside each release archive.
+const ARCHIVE_ROOT: &str = "cleansync";
+const MAX_EXE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Where the CLI lives: beside the desktop app, under its fixed name.
 pub fn cli_beside(desktop_exe: &Path) -> PathBuf {
     desktop_exe.with_file_name(format!("cleansync-cli{}", std::env::consts::EXE_SUFFIX))
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManifestAsset {
-    pub name: String,
-    pub size_bytes: u64,
-    pub blake3_hex: String,
-}
-
-impl ManifestAsset {
-    pub fn new(name: &str, payload: &[u8]) -> Self {
-        Self {
-            name: name.to_owned(),
-            size_bytes: payload.len() as u64,
-            blake3_hex: blake3::hash(payload).to_hex().to_string(),
-        }
-    }
-}
-
-/// One signature covers both files, so they cannot be mixed between releases.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReleaseManifest {
-    pub schema_version: u8,
-    pub version: String,
-    pub target: String,
-    pub desktop: ManifestAsset,
-    pub cli: ManifestAsset,
-    pub published_at_unix_s: i64,
-    pub expires_at_unix_s: i64,
-    pub key_id: String,
-}
-
-impl ReleaseManifest {
-    /// Deterministic canonical representation covered by the release signature.
-    pub fn canonical_bytes(&self) -> Vec<u8> {
-        let mut text = format!(
-            "cleansync-release-v{}\nversion={}\ntarget={}\n",
-            self.schema_version, self.version, self.target
-        );
-        for (role, asset) in [("desktop", &self.desktop), ("cli", &self.cli)] {
-            text += &format!(
-                "{role}={}\nsize={}\nblake3={}\n",
-                asset.name, asset.size_bytes, asset.blake3_hex
-            );
-        }
-        text += &format!(
-            "published={}\nexpires={}\nkey_id={}\n",
-            self.published_at_unix_s, self.expires_at_unix_s, self.key_id
-        );
-        text.into_bytes()
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SignedManifest {
-    pub manifest: ReleaseManifest,
-    pub signature: String,
-}
-
-pub trait SignatureVerifier: Send + Sync {
-    fn verify(&self, manifest: &ReleaseManifest, signature_hex: &str) -> Result<(), InstallError>;
-}
-
-/// Anchored keyed-BLAKE3 verifier with constant-time comparison for signed
-/// release manifests and local fixture testing.
-#[derive(Clone, Debug)]
-pub struct AnchoredKeyVerifier {
-    pub key_id: String,
-    pub key: [u8; 32],
-}
-
-impl AnchoredKeyVerifier {
-    pub fn sign(&self, manifest: &ReleaseManifest) -> SignedManifest {
-        let mac = blake3::keyed_hash(&self.key, &manifest.canonical_bytes());
-        SignedManifest {
-            manifest: manifest.clone(),
-            signature: mac.to_hex().to_string(),
-        }
-    }
-
-    /// Sign both files into a serialized `SignedManifest` JSON document.
-    pub fn sign_payload_json(
-        &self,
-        version: &str,
-        target: ReleaseTarget,
-        desktop: ManifestAsset,
-        cli: ManifestAsset,
-        published_at_unix_s: i64,
-        expires_at_unix_s: i64,
-    ) -> Vec<u8> {
-        let manifest = ReleaseManifest {
-            schema_version: MANIFEST_VERSION,
-            version: version.to_owned(),
-            target: target.slug(),
-            desktop,
-            cli,
-            published_at_unix_s,
-            expires_at_unix_s,
-            key_id: self.key_id.clone(),
-        };
-        serde_json::to_vec(&self.sign(&manifest)).expect("manifest JSON serialization")
-    }
-}
-
-impl SignatureVerifier for AnchoredKeyVerifier {
-    fn verify(&self, manifest: &ReleaseManifest, signature_hex: &str) -> Result<(), InstallError> {
-        if manifest.key_id != self.key_id {
-            return Err(InstallError::InvalidSignature(format!(
-                "unexpected signing key id '{}'",
-                manifest.key_id
-            )));
-        }
-        let expected = blake3::keyed_hash(&self.key, &manifest.canonical_bytes());
-        let expected_hex = expected.to_hex();
-        let a = expected_hex.as_bytes();
-        let b = signature_hex.trim().as_bytes();
-        let mut diff = a.len() ^ b.len();
-        for (&x, &y) in a.iter().zip(b.iter()) {
-            diff |= (x ^ y) as usize;
-        }
-        if diff != 0 {
-            return Err(InstallError::InvalidSignature(
-                "release manifest signature verification failed".into(),
-            ));
-        }
-        Ok(())
-    }
-}
-
-/// Default release verifier anchored in the build (replaced with official
-/// release signing keys during live release publishing).
-pub fn default_release_verifier() -> AnchoredKeyVerifier {
-    AnchoredKeyVerifier {
-        key_id: "cleansync-dev-v1".into(),
-        key: *blake3::hash(b"cleansync-dev-release-signing-anchor-v1").as_bytes(),
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UpdateConsent {
     pub version: String,
-    pub desktop_asset: String,
-    pub cli_asset: String,
+    pub archive: String,
 }
 
 impl UpdateConsent {
@@ -177,8 +39,7 @@ impl UpdateConsent {
     pub fn to(offer: &ReleaseOffer) -> Self {
         Self {
             version: offer.version.clone(),
-            desktop_asset: offer.desktop.name.clone(),
-            cli_asset: offer.cli.name.clone(),
+            archive: offer.archive.name.clone(),
         }
     }
 }
@@ -205,21 +66,14 @@ pub enum InstallError {
         expected: String,
         actual: String,
     },
-    MissingManifest,
-    InvalidSignature(String),
-    ExpiredManifest,
-    TargetMismatch {
+    /// The checksum list does not mention the archive.
+    ChecksumMissing(String),
+    ChecksumMismatch {
         expected: String,
         actual: String,
     },
-    DigestMismatch {
-        expected: String,
-        actual: String,
-    },
-    SizeMismatch {
-        expected: u64,
-        actual: u64,
-    },
+    /// The archive cannot be read or does not hold both executables.
+    BadArchive(String),
     ReadOnlyInstall(String),
     Transport(UpdateError),
     /// A running command could not be stopped. Nothing was replaced.
@@ -241,29 +95,14 @@ impl std::fmt::Display for InstallError {
                 f,
                 "Release changed from consented {expected} to {actual}; confirmation required again."
             ),
-            Self::MissingManifest => {
-                write!(f, "Release is missing signed verification metadata.")
+            Self::ChecksumMissing(name) => {
+                write!(f, "{CHECKSUMS_NAME} has no checksum for {name}.")
             }
-            Self::InvalidSignature(m) => write!(f, "Release signature invalid: {m}"),
-            Self::ExpiredManifest => write!(f, "Release metadata has expired."),
-            Self::TargetMismatch { expected, actual } => {
-                write!(
-                    f,
-                    "Release target mismatch (expected {expected}, got {actual})."
-                )
-            }
-            Self::DigestMismatch { .. } => {
-                write!(
-                    f,
-                    "Downloaded file failed cryptographic digest verification."
-                )
-            }
-            Self::SizeMismatch { expected, actual } => {
-                write!(
-                    f,
-                    "Downloaded size mismatch (expected {expected} B, got {actual} B)."
-                )
-            }
+            Self::ChecksumMismatch { .. } => write!(
+                f,
+                "The download does not match its checksum in {CHECKSUMS_NAME}. Nothing was replaced."
+            ),
+            Self::BadArchive(m) => write!(f, "The release archive cannot be used: {m}."),
             Self::ReadOnlyInstall(m) => write!(
                 f,
                 "Install folder is read-only ({m}). Download the new version manually."
@@ -485,6 +324,73 @@ fn roll_back(placed: &[&Swap], cause: InstallError) -> InstallError {
     }
 }
 
+/// Find one file's hash in `sha256sum` output.
+fn find_checksum(list: &str, name: &str) -> Option<String> {
+    list.lines().find_map(|line| {
+        let (hash, file) = line.trim().split_once(char::is_whitespace)?;
+        let file = file.trim_start();
+        let file = file.strip_prefix('*').unwrap_or(file);
+        let file = file.strip_prefix("./").unwrap_or(file);
+        (file == name && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| hash.to_ascii_lowercase())
+    })
+}
+
+/// Read both executables from a release archive. Only their two exact paths are
+/// read, so nothing else in the archive can reach the disk.
+fn unpack(archive: &[u8], target: ReleaseTarget) -> Result<(Vec<u8>, Vec<u8>), InstallError> {
+    let bad = |e: &dyn std::fmt::Display| InstallError::BadArchive(e.to_string());
+    let extension = if target.os == "windows" { ".exe" } else { "" };
+    let names =
+        ["cleansync", "cleansync-cli"].map(|name| format!("{ARCHIVE_ROOT}/{name}{extension}"));
+    let mut found = [None, None];
+    let mut take = |path: &str, reader: &mut dyn Read| -> Result<(), InstallError> {
+        let path = path.replace('\\', "/");
+        let path = path.strip_prefix("./").unwrap_or(&path);
+        let Some(index) = names.iter().position(|n| n == path) else {
+            return Ok(());
+        };
+        let mut data = Vec::new();
+        reader
+            .take(MAX_EXE_BYTES + 1)
+            .read_to_end(&mut data)
+            .map_err(|e| bad(&e))?;
+        if data.is_empty() || data.len() as u64 > MAX_EXE_BYTES {
+            return Err(bad(&format!("{path} has an unexpected size")));
+        }
+        found[index] = Some(data);
+        Ok(())
+    };
+    if target.os == "windows" {
+        let mut zip = zip::ZipArchive::new(io::Cursor::new(archive)).map_err(|e| bad(&e))?;
+        for index in 0..zip.len() {
+            let mut entry = zip.by_index(index).map_err(|e| bad(&e))?;
+            if entry.is_file() {
+                let path = entry.name().map_err(|e| bad(&e))?.into_owned();
+                take(&path, &mut entry)?;
+            }
+        }
+    } else {
+        let mut tar = tar::Archive::new(GzDecoder::new(archive));
+        for entry in tar.entries().map_err(|e| bad(&e))? {
+            let mut entry = entry.map_err(|e| bad(&e))?;
+            if entry.header().entry_type().is_file() {
+                let path = entry
+                    .path()
+                    .map_err(|e| bad(&e))?
+                    .to_string_lossy()
+                    .into_owned();
+                take(&path, &mut entry)?;
+            }
+        }
+    }
+    match found {
+        [Some(desktop), Some(cli)] => Ok((desktop, cli)),
+        [None, _] => Err(bad(&format!("{} is missing", names[0]))),
+        [_, None] => Err(bad(&format!("{} is missing", names[1]))),
+    }
+}
+
 fn transport_error(e: UpdateError) -> InstallError {
     match e {
         UpdateError::Cancelled => InstallError::Cancelled,
@@ -494,13 +400,12 @@ fn transport_error(e: UpdateError) -> InstallError {
 
 /// Execute the complete verified release install pipeline:
 /// 1. Defer if any local or cross-process sync job is active.
-/// 2. Check consent binding against the offered version & files.
-/// 3. Download and verify the signed manifest (signature, expiry, version, target).
-/// 4. Download the desktop app and CLI with progress & cancellation support.
-/// 5. Verify exact byte lengths and BLAKE3 digests.
-/// 6. Stage both beside the current executable (detecting read-only install directories).
-/// 7. Stop CLI commands and MCP servers running from this folder.
-/// 8. Swap both with backups and check that both start; roll both back on failure.
+/// 2. Check consent binding against the offered version & archive.
+/// 3. Download the checksum list, then the archive with progress & cancellation.
+/// 4. Verify the archive's SHA-256 and read both executables from it.
+/// 5. Stage both beside the current executable (detecting read-only install directories).
+/// 6. Stop CLI commands and MCP servers running from this folder.
+/// 7. Swap both with backups and check that both start; roll both back on failure.
 #[allow(clippy::too_many_arguments)]
 pub fn install_verified_release(
     data_dir: &Path,
@@ -509,10 +414,8 @@ pub fn install_verified_release(
     consent: &UpdateConsent,
     target: ReleaseTarget,
     transport: &dyn ReleaseTransport,
-    verifier: &dyn SignatureVerifier,
     restart: &dyn RestartRunner,
     registry: Option<&ActiveJobRegistry>,
-    now_s: Option<i64>,
     cancel: &CancellationToken,
     mut on_progress: impl FnMut(UpdateInstallProgress),
 ) -> Result<InstallOutcome, InstallError> {
@@ -528,105 +431,48 @@ pub fn install_verified_release(
         });
     }
 
-    let manifest_url = offer
-        .manifest_url
-        .as_deref()
-        .ok_or(InstallError::MissingManifest)?;
-
+    let mut total_bytes = offer.archive.size.max(1);
     on_progress(UpdateInstallProgress {
         phase: UpdateInstallPhase::Downloading,
         downloaded_bytes: 0,
-        total_bytes: offer.total_size().max(1),
+        total_bytes,
     });
 
-    // Fetch and verify signed manifest before downloading either file.
-    let manifest_bytes = transport
-        .download_bytes(manifest_url, cancel, &mut |_, _| {})
+    // Fetch the checksum first, so there is no download without one.
+    let checksums = transport
+        .download_bytes(&offer.checksums_url, cancel, &mut |_, _| {})
         .map_err(transport_error)?;
-    let signed: SignedManifest = serde_json::from_slice(&manifest_bytes).map_err(|e| {
-        InstallError::InvalidSignature(format!("malformed signed manifest JSON: {e}"))
-    })?;
-    verifier.verify(&signed.manifest, &signed.signature)?;
-    let manifest = signed.manifest;
-    if manifest.schema_version != MANIFEST_VERSION {
-        return Err(InstallError::InvalidSignature(format!(
-            "unsupported manifest version {}",
-            manifest.schema_version
-        )));
+    let expected = find_checksum(&String::from_utf8_lossy(&checksums), &offer.archive.name)
+        .ok_or_else(|| InstallError::ChecksumMissing(offer.archive.name.clone()))?;
+    let archive = transport
+        .download_bytes(&offer.archive.url, cancel, &mut |bytes, total| {
+            total_bytes = total.unwrap_or(total_bytes).max(bytes).max(1);
+            on_progress(UpdateInstallProgress {
+                phase: UpdateInstallPhase::Downloading,
+                downloaded_bytes: bytes,
+                total_bytes,
+            });
+        })
+        .map_err(transport_error)?;
+    if cancel.is_cancelled() {
+        return Err(InstallError::Cancelled);
     }
 
-    let now = now_s.unwrap_or_else(now_unix_s);
-    if now >= manifest.expires_at_unix_s {
-        return Err(InstallError::ExpiredManifest);
+    // Verify the archive BEFORE reading it or touching the install directory!
+    let total_bytes = (archive.len() as u64).max(1);
+    on_progress(UpdateInstallProgress {
+        phase: UpdateInstallPhase::Verifying,
+        downloaded_bytes: total_bytes,
+        total_bytes,
+    });
+    let actual: String = Sha256::digest(&archive)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if actual != expected {
+        return Err(InstallError::ChecksumMismatch { expected, actual });
     }
-    if manifest.version != consent.version {
-        return Err(InstallError::ConsentMismatch {
-            expected: consent.version.clone(),
-            actual: manifest.version,
-        });
-    }
-    if manifest.target != target.slug() {
-        return Err(InstallError::TargetMismatch {
-            expected: target.slug(),
-            actual: manifest.target,
-        });
-    }
-    for (signed, offered) in [
-        (&manifest.desktop, &offer.desktop),
-        (&manifest.cli, &offer.cli),
-    ] {
-        if signed.name != offered.name {
-            return Err(InstallError::TargetMismatch {
-                expected: offered.name.clone(),
-                actual: signed.name.clone(),
-            });
-        }
-    }
-
-    // Download both under one progress total. Check each against the manifest
-    // BEFORE touching the install directory!
-    let total_bytes = manifest
-        .desktop
-        .size_bytes
-        .saturating_add(manifest.cli.size_bytes)
-        .max(1);
-    let mut done = 0;
-    let mut fetch = |asset: &ReleaseAsset, signed: &ManifestAsset| {
-        let payload = transport
-            .download_bytes(&asset.url, cancel, &mut |bytes, _| {
-                on_progress(UpdateInstallProgress {
-                    phase: UpdateInstallPhase::Downloading,
-                    downloaded_bytes: done + bytes,
-                    total_bytes,
-                });
-            })
-            .map_err(transport_error)?;
-        if cancel.is_cancelled() {
-            return Err(InstallError::Cancelled);
-        }
-        done += payload.len() as u64;
-        on_progress(UpdateInstallProgress {
-            phase: UpdateInstallPhase::Verifying,
-            downloaded_bytes: done,
-            total_bytes,
-        });
-        if payload.len() as u64 != signed.size_bytes {
-            return Err(InstallError::SizeMismatch {
-                expected: signed.size_bytes,
-                actual: payload.len() as u64,
-            });
-        }
-        let actual = blake3::hash(&payload).to_hex().to_string();
-        if !actual.eq_ignore_ascii_case(&signed.blake3_hex) {
-            return Err(InstallError::DigestMismatch {
-                expected: signed.blake3_hex.clone(),
-                actual,
-            });
-        }
-        Ok(payload)
-    };
-    let desktop_payload = fetch(&offer.desktop, &manifest.desktop)?;
-    let cli_payload = fetch(&offer.cli, &manifest.cli)?;
+    let (desktop_payload, cli_payload) = unpack(&archive, target)?;
 
     on_progress(UpdateInstallProgress {
         phase: UpdateInstallPhase::Staging,
@@ -641,7 +487,7 @@ pub fn install_verified_release(
             "the desktop app is using the CLI's file name".into(),
         ));
     }
-    let tag = format!("{}-{}-{now}", manifest.version, std::process::id());
+    let tag = format!("{}-{}-{}", offer.version, std::process::id(), now_unix_s());
     let swaps = [
         Swap::stage(&cli_path, &cli_payload, &tag)?,
         Swap::stage(exe_path, &desktop_payload, &tag)?,
@@ -671,7 +517,7 @@ pub fn install_verified_release(
         total_bytes,
     });
     for swap in &swaps {
-        if let Err(reason) = restart.verify_and_restart(&swap.exe, &manifest.version) {
+        if let Err(reason) = restart.verify_and_restart(&swap.exe, &offer.version) {
             return Err(roll_back(
                 &placed,
                 InstallError::RestartFailedRolledBack { reason },
@@ -680,7 +526,7 @@ pub fn install_verified_release(
     }
 
     Ok(InstallOutcome {
-        installed_version: manifest.version,
+        installed_version: offer.version.clone(),
         exe_path: exe_path.to_path_buf(),
         backup_paths: swaps
             .iter()

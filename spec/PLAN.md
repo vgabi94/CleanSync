@@ -171,9 +171,9 @@ Treat sizes below as initial design targets in egui logical points. Measure the 
 - When disabled, make no startup update request and show no update dialog. A manual check displays progress, up-to-date status, errors or a newer version inline in Settings. Include release notes and an explicit Install and restart action. Keep manual progress inline when disabled. Manual checks never change the preference.
 - Use the official repository configured at build time and the [GitHub latest release endpoint](https://docs.github.com/en/rest/releases/releases#get-the-latest-release). Compare semantic versions, ignoring drafts, prereleases, equal versions and downgrades. Match the exact OS, architecture and packaging target. The mock versions and download size are examples.
 - Show installed and offered versions, a GitHub release notes link, Not now and Install and restart. Dismissal leaves the binary untouched. Only download the binary after consent. Download and replace the desktop app and the CLI together. State before consent that running CLI commands and AI connections will be stopped. Show progress and allow cancellation before replacement (frame 18). Defer installation while any instance has active jobs. After verification, stop CLI processes started from the installation folder. Replace nothing if one cannot be stopped. Recheck consent if the target version changes.
-- Publish signed metadata binding version, target, size and digest to each asset. Use a maintained verifier with trust anchored in the shipped app. Verify metadata and the staged file before running or replacing anything. Reject missing or invalid signatures and mismatched payloads. Follow [TUF update security guidance](https://theupdateframework.io/docs/security/).
+- Publish one archive per platform holding both executables, and one `SHA256SUMS.txt` listing every archive, in the same GitHub release. Download only over HTTPS from GitHub hosts. Verify the archive checksum before unpacking, and extract only the two expected executables. Reject a missing or mismatched checksum and an incomplete archive. This trusts the GitHub account that publishes the release. There is no separate signature.
 - Stage next to the executable, preserve executable permissions, portable settings, profiles and history, and coordinate exclusive replacement across processes. On Windows use a temporary helper copy that waits for process exit. Restart the GUI only after successful replacement. Restore both previous binaries if either fails to start. Clean up temporary files after a successful launch. No installed service or permanent helper. For read-only locations leave the installation intact and offer the official release page.
-- Test with local release fixtures, including disabled startup with zero requests, manual checks with no dialog, offline and rate-limited checks, decline, cancellation, incompatible builds, invalid signatures, locked files, active sync, restart failure and successful upgrades on all supported platforms.
+- Test with local release fixtures, including disabled startup with zero requests, manual checks with no dialog, offline and rate-limited checks, decline, cancellation, incompatible builds, wrong checksums, locked files, active sync, restart failure and successful upgrades on all supported platforms.
 
 ## 4. Git ignore behavior
 
@@ -475,7 +475,7 @@ Build tests alongside each feature, starting at N01. Use Rust unit tests for dec
 | Desktop GUI | Drive real egui interactions with click and keyboard input against fixture state. Cover all tabs, collapsible trees, profiles, per-run exclusions, dialogs, destructive confirmation, conflict resolution, transfer controls, settings, log icons and the seven-day boundary. Check focus, accessibility, light and dark themes, resizing and DPI. Test native dialogs and window behavior on each OS. |
 | CLI | Run the compiled executable as a subprocess. Cover every command group, help, schema, invalid options, JSON and JSONL, stderr separation, timeouts, pagination, exit codes, non-interactive approval failure and external scheduling with stdin closed. |
 | MCP | Use a real stdio client for initialization, discovery and every tool in section 8. Validate schemas, default read-only behavior, permission changes, pagination, invalid arguments, job cancellation and disconnect. Verify denied requests leave files and policy untouched. |
-| Updates and packaging | Use local signed fixtures to test opt-out with zero requests, manual checks, no update available, malformed manifests, platform mismatch, invalid signatures, interrupted download, busy jobs, rollback and relaunch with existing user data. Smoke-test packaged binaries without build tools or installed fonts. |
+| Updates and packaging | Use local release archives to test opt-out with zero requests, manual checks, no update available, missing or wrong checksums, incomplete archives, platform mismatch, interrupted download, busy jobs, rollback and relaunch with existing user data. Smoke-test packaged binaries without build tools or installed fonts. |
 
 #### End-to-end reference scenarios
 
@@ -483,7 +483,7 @@ Build tests alongside each feature, starting at N01. Use Rust unit tests for dec
 2. **Interface parity.** Restore identical fixtures for GUI, CLI and MCP with equivalent permissions. Compare normalized plans and final manifests for each mode, excluding volatile IDs and timestamps. Include a protected destination-only subtree, a changed file and a conflict. Independently assert expected operations so shared bugs cannot pass by agreement.
 3. **Unsafe Mirror.** Disconnect a simulated source, replace a destination at the same path, change a file after preview and revoke approval in separate runs. Require an actionable failure, zero unauthorized writes or deletes and a fresh comparison where needed.
 4. **Interrupted transfer.** Pause, resume and cancel a multi-file copy. Repeat with failed storage operations and a killed process. Inspect results after reopening the app. A new approved run must reconcile safely without duplicating committed work.
-5. **Upgrade and recovery.** Start with a prior-version profile and history, install a signed local test release into a disposable executable directory, reopen and run a no-op sync. Repeat with failed restart and check rollback preserves state.
+5. **Upgrade and recovery.** Start with a prior-version profile and history, install a local test release into a disposable executable directory, reopen and run a no-op sync. Repeat with failed restart and check rollback preserves state.
 
 #### CI and release gates
 
@@ -517,7 +517,7 @@ Build tests alongside each feature, starting at N01. Use Rust unit tests for dec
 - [x] Use [GNU GPL v3.0 or later](../LICENSE) (`GPL-3.0-or-later`) and `Copyright (C) 2026 Gabriel-Eugen Vaduva.` Keep the standard GPL text intact. All five Rust packages inherit the author and license from the workspace. Keep bundled font notices separate.
 - [x] Present five native screenshots in the [README gallery](../README.md#screenshots) with a large review view and two pairs of linked images. Use real builds with synthetic folders and update captures as the UI ships.
 - [ ] Select minimum supported OS versions.
-- [ ] Configure the official GitHub owner/repository and release signing process before shipping updates.
+- [ ] Create the public GitHub repository `vgabi94/CleanSync` and run the release workflow before shipping updates.
 
 ## 13. Neon implementation tasks
 
@@ -584,7 +584,7 @@ Build tests alongside each feature, starting at N01. Use Rust unit tests for dec
 ### Phase 8. Application updates
 
 - [x] **N27 · Check GitHub releases** (N23) — Wire frame 13 and frame 17 to the update preference and release client in section 3. Test default-on, explicit opt-out, manual inline results, no CLI or MCP requests, unsupported targets, offline startup and dismissal with no download.
-- [x] **N28 · Install verified releases** (N27) — Implement frame 18, signed metadata verification, consent, staging, restart and rollback. Use local signed fixtures to test invalid downloads, cancellation, busy jobs, read-only installs and restart failures. Confirm settings and profiles survive. Keep live publishing separate from fixture tests.
+- [x] **N28 · Install verified releases** (N27) — Implement frame 18, checksum verification, consent, staging, restart and rollback. Use local release archives to test invalid downloads, cancellation, busy jobs, read-only installs and restart failures. Confirm settings and profiles survive. Keep live publishing separate from fixture tests.
 
 ### Phase 9. Release validation and v1.0
 
@@ -621,11 +621,12 @@ Use the **V3 · Transfer progress** page and section 3. Preserve the approved pl
 
 ### Packaging tasks
 
-- [x] **N44 · Separate desktop and CLI executables** (N28, N31) — Build `cleansync` and `cleansync-cli`. Sign both files in one manifest, and install or roll back both together. Stop running CLI commands and MCP servers before replacement, and restart the desktop app afterwards.
+- [x] **N44 · Separate desktop and CLI executables** (N28, N31) — Build `cleansync` and `cleansync-cli`. Install or roll back both together. Stop running CLI commands and MCP servers before replacement, and restart the desktop app afterwards.
+- [x] **N45 · Checksum-based releases** (N28, N44) — Replace the signed manifest with one archive per platform and a shared `SHA256SUMS.txt`. Add a release workflow that builds, tests and publishes them from a version tag.
 
 ### Decisions that affect implementation
 
-Use section 12 to track unresolved choices. Continue independent work while a decision is open. N27 and N28 can use fixtures until the official repository and signing process are available. Confirm supported OS versions before publishing.
+Use section 12 to track unresolved choices. Continue independent work while a decision is open. N27 and N28 can use fixtures until the official repository is available. Confirm supported OS versions before publishing.
 
 ### Task handoff record
 
@@ -681,3 +682,4 @@ For each completed or blocked task, record the following in the handoff. Keep th
 | N42 | Whole-folder recycling complete on Windows x64 | crates/cleansync-core/src/{remove,remove/windows_bin,drive}.rs, crates/cleansync-api/tests/remove.rs | Windows x64 passed fmt, Clippy, the workspace tests (216 passed) and the release build. Real Recycle Bin runs with throwaway files took 0.38 s for 200 files in 5 whole folders and 1.5 s one by one. A folder with a locked file fell back to single entries. | Hard disks, Linux and macOS untested. |
 | N43 | Simple copy limits complete on Windows x64 | crates/cleansync-core/src/{budget,copy,drive}.rs, crates/cleansync-api/src/{jobs,portable}.rs, crates/cleansync-gui/src/transfer.rs, crates/cleansync-api/tests/{budgets,copy_stress}.rs, crates/cleansync-cli/tests/execution.rs | Windows x64 passed fmt, Clippy, the workspace tests (216 passed) and the release build. Auto chose 4 on an NVMe SSD. | Hard disk and USB detection, Linux and macOS untested. |
 | N44 | Two executables and joint updates complete on Windows x64 | crates/cleansync-gui/{src/main.rs,build.rs,tests/startup.rs}, crates/cleansync-cli/src/main.rs, crates/cleansync-api/src/{cli_process,update_install,updates,portable}.rs, .github/workflows/ci.yml, docs, schemas | Windows x64 passed fmt, Clippy, the workspace tests and the release build. A real MCP server was stopped during an update from local signed files. | Stopping processes on Linux and macOS is not compiled or run yet. |
+| N45 | Checksum-based updates complete on Windows x64 | .github/workflows/release.yml, crates/cleansync-api/src/{updates,update_install}.rs, crates/cleansync-api/tests/{updates,update_install}.rs, crates/cleansync-api/tests/support/release.rs, docs | Windows x64 passed fmt, Clippy, the workspace tests (221 passed) and the release build. The HTTPS transport downloaded a 13 MB file from a public GitHub release, and its SHA-256 matched. | The release workflow has not run. No live release list has been read (GitHub answered with its rate limit), and no update from a real CleanSync release has been tested. Linux and macOS are not compiled yet. |

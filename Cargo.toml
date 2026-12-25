@@ -22,6 +22,7 @@ cleansync-mcp = { path = "crates/cleansync-mcp" }
 blake3 = "1"
 clap = { version = "4", features = ["derive"] }
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow", "wayland", "x11"] }
+flate2 = "1"
 ignore = "0.4"
 libc = "0.2"
 rayon = "1"
@@ -30,6 +31,8 @@ rmcp = { version = "3.16", default-features = false, features = ["server", "tran
 schemars = { version = "1", features = ["uuid1"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
+tar = "0.4"
 tempfile = "3"
 toml = "1"
 tokio = { version = "1", features = ["rt", "time", "macros", "sync"] }
@@ -37,10 +40,12 @@ toml_edit = "0.25"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 unicase = "2"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["serde", "v4"] }
 windows-sys = "0.61"
 winresource = "0.1"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 # Keep source locations for backtraces without retaining incremental build data.
 # The test profile inherits these settings.

@@ -10,7 +10,6 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
     thread,
-    time::Duration,
 };
 
 use cleansync_api::{
@@ -58,10 +57,10 @@ fn release_checker_matches_target_filters_drafts_and_handles_http_errors() {
         arch: "x86_64",
     };
     let transport = HttpReleaseTransport {
-        timeout: Duration::from_secs(3),
+        allow_localhost: true,
     };
 
-    // 1. Newer stable release with matching Windows x86_64 binary + manifest.
+    // 1. Newer stable release with matching Windows x86_64 archive + checksums.
     let body = serde_json::json!({
         "tag_name": "v1.1.0",
         "draft": false,
@@ -70,23 +69,18 @@ fn release_checker_matches_target_filters_drafts_and_handles_http_errors() {
         "body": "Bug fixes",
         "assets": [
             {
-                "name": "cleansync-1.1.0-linux-x86_64",
+                "name": "cleansync-v1.1.0-linux-x86_64.tar.gz",
                 "browser_download_url": "http://127.0.0.1/linux",
                 "size": 11_000_000
             },
             {
-                "name": "cleansync-cli-1.1.0-windows-x86_64.exe",
-                "browser_download_url": "http://127.0.0.1/cli.exe",
-                "size": 8_500_000
-            },
-            {
-                "name": "cleansync-1.1.0-windows-x86_64.exe",
-                "browser_download_url": "http://127.0.0.1/win.exe",
+                "name": "cleansync-v1.1.0-windows-x86_64.zip",
+                "browser_download_url": "http://127.0.0.1/win.zip",
                 "size": 12_500_000
             },
             {
-                "name": "cleansync-release-manifest.json",
-                "browser_download_url": "http://127.0.0.1/manifest.json",
+                "name": "SHA256SUMS.txt",
+                "browser_download_url": "http://127.0.0.1/sums",
                 "size": 512
             }
         ]
@@ -99,12 +93,10 @@ fn release_checker_matches_target_filters_drafts_and_handles_http_errors() {
         UpdateCheckOutcome::Available(offer) => {
             assert_eq!(offer.version, "1.1.0");
             assert_eq!(offer.current_version, "1.0.0");
-            assert_eq!(offer.desktop.name, "cleansync-1.1.0-windows-x86_64.exe");
-            assert_eq!(offer.desktop.url, "http://127.0.0.1/win.exe");
-            assert_eq!(offer.cli.name, "cleansync-cli-1.1.0-windows-x86_64.exe");
-            assert_eq!(offer.cli.url, "http://127.0.0.1/cli.exe");
-            assert_eq!(offer.total_size(), 21_000_000);
-            assert!(offer.manifest_url.is_some());
+            assert_eq!(offer.archive.name, "cleansync-v1.1.0-windows-x86_64.zip");
+            assert_eq!(offer.archive.url, "http://127.0.0.1/win.zip");
+            assert_eq!(offer.archive.size, 12_500_000);
+            assert_eq!(offer.checksums_url, "http://127.0.0.1/sums");
         }
         other => panic!("expected Available, got {other:?}"),
     }
@@ -124,7 +116,7 @@ fn release_checker_matches_target_filters_drafts_and_handles_http_errors() {
         let pre = serde_json::json!({
             "tag_name": "v2.0.0",
             flag: true,
-            "assets": [{"name": "cleansync-2.0.0-windows-x86_64.exe", "browser_download_url": "http://x", "size": 1}]
+            "assets": [{"name": "cleansync-v2.0.0-windows-x86_64.zip", "browser_download_url": "http://x", "size": 1}]
         })
         .to_string();
         let (url, _) = spawn_fixture_server("200 OK", pre);
@@ -136,29 +128,30 @@ fn release_checker_matches_target_filters_drafts_and_handles_http_errors() {
         );
     }
 
-    // 4. Unsupported target: other platforms only, or one of the two files missing.
-    for names in [
-        vec![
-            "cleansync-1.2.0-macos-aarch64",
-            "cleansync-cli-1.2.0-macos-aarch64",
-        ],
-        vec!["cleansync-1.2.0-windows-x86_64.exe"],
-        vec!["cleansync-cli-1.2.0-windows-x86_64.exe"],
+    // 4. Nothing for this platform, or no checksum list.
+    for (name, unsupported) in [
+        ("cleansync-v1.2.0-macos-aarch64.tar.gz", true),
+        ("cleansync-v1.2.0-windows-x86_64.zip", false),
     ] {
-        let assets: Vec<_> = names
-            .iter()
-            .map(|n| serde_json::json!({"name": n, "browser_download_url": "http://x", "size": 1}))
-            .collect();
-        let body = serde_json::json!({"tag_name": "v1.2.0", "assets": assets}).to_string();
+        let body = serde_json::json!({
+            "tag_name": "v1.2.0",
+            "assets": [{"name": name, "browser_download_url": "http://x", "size": 1}]
+        })
+        .to_string();
         let (url, _) = spawn_fixture_server("200 OK", body);
-        assert_eq!(
-            check_for_updates("1.0.0", target, &url, &transport),
-            UpdateCheckOutcome::UnsupportedTarget {
+        let outcome = check_for_updates("1.0.0", target, &url, &transport);
+        if unsupported {
+            let expected = UpdateCheckOutcome::UnsupportedTarget {
                 latest_version: "1.2.0".into(),
-                target: "windows-x86_64".into()
-            },
-            "{names:?}"
-        );
+                target: "windows-x86_64".into(),
+            };
+            assert_eq!(outcome, expected);
+        } else {
+            assert!(
+                matches!(&outcome, UpdateCheckOutcome::Error(UpdateError::InvalidResponse(m)) if m.contains("SHA256SUMS.txt")),
+                "{outcome:?}"
+            );
+        }
     }
 
     // 5. Rate limit (HTTP 403 / 429).

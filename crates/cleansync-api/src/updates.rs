@@ -2,20 +2,27 @@
 //! never invoked by CLI or MCP). Uses a pluggable transport so tests run against
 //! local fixture servers without external network access.
 
-use std::{
-    cmp::Ordering,
-    io::{Read, Write},
-    net::{SocketAddr, TcpStream, ToSocketAddrs},
-    time::Duration,
-};
+use std::{cmp::Ordering, io::Read, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
 use crate::CancellationToken;
 
-/// Default official GitHub Releases API endpoint (placeholder until live publish).
 pub const DEFAULT_RELEASES_URL: &str =
-    "https://api.github.com/repos/cleansync/cleansync/releases/latest";
+    "https://api.github.com/repos/vgabi94/CleanSync/releases/latest";
+/// Lists the SHA-256 of every file in a release, in `sha256sum` format.
+pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
+
+const API_TIMEOUT: Duration = Duration::from_secs(15);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_RESPONSE_BYTES: u64 = 256 * 1024 * 1024;
+const GITHUB_HOSTS: [&str; 5] = [
+    "api.github.com",
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "github-releases.githubusercontent.com",
+];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SemVer {
@@ -87,31 +94,16 @@ impl ReleaseTarget {
         format!("{}-{}", self.os, self.arch)
     }
 
-    pub fn expected_asset_suffix(self) -> String {
-        match self.os {
-            "windows" => format!("{}-{}.exe", self.os, self.arch),
-            _ => format!("{}-{}", self.os, self.arch),
-        }
+    /// The archive holding both executables, such as
+    /// `cleansync-v1.1.0-windows-x86_64.zip`.
+    pub fn archive_name(self, tag: &str) -> String {
+        let extension = if self.os == "windows" {
+            "zip"
+        } else {
+            "tar.gz"
+        };
+        format!("cleansync-{tag}-{}.{extension}", self.slug())
     }
-
-    /// Whether this is the desktop app for this platform.
-    pub fn matches_desktop_asset(self, name: &str) -> bool {
-        !is_cli(name) && self.matches(name)
-    }
-
-    /// Whether this is the command-line program for this platform.
-    pub fn matches_cli_asset(self, name: &str) -> bool {
-        is_cli(name) && self.matches(name)
-    }
-
-    fn matches(self, name: &str) -> bool {
-        let lower = name.to_ascii_lowercase();
-        lower.starts_with("cleansync-") && lower.ends_with(&self.expected_asset_suffix())
-    }
-}
-
-fn is_cli(name: &str) -> bool {
-    name.to_ascii_lowercase().starts_with("cleansync-cli-")
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -154,21 +146,14 @@ impl From<&GitHubAsset> for ReleaseAsset {
     }
 }
 
-/// The desktop app and the CLI are always offered and installed together.
+/// One archive holds the desktop app and the CLI, so they always update together.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReleaseOffer {
     pub version: String,
     pub current_version: String,
     pub release_notes_url: String,
-    pub desktop: ReleaseAsset,
-    pub cli: ReleaseAsset,
-    pub manifest_url: Option<String>,
-}
-
-impl ReleaseOffer {
-    pub fn total_size(&self) -> u64 {
-        self.desktop.size.saturating_add(self.cli.size)
-    }
+    pub archive: ReleaseAsset,
+    pub checksums_url: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -214,135 +199,95 @@ pub trait ReleaseTransport: Send + Sync {
     ) -> Result<Vec<u8>, UpdateError>;
 }
 
-/// Pure-std HTTP/1.1 transport supporting local `http://` fixture servers
-/// directly and returning clean `Offline`/`RateLimited` errors without external
-/// crate dependencies.
-#[derive(Clone, Debug)]
+/// Downloads over HTTPS, from GitHub only.
+#[derive(Clone, Debug, Default)]
 pub struct HttpReleaseTransport {
-    pub timeout: Duration,
-}
-
-impl Default for HttpReleaseTransport {
-    fn default() -> Self {
-        Self {
-            timeout: Duration::from_secs(5),
-        }
-    }
+    /// Also accept plain HTTP from this computer, for local fixture servers.
+    pub allow_localhost: bool,
 }
 
 impl HttpReleaseTransport {
-    fn parse_http_url(url: &str) -> Result<(String, u16, String), UpdateError> {
-        let rest = url.strip_prefix("http://").ok_or_else(|| {
-            UpdateError::Offline(
-                "HTTPS live updates require a published release endpoint".to_owned(),
-            )
-        })?;
-        let (host_port, path) = match rest.split_once('/') {
-            Some((hp, p)) => (hp, format!("/{p}")),
-            None => (rest, "/".to_owned()),
+    fn allows(&self, url: &str) -> bool {
+        let Some((scheme, rest)) = url.split_once("://") else {
+            return false;
         };
-        let (host, port) = match host_port.rsplit_once(':') {
-            Some((h, p)) => (
-                h.to_owned(),
-                p.parse::<u16>()
-                    .map_err(|_| UpdateError::InvalidResponse("invalid port".into()))?,
-            ),
-            None => (host_port.to_owned(), 80),
-        };
-        Ok((host, port, path))
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        match scheme {
+            "https" => GITHUB_HOSTS.contains(&authority),
+            "http" if self.allow_localhost => authority
+                .strip_prefix("127.0.0.1:")
+                .is_some_and(|port| port.parse::<u16>().is_ok()),
+            _ => false,
+        }
     }
 
-    fn http_get(
+    fn get(
         &self,
         url: &str,
+        timeout: Duration,
         cancel: Option<&CancellationToken>,
-        mut on_progress: Option<&mut dyn FnMut(u64, Option<u64>)>,
+        on_progress: &mut dyn FnMut(u64, Option<u64>),
     ) -> Result<Vec<u8>, UpdateError> {
-        if let Some(tok) = cancel
-            && tok.is_cancelled()
-        {
+        let cancelled = || cancel.is_some_and(|token| token.is_cancelled());
+        if !self.allows(url) {
+            return Err(UpdateError::InvalidResponse(format!(
+                "{url} is not a GitHub address"
+            )));
+        }
+        if cancelled() {
             return Err(UpdateError::Cancelled);
         }
-        let (host, port, path) = Self::parse_http_url(url)?;
-        let addrs: Vec<SocketAddr> = (host.as_str(), port)
-            .to_socket_addrs()
-            .map_err(|e| UpdateError::Offline(e.to_string()))?
-            .collect();
-        let addr = *addrs
-            .first()
-            .ok_or_else(|| UpdateError::Offline("no address resolved".into()))?;
-        let mut stream = TcpStream::connect_timeout(&addr, self.timeout)
-            .map_err(|e| UpdateError::Offline(e.to_string()))?;
-        let _ = stream.set_read_timeout(Some(self.timeout));
-        let _ = stream.set_write_timeout(Some(self.timeout));
-
-        let req = format!(
-            "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nUser-Agent: CleanSync/{}\r\nAccept: application/vnd.github+json\r\nConnection: close\r\n\r\n",
-            crate::VERSION
+        let agent = ureq::Agent::new_with_config(
+            ureq::Agent::config_builder()
+                .timeout_global(Some(timeout))
+                .https_only(!self.allow_localhost)
+                .user_agent(format!("CleanSync/{}", crate::VERSION))
+                .build(),
         );
-        stream
-            .write_all(req.as_bytes())
-            .map_err(|e| UpdateError::Offline(e.to_string()))?;
-
-        let mut raw = Vec::new();
-        let mut header_end = None;
-        let mut content_length: Option<u64> = None;
-        let mut buf = [0u8; 16 * 1024];
-
+        let mut response = agent
+            .get(url)
+            .header("Accept", "application/vnd.github+json, */*")
+            .call()
+            .map_err(|error| match error {
+                ureq::Error::StatusCode(code @ (403 | 429)) => {
+                    UpdateError::RateLimited(format!("HTTP {code}"))
+                }
+                ureq::Error::StatusCode(code) => {
+                    UpdateError::InvalidResponse(format!("HTTP {code}"))
+                }
+                other => UpdateError::Offline(other.to_string()),
+            })?;
+        let total = response
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok()?.parse().ok());
+        let mut reader = response.body_mut().as_reader();
+        let mut data = Vec::new();
+        let mut buffer = [0; 32 * 1024];
         loop {
-            if let Some(tok) = cancel
-                && tok.is_cancelled()
-            {
+            if cancelled() {
                 return Err(UpdateError::Cancelled);
             }
-            let n = stream
-                .read(&mut buf)
+            let n = reader
+                .read(&mut buffer)
                 .map_err(|e| UpdateError::Offline(e.to_string()))?;
             if n == 0 {
-                break;
+                return Ok(data);
             }
-            raw.extend_from_slice(&buf[..n]);
-            if header_end.is_none()
-                && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
-            {
-                let head_str = String::from_utf8_lossy(&raw[..pos]);
-                let mut lines = head_str.lines();
-                let status_line = lines.next().unwrap_or_default();
-                let status_code = status_line
-                    .split_whitespace()
-                    .nth(1)
-                    .and_then(|s| s.parse::<u16>().ok())
-                    .unwrap_or(0);
-                for line in lines {
-                    if let Some((k, v)) = line.split_once(':')
-                        && k.trim().eq_ignore_ascii_case("content-length")
-                    {
-                        content_length = v.trim().parse::<u64>().ok();
-                    }
-                }
-                header_end = Some(pos + 4);
-                if status_code == 403 || status_code == 429 {
-                    return Err(UpdateError::RateLimited(format!("HTTP {status_code}")));
-                }
-                if !(200..300).contains(&status_code) {
-                    return Err(UpdateError::InvalidResponse(format!("HTTP {status_code}")));
-                }
+            data.extend_from_slice(&buffer[..n]);
+            if data.len() as u64 > MAX_RESPONSE_BYTES {
+                return Err(UpdateError::InvalidResponse(
+                    "the download is too large".into(),
+                ));
             }
-            if let (Some(hend), Some(cb)) = (header_end, on_progress.as_mut()) {
-                let downloaded = raw.len().saturating_sub(hend) as u64;
-                cb(downloaded, content_length);
-            }
+            on_progress(data.len() as u64, total);
         }
-
-        let hend = header_end
-            .ok_or_else(|| UpdateError::InvalidResponse("incomplete HTTP response".into()))?;
-        Ok(raw[hend..].to_vec())
     }
 }
 
 impl ReleaseTransport for HttpReleaseTransport {
     fn fetch_latest_release(&self, endpoint: &str) -> Result<GitHubRelease, UpdateError> {
-        let body = self.http_get(endpoint, None, None)?;
+        let body = self.get(endpoint, API_TIMEOUT, None, &mut |_, _| {})?;
         serde_json::from_slice(&body)
             .map_err(|e| UpdateError::InvalidResponse(format!("malformed release JSON: {e}")))
     }
@@ -353,7 +298,7 @@ impl ReleaseTransport for HttpReleaseTransport {
         cancel: &CancellationToken,
         on_progress: &mut dyn FnMut(u64, Option<u64>),
     ) -> Result<Vec<u8>, UpdateError> {
-        self.http_get(url, Some(cancel), Some(on_progress))
+        self.get(url, DOWNLOAD_TIMEOUT, Some(cancel), on_progress)
     }
 }
 
@@ -390,37 +335,51 @@ pub fn check_for_updates(
         };
     }
     let clean_ver = format!("{}.{}.{}", latest.major, latest.minor, latest.patch);
-    let find = |matches: &dyn Fn(&str) -> bool| {
-        release
-            .assets
-            .iter()
-            .find(|a| matches(&a.name))
-            .map(ReleaseAsset::from)
-    };
-    // A release with only one of the two files would leave them out of step.
-    let (Some(desktop), Some(cli)) = (
-        find(&|name| target.matches_desktop_asset(name)),
-        find(&|name| target.matches_cli_asset(name)),
-    ) else {
+    let find = |name: &str| release.assets.iter().find(|a| a.name == name);
+    let Some(archive) = find(&target.archive_name(&release.tag_name)) else {
         return UpdateCheckOutcome::UnsupportedTarget {
             latest_version: clean_ver,
             target: target.slug(),
         };
     };
-    let manifest_url = release
-        .assets
-        .iter()
-        .find(|a| {
-            a.name
-                .eq_ignore_ascii_case("cleansync-release-manifest.json")
-        })
-        .map(|a| a.browser_download_url.clone());
+    let Some(checksums) = find(CHECKSUMS_NAME) else {
+        return UpdateCheckOutcome::Error(UpdateError::InvalidResponse(format!(
+            "release {clean_ver} has no {CHECKSUMS_NAME}"
+        )));
+    };
     UpdateCheckOutcome::Available(ReleaseOffer {
         version: clean_ver,
         current_version: installed_version.to_owned(),
+        archive: archive.into(),
+        checksums_url: checksums.browser_download_url.clone(),
         release_notes_url: release.html_url,
-        desktop,
-        cli,
-        manifest_url,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn downloads_come_from_github_over_https_only() {
+        let live = HttpReleaseTransport::default();
+        let local = HttpReleaseTransport {
+            allow_localhost: true,
+        };
+        assert!(live.allows(DEFAULT_RELEASES_URL));
+        assert!(live.allows("https://github.com/vgabi94/CleanSync/releases/download/v1/x.zip"));
+        for url in [
+            "http://github.com/x",
+            "https://github.com.example.com/x",
+            "https://github.com@example.com/x",
+            "https://example.com/github.com",
+            "file:///github.com/x",
+            "",
+        ] {
+            assert!(!live.allows(url) && !local.allows(url), "{url}");
+        }
+        assert!(!live.allows("http://127.0.0.1:80/x"));
+        assert!(local.allows("http://127.0.0.1:80/x"));
+        assert!(!local.allows("http://127.0.0.1:80@example.com/x"));
+    }
 }

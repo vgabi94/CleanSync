@@ -3,6 +3,9 @@
 
 mod support;
 
+#[path = "../../cleansync-api/tests/support/release.rs"]
+mod release;
+
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
@@ -14,12 +17,11 @@ use std::{
 };
 
 use cleansync_api::{
-    AnchoredKeyVerifier, CancellationToken, CompareOptions, Comparison, ErrorCode, ExecuteOptions,
-    FilterOptions, Filters, FolderPair, GitHubRelease, HistoryStore, JobState, ManifestAsset,
-    OsCopyBackend, Performance, PlanOptions, PlanStore, PortableState, Profile, ProfileStore,
-    ReleaseAsset, ReleaseOffer, ReleaseTarget, ReleaseTransport, RestartRunner, RunOutcome,
-    RunRecord, RunRequest, Safety, SyncError, SyncMode, SystemClock, TrashAdapter, UpdateConsent,
-    UpdateError, cli_beside, execute_plan, install_verified_release,
+    CancellationToken, CompareOptions, Comparison, ErrorCode, ExecuteOptions, FilterOptions,
+    Filters, FolderPair, GitHubRelease, HistoryStore, JobState, OsCopyBackend, Performance,
+    PlanOptions, PlanStore, PortableState, Profile, ProfileStore, ReleaseTarget, ReleaseTransport,
+    RestartRunner, RunOutcome, RunRecord, RunRequest, Safety, SyncError, SyncMode, SystemClock,
+    TrashAdapter, UpdateConsent, UpdateError, cli_beside, execute_plan, install_verified_release,
 };
 use serde_json::{Value, json};
 use support::Sandbox;
@@ -577,7 +579,7 @@ fn scenario_4_interrupted_transfer_recovery_and_reconciliation() {
     s.assert_sentinel_intact();
 }
 
-/// Scenario 5: Upgrade and recovery (install signed local release into disposable
+/// Scenario 5: Upgrade and recovery (install local release into disposable
 /// executable directory preserving profile & history, run no-op sync, then fail
 /// restart and verify rollback restores exact binary and state).
 #[test]
@@ -650,38 +652,16 @@ fn scenario_5_upgrade_and_rollback_preserve_state() {
     let cli_copy = cli_beside(&exe_copy);
     fs::copy(&exe_copy, &cli_copy).unwrap();
 
-    let verifier = AnchoredKeyVerifier {
-        key_id: "e2e-key".into(),
-        key: [0x11; 32],
-    };
     let target = ReleaseTarget::current();
-    let asset_name = format!("cleansync-1.1.0-{}", target.expected_asset_suffix());
-    let cli_name = format!("cleansync-cli-1.1.0-{}", target.expected_asset_suffix());
-    let asset = |name: &str, url: &str, bytes: &[u8]| ReleaseAsset {
-        name: name.into(),
-        url: url.into(),
-        size: bytes.len() as u64,
-    };
-    let manifest_bytes = verifier.sign_payload_json(
-        "1.1.0",
-        target,
-        ManifestAsset::new(&asset_name, &real_bin_bytes),
-        ManifestAsset::new(&cli_name, &real_bin_bytes),
-        1_700_000_000,
-        i64::MAX / 2,
-    );
-    let offer = ReleaseOffer {
-        version: "1.1.0".into(),
-        current_version: "0.1.0-dev".into(),
-        release_notes_url: "https://example.invalid/1.1.0".into(),
-        desktop: asset(&asset_name, "mem://bin", &real_bin_bytes),
-        cli: asset(&cli_name, "mem://bin", &real_bin_bytes),
-        manifest_url: Some("mem://manifest".into()),
-    };
+    let archive = release::release(target, &real_bin_bytes, &real_bin_bytes);
+    let offer = release::offer(target, "1.1.0", &archive);
     let consent = UpdateConsent::to(&offer);
     let mut map = HashMap::new();
-    map.insert("mem://manifest".into(), manifest_bytes);
-    map.insert("mem://bin".into(), real_bin_bytes.clone());
+    map.insert(
+        "mem://checksums".into(),
+        release::checksums(&offer.archive.name, &archive),
+    );
+    map.insert("mem://archive".into(), archive);
     let transport = LocalMemTransport(map);
     let cancel = CancellationToken::default();
 
@@ -708,10 +688,8 @@ fn scenario_5_upgrade_and_rollback_preserve_state() {
         &consent,
         target,
         &transport,
-        &verifier,
         &ToggleRestart(AtomicBool::new(false)),
         None,
-        Some(1_700_001_000),
         &cancel,
         |_| {},
     )
@@ -745,27 +723,14 @@ fn scenario_5_upgrade_and_rollback_preserve_state() {
 
     // 2. Failed restart on next upgrade rolls back cleanly and preserves profile & history!
     let bad_payload = b"CORRUPT-NEW-BINARY-THAT-CRASHES".to_vec();
-    let asset2 = format!("cleansync-1.2.0-{}", target.expected_asset_suffix());
-    let cli2 = format!("cleansync-cli-1.2.0-{}", target.expected_asset_suffix());
-    let m2 = verifier.sign_payload_json(
-        "1.2.0",
-        target,
-        ManifestAsset::new(&asset2, &bad_payload),
-        ManifestAsset::new(&cli2, &bad_payload),
-        1_700_000_000,
-        i64::MAX / 2,
-    );
-    let offer2 = ReleaseOffer {
-        version: "1.2.0".into(),
-        current_version: "1.1.0".into(),
-        release_notes_url: "https://example.invalid/1.2.0".into(),
-        desktop: asset(&asset2, "mem://badbin", &bad_payload),
-        cli: asset(&cli2, "mem://badbin", &bad_payload),
-        manifest_url: Some("mem://manifest2".into()),
-    };
+    let archive2 = release::release(target, &bad_payload, &bad_payload);
+    let offer2 = release::offer(target, "1.2.0", &archive2);
     let mut map2 = HashMap::new();
-    map2.insert("mem://manifest2".into(), m2);
-    map2.insert("mem://badbin".into(), bad_payload);
+    map2.insert(
+        "mem://checksums".into(),
+        release::checksums(&offer2.archive.name, &archive2),
+    );
+    map2.insert("mem://archive".into(), archive2);
     let err = install_verified_release(
         &s.data,
         &exe_copy,
@@ -773,10 +738,8 @@ fn scenario_5_upgrade_and_rollback_preserve_state() {
         &UpdateConsent::to(&offer2),
         target,
         &LocalMemTransport(map2),
-        &verifier,
         &ToggleRestart(AtomicBool::new(true)),
         None,
-        Some(1_700_001_000),
         &cancel,
         |_| {},
     )

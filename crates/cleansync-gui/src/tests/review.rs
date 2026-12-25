@@ -1,3 +1,6 @@
+#[path = "../../../cleansync-api/tests/support/release.rs"]
+mod release_fixture;
+
 use super::{
     scanning::{finish, setup},
     *,
@@ -874,11 +877,11 @@ fn update_checks_respect_opt_out_quiet_offline_manual_inline_and_not_now_dismiss
         tag_name: "v9.9.9".into(),
         draft: false,
         prerelease: false,
-        html_url: "https://github.com/cleansync/cleansync/releases/tag/v9.9.9".into(),
+        html_url: "https://github.com/vgabi94/CleanSync/releases/tag/v9.9.9".into(),
         body: "Release notes".into(),
-        assets: ["cleansync", "cleansync-cli"]
+        assets: [target.archive_name("v9.9.9"), "SHA256SUMS.txt".into()]
             .map(|name| cleansync_api::GitHubAsset {
-                name: format!("{name}-9.9.9-{}", target.expected_asset_suffix()),
+                name,
                 browser_download_url: "http://127.0.0.1/asset".into(),
                 size: 12_500_000,
             })
@@ -956,15 +959,15 @@ fn update_checks_respect_opt_out_quiet_offline_manual_inline_and_not_now_dismiss
 }
 
 #[test]
-fn frame_18_installs_signed_release_and_preserves_settings() {
+fn frame_18_installs_verified_release_and_preserves_settings() {
     use std::sync::Arc;
 
-    struct SignedMockTransport {
+    struct ReleaseMockTransport {
         release: cleansync_api::GitHubRelease,
-        manifest: Vec<u8>,
-        binary: Vec<u8>,
+        checksums: Vec<u8>,
+        archive: Vec<u8>,
     }
-    impl cleansync_api::ReleaseTransport for SignedMockTransport {
+    impl cleansync_api::ReleaseTransport for ReleaseMockTransport {
         fn fetch_latest_release(
             &self,
             _endpoint: &str,
@@ -977,10 +980,10 @@ fn frame_18_installs_signed_release_and_preserves_settings() {
             _cancel: &cleansync_api::CancellationToken,
             on_progress: &mut dyn FnMut(u64, Option<u64>),
         ) -> Result<Vec<u8>, cleansync_api::UpdateError> {
-            let bytes = if url.ends_with("manifest.json") {
-                &self.manifest
+            let bytes = if url == "mem://checksums" {
+                &self.checksums
             } else {
-                &self.binary
+                &self.archive
             };
             on_progress(bytes.len() as u64, Some(bytes.len() as u64));
             Ok(bytes.clone())
@@ -996,53 +999,36 @@ fn frame_18_installs_signed_release_and_preserves_settings() {
     let (ctx, mut app, tmp) = setup();
     let exe = tmp.path().join("cleansync-bin.exe");
     fs::write(&exe, b"OLD-BIN").unwrap();
-    let new_bin = b"NEW-SIGNED-BIN-2.0.0".to_vec();
-    let verifier = cleansync_api::AnchoredKeyVerifier {
-        key_id: "gui-test-key".into(),
-        key: [7u8; 32],
-    };
+    let new_bin = b"NEW-BIN-2.0.0".to_vec();
     let target = cleansync_api::ReleaseTarget::current();
-    let asset_name = format!("cleansync-2.0.0-{}", target.expected_asset_suffix());
-    let cli_name = format!("cleansync-cli-2.0.0-{}", target.expected_asset_suffix());
-    let signed_manifest = verifier.sign_payload_json(
-        "2.0.0",
-        target,
-        cleansync_api::ManifestAsset::new(&asset_name, &new_bin),
-        cleansync_api::ManifestAsset::new(&cli_name, &new_bin),
-        1_700_000_000,
-        i64::MAX / 2,
-    );
+    let archive_name = target.archive_name("v2.0.0");
+    let archive = release_fixture::release(target, &new_bin, &new_bin);
+    let checksums = release_fixture::checksums(&archive_name, &archive);
     let release = cleansync_api::GitHubRelease {
         tag_name: "v2.0.0".into(),
         draft: false,
         prerelease: false,
-        html_url: "https://github.com/cleansync/cleansync/releases/tag/v2.0.0".into(),
+        html_url: "https://github.com/vgabi94/CleanSync/releases/tag/v2.0.0".into(),
         body: "Release".into(),
         assets: vec![
             cleansync_api::GitHubAsset {
-                name: asset_name,
-                browser_download_url: "mem://bin".into(),
-                size: new_bin.len() as u64,
+                name: archive_name,
+                browser_download_url: "mem://archive".into(),
+                size: archive.len() as u64,
             },
             cleansync_api::GitHubAsset {
-                name: cli_name,
-                browser_download_url: "mem://cli".into(),
-                size: new_bin.len() as u64,
-            },
-            cleansync_api::GitHubAsset {
-                name: "cleansync-release-manifest.json".into(),
-                browser_download_url: "mem://manifest.json".into(),
-                size: signed_manifest.len() as u64,
+                name: "SHA256SUMS.txt".into(),
+                browser_download_url: "mem://checksums".into(),
+                size: checksums.len() as u64,
             },
         ],
     };
 
-    app.update_transport = Arc::new(SignedMockTransport {
+    app.update_transport = Arc::new(ReleaseMockTransport {
         release,
-        manifest: signed_manifest,
-        binary: new_bin.clone(),
+        checksums,
+        archive,
     });
-    app.update_verifier = Arc::new(verifier);
     app.update_restart = Arc::new(AcceptRestart);
     // The first attempt cannot start the new app, the second can.
     app.relaunch = |_| Err(std::io::Error::other("blocked"));
@@ -1195,18 +1181,13 @@ fn n30_design_resize_themes_dpi_unicode_and_accessibility_acceptance() {
     let sample_offer = cleansync_api::ReleaseOffer {
         version: "1.1.0".into(),
         current_version: "1.0.0".into(),
-        release_notes_url: "https://github.com/cleansync/cleansync/releases/tag/v1.1.0".into(),
-        desktop: cleansync_api::ReleaseAsset {
-            name: "cleansync-1.1.0-windows-x86_64.exe".into(),
-            url: "http://127.0.0.1/bin".into(),
+        release_notes_url: "https://github.com/vgabi94/CleanSync/releases/tag/v1.1.0".into(),
+        archive: cleansync_api::ReleaseAsset {
+            name: "cleansync-v1.1.0-windows-x86_64.zip".into(),
+            url: "http://127.0.0.1/archive".into(),
             size: 12_500_000,
         },
-        cli: cleansync_api::ReleaseAsset {
-            name: "cleansync-cli-1.1.0-windows-x86_64.exe".into(),
-            url: "http://127.0.0.1/cli".into(),
-            size: 8_500_000,
-        },
-        manifest_url: None,
+        checksums_url: "http://127.0.0.1/checksums".into(),
     };
 
     for scale in [1.0_f32, 1.5, 2.0] {
