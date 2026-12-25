@@ -84,6 +84,8 @@ impl DesktopLayout {
 pub struct Settings {
     pub respect_gitignore: bool,
     pub check_for_updates_on_startup: bool,
+    /// Write a readable file list for each synchronization run.
+    pub keep_sync_logs: bool,
     pub copy_concurrency: crate::CopyConcurrency,
     /// Small files saved to the drive together.
     pub batch_files: usize,
@@ -156,6 +158,7 @@ impl PortableState {
         &self,
         respect_gitignore: bool,
         check_for_updates_on_startup: bool,
+        keep_sync_logs: bool,
     ) -> io::Result<()> {
         settings_transaction(
             &self.root,
@@ -164,6 +167,7 @@ impl PortableState {
             Some(GeneralUpdate {
                 respect_gitignore: Some(respect_gitignore),
                 check_for_updates_on_startup: Some(check_for_updates_on_startup),
+                keep_sync_logs: Some(keep_sync_logs),
                 ..Default::default()
             }),
         )?;
@@ -177,13 +181,14 @@ impl PortableState {
         match key {
             "respect_gitignore" => Ok(s.respect_gitignore.to_string()),
             "check_for_updates_on_startup" => Ok(s.check_for_updates_on_startup.to_string()),
+            "keep_sync_logs" => Ok(s.keep_sync_logs.to_string()),
             "copy_concurrency" => Ok(format_copy_concurrency(s.copy_concurrency)),
             "batch_files" => Ok(s.batch_files.to_string()),
             "mcp.access" => Ok(s.mcp.access.as_str().to_owned()),
             _ => Err(crate::SyncError::new(
                 crate::ErrorCode::InvalidArguments,
                 format!(
-                    "Unknown config key \"{key}\" (supported: respect_gitignore, check_for_updates_on_startup, copy_concurrency, batch_files)"
+                    "Unknown config key \"{key}\" (supported: respect_gitignore, check_for_updates_on_startup, keep_sync_logs, copy_concurrency, batch_files)"
                 ),
             )),
         }
@@ -215,6 +220,15 @@ impl PortableState {
                     ..Default::default()
                 }
             }
+            "keep_sync_logs" => GeneralUpdate {
+                keep_sync_logs: Some(raw.parse::<bool>().map_err(|_| {
+                    crate::SyncError::new(
+                        crate::ErrorCode::InvalidArguments,
+                        "Expected boolean true or false for keep_sync_logs",
+                    )
+                })?),
+                ..Default::default()
+            },
             "copy_concurrency" => {
                 let v = parse_copy_concurrency_str(raw)?;
                 GeneralUpdate {
@@ -230,7 +244,7 @@ impl PortableState {
                 return Err(crate::SyncError::new(
                     crate::ErrorCode::InvalidArguments,
                     format!(
-                        "Cannot set config key \"{key}\" (supported: respect_gitignore, check_for_updates_on_startup, copy_concurrency, batch_files)"
+                        "Cannot set config key \"{key}\" (supported: respect_gitignore, check_for_updates_on_startup, keep_sync_logs, copy_concurrency, batch_files)"
                     ),
                 ));
             }
@@ -247,6 +261,7 @@ impl PortableState {
         Ok(match key {
             "respect_gitignore" => saved.respect_gitignore.to_string(),
             "check_for_updates_on_startup" => saved.check_for_updates_on_startup.to_string(),
+            "keep_sync_logs" => saved.keep_sync_logs.to_string(),
             "copy_concurrency" => format_copy_concurrency(saved.copy_concurrency),
             "batch_files" => saved.batch_files.to_string(),
             _ => unreachable!(),
@@ -268,6 +283,7 @@ impl PortableState {
 struct GeneralUpdate {
     respect_gitignore: Option<bool>,
     check_for_updates_on_startup: Option<bool>,
+    keep_sync_logs: Option<bool>,
     copy_concurrency: Option<crate::CopyConcurrency>,
     batch_files: Option<usize>,
 }
@@ -431,6 +447,7 @@ fn settings_transaction(
     };
     let mut check_for_updates_on_startup = preference("check_for_updates_on_startup")?;
     let mut respect_gitignore = preference("respect_gitignore")?;
+    let mut keep_sync_logs = preference("keep_sync_logs")?;
     let mut copy_concurrency = read_copy_concurrency(&doc)?;
     let mut batch_files = read_batch_files(&doc)?;
     let mut mcp = crate::McpPolicy::read_from_doc(&doc)?;
@@ -463,6 +480,10 @@ fn settings_transaction(
                 doc["check_for_updates_on_startup"] = value(u);
                 check_for_updates_on_startup = u;
             }
+            if let Some(k) = g.keep_sync_logs {
+                doc["keep_sync_logs"] = value(k);
+                keep_sync_logs = k;
+            }
             if let Some(c) = g.copy_concurrency {
                 write_copy_concurrency(&mut doc, c)?;
                 copy_concurrency = c;
@@ -485,6 +506,7 @@ fn settings_transaction(
     Ok(Settings {
         respect_gitignore,
         check_for_updates_on_startup,
+        keep_sync_logs,
         copy_concurrency,
         batch_files,
         desktop: DesktopLayout::read(&doc),

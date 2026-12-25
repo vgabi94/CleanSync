@@ -136,6 +136,7 @@ struct Desktop {
     state: Result<PortableState, String>,
     profiles: Vec<Session>,
     picker: controls::Picker,
+    open_file: fn(&std::path::Path) -> std::io::Result<()>,
     trash: Arc<dyn TrashAdapter>,
     selected: usize,
     preview: Preview,
@@ -214,6 +215,7 @@ impl Desktop {
             state,
             profiles,
             picker: controls::pick_folder,
+            open_file: controls::open_file,
             trash: Arc::new(OsTrashAdapter),
             selected: 0,
             preview,
@@ -459,6 +461,34 @@ impl Desktop {
         }
     }
 
+    /// Save the mode, comparison and safety choices of the selected profile.
+    /// Folder edits in the main window still wait for Edit profile.
+    fn persist_sync_options(&mut self) {
+        let Ok(state) = &self.state else { return };
+        let session = &self.profiles[self.selected];
+        if session.history.is_some() {
+            return;
+        }
+        let Some(id) = session.id.clone() else {
+            return self.persist_selected_profile();
+        };
+        let options = self.preview.to_profile(session.name.clone());
+        let saved = ProfileStore::open(&state.root).and_then(|store| {
+            let mut profile = store.get(&id)?.profile;
+            profile.mode = options.mode;
+            profile.custom_rules = options.custom_rules;
+            profile.comparison = options.comparison;
+            profile.safety = options.safety;
+            store.save(Some(&id), &profile)
+        });
+        if let Err(error) = saved {
+            self.dialog = Some(Dialog::Message(
+                "Cannot save this choice".into(),
+                format!("It applies until you close CleanSync. {}", error.message),
+            ));
+        }
+    }
+
     fn save_profile_with_bypass(
         &mut self,
         name: String,
@@ -493,11 +523,16 @@ impl Desktop {
     }
 
     fn open_history(&mut self) {
-        let Ok(state) = &self.state else { return };
-        let runs = HistoryStore::open(&state.root)
-            .and_then(|h| h.list_runs(50))
-            .unwrap_or_default();
-        self.dialog = Some(Dialog::History(runs));
+        let runs = match &self.state {
+            Ok(state) => HistoryStore::open(&state.root)
+                .and_then(|h| h.list_runs(50))
+                .map_err(|e| e.message),
+            Err(message) => Err(message.clone()),
+        };
+        self.dialog = Some(match runs {
+            Ok(runs) => Dialog::History(runs),
+            Err(message) => Dialog::Message("Cannot open history".into(), message),
+        });
     }
 
     fn handle_shortcuts_and_drops(&mut self, ctx: &egui::Context) {

@@ -121,7 +121,7 @@ fn signed_install_succeeds_and_failed_restart_rolls_back_preserving_settings_and
 
     // Seed portable settings & a saved profile to verify they survive install AND rollback.
     let (state, _lock) = PortableState::open(data_dir.clone()).unwrap();
-    state.save_general_settings(false, false).unwrap();
+    state.save_general_settings(false, false, true).unwrap();
     let saved_profile = ProfileStore::open(&data_dir)
         .unwrap()
         .save(

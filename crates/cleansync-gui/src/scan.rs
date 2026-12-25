@@ -396,7 +396,7 @@ impl Explanation {
             } => {
                 let origin = match source.to_str() {
                     Some("filters.exclude") => format!("Extra exclusions · line {line}"),
-                    Some("filters.include") => format!("Include patterns · line {line}"),
+                    Some("filters.include") => format!("Only sync these · line {line}"),
                     _ => {
                         let rel_left = canonical_rule_source(&pair.left, source);
                         let rel = if rel_left != source.to_string_lossy().replace('\\', "/") {
@@ -411,7 +411,7 @@ impl Explanation {
             }
             Exclusion::GitMetadata => (".git".into(), "Git metadata protection".into()),
             Exclusion::Link => ("Link or junction".into(), "Link protection".into()),
-            Exclusion::NotIncluded => ("No matching include".into(), "Include patterns".into()),
+            Exclusion::NotIncluded => ("Not in the list".into(), "Only sync these".into()),
         };
         Self {
             pair_label: pair_display_name(pair, pair_number),

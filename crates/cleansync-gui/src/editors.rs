@@ -248,9 +248,9 @@ impl FilterDraft {
         if patterns(ui, "Extra exclusions", &mut self.exclusions, 4) {
             self.error = None;
         }
-        ui.collapsing("Include patterns", |ui| {
-            ui.weak("Leave empty to include all eligible files.");
-            if patterns(ui, "Include patterns", &mut self.includes, 3) {
+        ui.collapsing("Only sync these", |ui| {
+            ui.weak("Leave empty to sync everything that isn't excluded.");
+            if patterns(ui, "Only sync these", &mut self.includes, 3) {
                 self.error = None;
             }
         });
@@ -358,7 +358,7 @@ impl FilterDraft {
                 self.error = Some(
                     e.message
                         .replace("filters.exclude", "Extra exclusions")
-                        .replace("filters.include", "Include patterns"),
+                        .replace("filters.include", "Only sync these"),
                 );
                 return false;
             }

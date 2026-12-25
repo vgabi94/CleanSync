@@ -308,7 +308,7 @@ fn drawer_has_the_same_profiles_and_independent_log_buttons() {
                 profile.log != sample::Outcome::Never
             );
         }
-        for item in ["Settings", "About"] {
+        for item in ["History", "Settings", "About"] {
             assert!(nodes.iter().any(|(_, node)| node.label() == Some(item)));
         }
     }

@@ -220,6 +220,7 @@ impl Desktop {
         });
         if mode != self.preview.mode {
             self.preview.invalidate();
+            self.persist_sync_options();
         }
         let can_sync = self.preview.ready
             && self
@@ -500,7 +501,7 @@ impl Desktop {
             .auto_shrink([false, false])
             .show(&mut child(ui, table), |ui| {
                 let width = table.width().max(660.);
-                let (_, area) = ui.allocate_space(vec2(width, table.height()));
+                let (_, area) = ui.allocate_space(vec2(width, ui.available_height()));
                 self.table.show(
                     &mut child(ui, area),
                     &mut self.preview,
@@ -653,7 +654,8 @@ pub(super) fn pair_list(
     stacked: bool,
     picker: controls::Picker,
 ) -> bool {
-    let mut body = child(ui, r);
+    // The bar runs in the page margin, so rows stay in line with their headings.
+    let mut body = child(ui, r.with_max_x(r.right() + theme::SCROLL_GUTTER));
     body.spacing_mut().item_spacing.y = 6.;
     let mut changed = false;
     ScrollArea::vertical()

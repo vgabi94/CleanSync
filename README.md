@@ -362,8 +362,9 @@ digests in the returned file states after successful reads.
    paths. Use absolute paths for clarity. Relative paths in a session profile
    resolve against the portable data directory. **Edit profile** lets you name
    the profile, add more pairs and remove them.
-2. Select **Filters** to adjust Git rules or enter extra exclusions and
-   include patterns. **Apply filters** reports invalid patterns by line.
+2. Select **Filters** to adjust Git rules or enter extra exclusions.
+   Expand **Only sync these** to list include patterns and skip everything
+   else. **Apply filters** reports invalid patterns by line.
    **Cancel** discards dialog edits.
 3. Select the comparison method button beside **Filters** (`Time and size` by
    default) to choose between size and modification time, file size only,

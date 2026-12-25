@@ -13,6 +13,7 @@ pub mod policy;
 mod portable;
 pub mod profiles_store;
 mod progress;
+mod run_log;
 pub mod update_install;
 pub mod updates;
 pub use baseline_store::BaselineStore;
@@ -40,6 +41,7 @@ pub use progress::{
     ActivityItem, CurrentOperation, OperationKind, OutcomeTotals, StageProgress, StageStatus,
     TransferSnapshot, TransferStage, TransferTracker,
 };
+pub use run_log::run_log_path;
 pub use update_install::{
     AnchoredKeyVerifier, InstallError, InstallOutcome, OsRestartRunner, ReleaseManifest,
     RestartRunner, SignatureVerifier, SignedManifest, UPDATE_STAGING_PREFIX, UpdateConsent,
@@ -71,8 +73,8 @@ pub use cleansync_core::{
     ScanEntry, ScanOutcome, ScanProgress, ScanReport, Side, StagedFile, SyncError, SyncMode,
     TrashAdapter, TrashOutcome, VolumeIdentity, canonical_rule_source, classify_two_way,
     cleanup_staging_files, execute_copies, execute_deletions, explain_path_detailed,
-    format_local_hms, planned_copy_limit, preflight_destinations, resolve_copy_concurrency,
-    validate_batch_files, validate_copy_concurrency,
+    format_local_datetime, format_local_hms, planned_copy_limit, preflight_destinations,
+    resolve_copy_concurrency, validate_batch_files, validate_copy_concurrency,
 };
 
 /// Temporary selections belong to one invocation and never change the saved profile.

@@ -154,6 +154,18 @@ impl Drop for CountGuard<'_> {
 
 /// Format a Unix timestamp (seconds since 1970-01-01 UTC) as local wall-clock `HH:MM:SS`.
 pub fn format_local_hms(unix_s: i64) -> String {
+    let [_, _, _, hour, min, sec] = local_time(unix_s);
+    format!("{hour:02}:{min:02}:{sec:02}")
+}
+
+/// Format a Unix timestamp as local `YYYY-MM-DD HH:MM:SS`.
+pub fn format_local_datetime(unix_s: i64) -> String {
+    let [year, month, day, ..] = local_time(unix_s);
+    format!("{year:04}-{month:02}-{day:02} {}", format_local_hms(unix_s))
+}
+
+/// Local year, month, day, hour, minute and second. Falls back to UTC.
+fn local_time(unix_s: i64) -> [i32; 6] {
     #[cfg(windows)]
     {
         #[repr(C)]
@@ -184,12 +196,14 @@ pub fn format_local_hms(unix_s: i64) -> String {
         };
         let rc = unsafe { _localtime64_s(&mut tm, &unix_s) };
         if rc == 0 {
-            return format!(
-                "{:02}:{:02}:{:02}",
-                tm.tm_hour.clamp(0, 23),
-                tm.tm_min.clamp(0, 59),
-                tm.tm_sec.clamp(0, 59)
-            );
+            return [
+                tm.tm_year + 1900,
+                tm.tm_mon + 1,
+                tm.tm_mday,
+                tm.tm_hour,
+                tm.tm_min,
+                tm.tm_sec.clamp(0, 59),
+            ];
         }
     }
     #[cfg(unix)]
@@ -198,19 +212,32 @@ pub fn format_local_hms(unix_s: i64) -> String {
         let t = unix_s as libc::time_t;
         let ptr = unsafe { libc::localtime_r(&t, &mut tm) };
         if !ptr.is_null() {
-            return format!(
-                "{:02}:{:02}:{:02}",
-                tm.tm_hour.clamp(0, 23),
-                tm.tm_min.clamp(0, 59),
-                tm.tm_sec.clamp(0, 59)
-            );
+            return [
+                tm.tm_year + 1900,
+                tm.tm_mon + 1,
+                tm.tm_mday,
+                tm.tm_hour,
+                tm.tm_min,
+                tm.tm_sec.clamp(0, 59),
+            ];
         }
     }
-    let secs = unix_s.rem_euclid(86_400);
-    format!(
-        "{:02}:{:02}:{:02}",
+    let secs = unix_s.rem_euclid(86_400) as i32;
+    // Days to civil date, counting years from March so leap days come last.
+    let days = unix_s.div_euclid(86_400) + 719_468;
+    let era = days.div_euclid(146_097);
+    let doe = days.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    [
+        year as i32,
+        month as i32,
+        (doy - (153 * mp + 2) / 5 + 1) as i32,
         secs / 3600,
-        (secs % 3600) / 60,
-        secs % 60
-    )
+        secs % 3600 / 60,
+        secs % 60,
+    ]
 }

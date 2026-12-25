@@ -415,7 +415,11 @@ fn footers_and_panes_stay_put_whatever_is_being_copied() {
                 );
                 (b.x0, b.y0)
             });
-            assert_eq!(*seen.get_or_insert(spots), spots, "{size:?}");
+            // egui may snap a label by a fraction of a pixel between frames.
+            for (was, now) in seen.get_or_insert(spots).iter().zip(spots) {
+                let moved = (was.0 - now.0).abs().max((was.1 - now.1).abs());
+                assert!(moved < 0.5, "{size:?}: {was:?} to {now:?}");
+            }
             // Rows stack inside the left pane.
             let split = match size.0 {
                 1120. => 690.,

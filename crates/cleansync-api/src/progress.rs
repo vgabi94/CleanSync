@@ -18,9 +18,14 @@ const WINDOW_SECS: usize = 60;
 /// Files are saved in groups, so their rate needs a longer view than bytes do.
 const ENTRY_RATE_SECS: u64 = 10;
 const FILE_RATE_SECS: u64 = 3;
-const MIN_ENTRY_EVIDENCE_MS: u64 = 2_000;
-/// Below this average size, time goes into files rather than bytes.
-const TINY_FILE_BYTES: u64 = 64 * 1024;
+const MIN_EVIDENCE_MS: u64 = 2_000;
+const WORK_CELL_SECS: u64 = 3;
+/// Two minutes, so one group of small files cannot dominate the estimate.
+const WORK_CELLS: u64 = 40;
+/// Puts files and bytes on a similar scale while estimating.
+const FILE_UNIT: f64 = 2. * 1024. * 1024.;
+/// Assumed most per file until finished files show otherwise.
+const FILE_SECS: f64 = 0.02;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ActivityItem {
@@ -209,6 +214,65 @@ impl Buckets {
     }
 }
 
+/// Copying work per few active seconds: finished files and bytes, oldest first.
+#[derive(Default)]
+struct WorkLog(VecDeque<(u64, u64, u64)>);
+
+impl WorkLog {
+    fn add(&mut self, sec: u64, files: u64, bytes: u64) {
+        let cell = sec / WORK_CELL_SECS;
+        match self.0.back_mut() {
+            Some(last) if last.0 == cell => {
+                last.1 += files;
+                last.2 = last.2.saturating_add(bytes);
+            }
+            _ => self.0.push_back((cell, files, bytes)),
+        }
+        while self.0.len() > WORK_CELLS as usize {
+            self.0.pop_front();
+        }
+    }
+
+    /// Seconds for the remaining files and bytes. Small files cost time per file
+    /// and large ones per byte, so neither speed alone fits a mixed run. This
+    /// finds the two costs that best explain the recent cells, leaning on an
+    /// average when the cells cannot tell them apart.
+    fn seconds_left(&self, active_ms: u64, files_left: u64, bytes_left: u64) -> Option<f64> {
+        let now = active_ms as f64 / 1000.;
+        let first = (active_ms / 1000 / WORK_CELL_SECS + 1).saturating_sub(WORK_CELLS);
+        let (mut files, mut bytes) = (0., 0.);
+        let (mut ff, mut bb, mut fb, mut tf, mut tb, mut cells) = (0., 0., 0., 0., 0., 0.);
+        for &(cell, f, b) in self.0.iter().filter(|c| c.0 >= first) {
+            let (f, b) = (f as f64 * FILE_UNIT, b as f64);
+            let secs = (now - (cell * WORK_CELL_SECS) as f64).min(WORK_CELL_SECS as f64);
+            files += f;
+            bytes += b;
+            ff += f * f;
+            bb += b * b;
+            fb += f * b;
+            tf += secs * f;
+            tb += secs * b;
+            cells += 1.;
+        }
+        let span = now - (first * WORK_CELL_SECS) as f64;
+        if files + bytes <= 0. || span <= 0. {
+            return None;
+        }
+        let per_unit = span / (files + bytes);
+        let per_file = per_unit.min(FILE_SECS / FILE_UNIT);
+        let pull = (ff + bb) / cells;
+        let (ff, bb) = (ff + pull, bb + pull);
+        let (tf, tb) = (tf + pull * per_file, tb + pull * per_unit);
+        let det = ff * bb - fb * fb;
+        let file_cost = ((tf * bb - tb * fb) / det).clamp(per_file / 20., per_file * 20.);
+        let byte_cost = ((ff * tb - fb * tf) / det).clamp(per_unit / 20., per_unit * 20.);
+        // The two costs must add up to the time that actually passed.
+        let scale = span / (file_cost * files + byte_cost * bytes);
+        let left = file_cost * files_left as f64 * FILE_UNIT + byte_cost * bytes_left as f64;
+        Some(left * scale)
+    }
+}
+
 struct LiveCopy {
     order: u64,
     side: Side,
@@ -249,6 +313,9 @@ pub struct TransferTracker {
     totals: OutcomeTotals,
     bytes_completed: u64,
     bytes_total: u64,
+    /// Sizes of skipped and failed files, which will not be copied.
+    bytes_dropped: u64,
+    work: WorkLog,
     bytes: Buckets,
     entries: Buckets,
     live: HashMap<EntryKey, LiveCopy>,
@@ -291,6 +358,8 @@ impl TransferTracker {
             totals: OutcomeTotals::default(),
             bytes_completed: 0,
             bytes_total,
+            bytes_dropped: 0,
+            work: WorkLog::default(),
             bytes: Buckets::default(),
             entries: Buckets::default(),
             live: HashMap::new(),
@@ -476,6 +545,7 @@ impl TransferTracker {
             ActionEvent::Bytes { key, bytes } => {
                 self.bytes_completed = self.bytes_completed.saturating_add(bytes);
                 self.bytes.add(sec, bytes, WINDOW_SECS);
+                self.work.add(sec, 0, bytes);
                 if let Some(copy) = self.live.get_mut(key) {
                     copy.bytes = copy.bytes.saturating_add(bytes);
                     copy.recent.add(sec, bytes, FILE_RATE_SECS as usize);
@@ -545,6 +615,9 @@ impl TransferTracker {
             }
         };
         self.discard_bytes(key);
+        if !deleting && matches!(outcome, ActionOutcome::Skipped | ActionOutcome::Failed(_)) {
+            self.bytes_dropped += self.items.get(key).map_or(0, |i| i.size);
+        }
         if !deleting && self.live.values().all(|c| !c.written) {
             self.current = None;
         }
@@ -557,6 +630,9 @@ impl TransferTracker {
             // Folders take no measurable time and would distort files per second.
             if !matches!(outcome, ActionOutcome::CreatedFolder) {
                 self.entries.add(active_ms / 1000, 1, WINDOW_SECS);
+                if !deleting {
+                    self.work.add(active_ms / 1000, 1, 0);
+                }
             }
         }
         self.recent.truncate(MAX_ACTIVITY_ENTRIES - 1);
@@ -618,7 +694,9 @@ impl TransferTracker {
             let sum: u64 = samples_60s[WINDOW_SECS - span as usize..].iter().sum();
             sum / span
         };
-        let bytes_left = self.bytes_total.saturating_sub(self.bytes_completed);
+        let bytes_left = self
+            .bytes_total
+            .saturating_sub(self.bytes_completed + self.bytes_dropped);
         let eta_seconds = (current_bytes_per_sec > 0 && active_ms >= 500 && bytes_left > 0)
             .then(|| bytes_left.div_ceil(current_bytes_per_sec));
 
@@ -635,16 +713,26 @@ impl TransferTracker {
             TransferStage::Deleting => self.delete_total.saturating_sub(self.delete_processed),
             TransferStage::Finalizing => 0,
         };
-        let by_entry = deleting || entries_left > 0 && bytes_left / entries_left < TINY_FILE_BYTES;
-        let stage_eta_seconds = if self.cancelling || self.stage == TransferStage::Finalizing {
+        let enough = active_ms.saturating_sub(self.stage_started_ms) >= MIN_EVIDENCE_MS;
+        let stage_eta_seconds = if self.cancelling || paused || !enough || entries_left == 0 {
             None
-        } else if by_entry {
-            let enough = active_ms.saturating_sub(self.stage_started_ms) >= MIN_ENTRY_EVIDENCE_MS;
-            (enough && entry_rate > 0. && entries_left > 0)
-                .then(|| (entries_left as f64 / entry_rate).ceil() as u64)
+        } else if deleting {
+            (entry_rate > 0.).then(|| entries_left as f64 / entry_rate)
         } else {
-            eta_seconds
-        };
+            let idle = entry_rate == 0.
+                && samples_60s[WINDOW_SECS - ENTRY_RATE_SECS as usize..]
+                    .iter()
+                    .all(|n| *n == 0);
+            // Files are written but none is saved, so their cost is still unknown.
+            let unsaved = self.totals.files_created + self.totals.files_updated == 0
+                && self.live.values().any(|c| c.written);
+            if idle || unsaved {
+                None
+            } else {
+                self.work.seconds_left(active_ms, entries_left, bytes_left)
+            }
+        }
+        .map(|secs: f64| secs.round().max(1.) as u64);
 
         let mut active: Vec<_> = self.live.iter().filter(|(_, c)| !c.written).collect();
         active.sort_by_key(|(_, copy)| copy.order);

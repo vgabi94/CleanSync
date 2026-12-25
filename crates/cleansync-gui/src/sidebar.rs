@@ -104,8 +104,9 @@ impl Desktop {
             }
         }
 
-        let list = rect(x + 9., y + 103., w - 18., bounds.height() - 198.);
-        let mut list_ui = child(ui, list);
+        let list = rect(x + 9., y + 103., w - 18., bounds.height() - 236.);
+        // The bar runs in the margin, clear of the Log buttons.
+        let mut list_ui = child(ui, list.with_max_x(list.right() + theme::SCROLL_BAR));
         list_ui.spacing_mut().item_spacing.y = 0.;
         ScrollArea::vertical()
             .id_salt("profiles")
@@ -247,13 +248,17 @@ impl Desktop {
                     self.dialog = Some(Dialog::NewProfile(String::new()));
                 }
             });
-        for (i, (icon, label)) in [(Icon::Settings, "Settings"), (Icon::Info, "About")]
-            .into_iter()
-            .enumerate()
+        for (i, (icon, label)) in [
+            (Icon::History, "History"),
+            (Icon::Settings, "Settings"),
+            (Icon::Info, "About"),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let row = rect(
                 x + 10.,
-                bounds.bottom() - 97. + i as f32 * 38.,
+                bounds.bottom() - 135. + i as f32 * 38.,
                 w - 20.,
                 36.,
             );
@@ -271,13 +276,16 @@ impl Desktop {
                 muted(ui),
             );
             if response.clicked() {
-                if i == 0 {
-                    if let Ok(st) = &self.state {
-                        self.settings_draft = dialogs::SettingsDraft::from_settings(&st.settings);
+                match i {
+                    0 => self.open_history(),
+                    1 => {
+                        if let Ok(st) = &self.state {
+                            self.settings_draft =
+                                dialogs::SettingsDraft::from_settings(&st.settings);
+                        }
+                        self.dialog = Some(Dialog::Settings);
                     }
-                    self.dialog = Some(Dialog::Settings);
-                } else {
-                    self.dialog = Some(Dialog::About);
+                    _ => self.dialog = Some(Dialog::About),
                 }
             }
         }

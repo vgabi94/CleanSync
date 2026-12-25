@@ -29,7 +29,9 @@ pub use copy::{
 };
 pub use event::{ActionEvent, ActionOutcome};
 pub use filter::{DirectoryFilter, FilterDecision, FilterOptions, canonical_rule_source};
-pub use job::{CancellationToken, ErrorCode, ErrorLocation, SyncError, format_local_hms};
+pub use job::{
+    CancellationToken, ErrorCode, ErrorLocation, SyncError, format_local_datetime, format_local_hms,
+};
 pub use plan::{
     Action, ConflictOrigin, DEFAULT_PLAN_LIFETIME_S, DetectedRename,
     LARGE_DELETE_WARNING_THRESHOLD, OperationCounts, Plan, PlanItem, PlanOptions, ReviewedAction,

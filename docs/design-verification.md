@@ -60,7 +60,7 @@ Verified by `n30_design_resize_themes_dpi_unicode_and_accessibility_acceptance`,
 | 30 | `Filters` modal with `Saved bypasses` list and staged `Remove` | `editors.rs`, `dialogs.rs` | Verified (`n34`, `n37`, refreshed `docs/screenshots/filters.png`) |
 | 31 | `Transfer` modal `Recent activity` focusable full-path tooltips and failure reasons | `transfer.rs` | Verified (`n35_transfer_activity_full_path_tooltips_and_structured_reports`) |
 | 32–33 | Structured `Report` dialogs (severity summary, scrollable **Files needing attention** ordering Errors before Warnings, **Run notices**, pinned `View history` + `Close`) | `transfer.rs`, `dialogs.rs`, `sidebar.rs` | Verified (`n35`) |
-| 34 | `About CleanSync` (embedded 48×48 icon, actual version, platform label, copyright, GNU GPL v3.0 or later, offline full GPL viewer, Third-party notices) | `dialogs.rs`, `theme.rs`, `lib.rs` | Verified (`n36_about_dialog_and_embedded_licenses_work_from_empty_directory`, `n37`) |
+| 34 | `About CleanSync` (embedded 48×48 icon, actual version, copyright, GNU GPL v3.0 or later, offline full GPL viewer, Third-party notices) | `dialogs.rs`, `theme.rs`, `lib.rs` | Verified (`n36_about_dialog_and_embedded_licenses_work_from_empty_directory`, `n37`) |
 
 ## V3 Transfer Progress (N38–N41)
 
@@ -86,6 +86,6 @@ fixture and visually inspected at full resolution to confirm:
 
 ## Recorded Intentional Deviations & Remaining Platform Checks
 
-1. **Frame 03 (`Follow symbolic links`)**: Rendered disabled with the explanation `"Symbolic links and junctions are always skipped."` per the v1 safety invariant that protects links and directory junctions from loop traversal or out-of-root writes.
+1. **Frame 03 (symbolic links)**: There is no option to follow links. The dialog states `"Symbolic links and junctions are always skipped."` per the v1 safety invariant that protects links and directory junctions from loop traversal or out-of-root writes.
 2. **Frame 08 (`Both copies changed`)**: For structural conflicts that cannot safely be overwritten (`TypeMismatch`, `NameCollision`, `Inaccessible`, `Unknown`), `Replace destination` and `Replace source` are intentionally disabled while `Skip this file` remains active.
 3. **Native Linux & macOS visual runs**: Headless egui layout, AccessKit, theme, and DPI tests are cross-platform and run cleanly on Windows x64; native Linux (Wayland/X11) and macOS desktop window/picker verification remains pending native CI runners.

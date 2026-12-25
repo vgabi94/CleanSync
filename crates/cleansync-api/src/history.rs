@@ -524,7 +524,7 @@ impl HistoryStore {
     }
 }
 
-fn validate_job_id(job_id: &str) -> Result<(), SyncError> {
+pub(crate) fn validate_job_id(job_id: &str) -> Result<(), SyncError> {
     let ok = job_id.starts_with("job_")
         && job_id.len() > 4
         && job_id.len() <= 80

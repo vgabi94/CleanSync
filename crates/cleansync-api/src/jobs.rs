@@ -16,7 +16,8 @@ use crate::{
     OperationKind, PairId, Plan, PlanStore, PortableState, RemoveOptions, RunIssue, RunOutcome,
     RunRecord, Side, SyncError, TransferSnapshot, TransferStage, TransferTracker, TrashAdapter,
     ValidatedPlan, execute_copies, execute_deletions, plan_store::now_unix_s, planned_copy_limit,
-    preflight_destinations, resolve_copy_concurrency, validate_copy_concurrency,
+    preflight_destinations, resolve_copy_concurrency, run_log::write_run_log,
+    validate_copy_concurrency,
 };
 
 /// Snapshots copy the whole activity list, which costs more than a tiny file.
@@ -234,6 +235,7 @@ pub struct ExecuteOptions {
 struct Tuning {
     concurrency: CopyConcurrency,
     batch_files: Option<usize>,
+    keep_sync_logs: bool,
 }
 
 impl Tuning {
@@ -247,7 +249,8 @@ impl Tuning {
                 app.as_ref()
                     .map_or(CopyConcurrency::Auto, |s| s.copy_concurrency),
             )?,
-            batch_files: app.map(|s| s.batch_files),
+            batch_files: app.as_ref().map(|s| s.batch_files),
+            keep_sync_logs: app.is_none_or(|s| s.keep_sync_logs),
         })
     }
 }
@@ -598,6 +601,10 @@ pub fn execute_validated_plan(
                 record.completed_at_unix_s = Some(options.now_unix_s.unwrap_or_else(now_unix_s));
                 record.outcome = RunOutcome::Error;
                 record.warnings.push(err.clone());
+                if tuning.keep_sync_logs {
+                    // The error below matters more than a missing log.
+                    let _ = write_run_log(data_dir, plan, &record, Some(&err.message));
+                }
                 history.save_run(&record)?;
                 return Err(err);
             }
@@ -733,6 +740,27 @@ pub fn execute_validated_plan(
         let error_total = record.failed.len().max(record.error_issue_count());
         let warning_total = record.warnings.len().max(record.warning_issue_count());
         record.outcome = RunOutcome::classify(cancelled, error_total, warning_total);
+        if tuning.keep_sync_logs
+            && let Err(e) = write_run_log(data_dir, plan, &record, None)
+        {
+            let message = format!("Could not save the log of this run: {e}");
+            record
+                .warnings
+                .push(SyncError::new(ErrorCode::PartialCompletion, &message));
+            record.issues.push(RunIssue {
+                severity: IssueSeverity::Warning,
+                operation: "Run".into(),
+                pair_id: None,
+                relative_path: None,
+                side: None,
+                resolved_path: None,
+                code: Some(ErrorCode::PartialCompletion),
+                message,
+                recovery_hint: None,
+                original_intact: false,
+            });
+            record.outcome = RunOutcome::classify(cancelled, error_total, warning_total + 1);
+        }
         history.save_run(&record)?;
         if plan.profile.mode == crate::SyncMode::TwoWay && !record.dry_run {
             publisher.change(|t, _| t.set_step(OperationKind::UpdatingBaseline));

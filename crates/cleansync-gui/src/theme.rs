@@ -7,6 +7,9 @@ const REGULAR: &str = "IBM Plex Sans";
 const BOLD: &str = "IBM Plex Sans Bold";
 const FALLBACK: &str = "Droid Sans Fallback";
 pub const CONTROL_HEIGHT: f32 = 28.0;
+pub const SCROLL_BAR: f32 = 8.0;
+/// Room beside scrolling content: a gap, then the bar.
+pub const SCROLL_GUTTER: f32 = 16.0;
 
 pub const GPL_LICENSE: &str = include_str!("../../../LICENSE");
 pub const COPYRIGHT: &str = "Copyright (C) 2026 Gabriel-Eugen Vaduva.";
@@ -22,18 +25,6 @@ pub const LICENSES: [(&str, &str); 2] = [
         include_str!("../../../assets/fonts/Droid-NOTICE.txt"),
     ),
 ];
-
-pub fn platform_label() -> String {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("windows", "x86_64") => "Windows x64".into(),
-        ("windows", "aarch64") => "Windows ARM64".into(),
-        ("linux", "x86_64") => "Linux x64".into(),
-        ("linux", "aarch64") => "Linux ARM64".into(),
-        ("macos", "aarch64") => "macOS Apple Silicon".into(),
-        ("macos", "x86_64") => "macOS Intel".into(),
-        (os, arch) => format!("{os} {arch}"),
-    }
-}
 
 pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(BOLD.into()))
@@ -98,6 +89,9 @@ pub fn install(ctx: &Context) {
             spacing.button_padding = vec2(10.0, 4.0);
             spacing.icon_width = 16.0;
             spacing.icon_width_inner = 9.0;
+            // Bars get their own strip with a gap instead of covering content.
+            spacing.scroll.bar_width = SCROLL_BAR;
+            spacing.scroll.floating_allocated_width = SCROLL_GUTTER;
             let v = &mut style.visuals;
             v.panel_fill = color(0xf1f5fa, 0x101b2b);
             v.window_fill = surface;

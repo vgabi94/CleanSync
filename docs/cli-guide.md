@@ -62,6 +62,10 @@ cleansync schema
 cleansync version --json
 ```
 
+### Sync Logs
+
+Each run writes `<data-dir>/logs/runs/<JOB_ID>.log`. It lists every folder and file created, updated, recycled, permanently deleted, skipped or failed, and planned work a cancelled or failed run did not finish. The file is written when the run ends, so a crash leaves none. Dry runs do not write one. Turn logs off with `cleansync config set keep_sync_logs false`.
+
 ### Copy Limits
 
 `copy_concurrency` sets how many files are copied at once on one drive. `auto` uses 4 when both drives are SSDs, and 1 for hard disks and drives that do not report their type. Many USB adapters do not.

@@ -275,8 +275,16 @@ impl Table {
             scroll = scroll.vertical_scroll_offset(y);
         }
         body_ui.spacing_mut().item_spacing.y = 0.;
+        let visible_right = body_ui.clip_rect().right();
         let result = scroll.show_rows(&mut body_ui, height, count, |ui, range| {
             let y = ui.max_rect().top();
+            // In a narrow window the bar sits over columns that are scrolled
+            // sideways. Keep a strip clear for it.
+            if bounds.right() > visible_right + 0.5 && count as f32 * height > body.height() {
+                let clip = ui.clip_rect();
+                let right = clip.right().min(visible_right - theme::SCROLL_GUTTER);
+                ui.set_clip_rect(clip.with_max_x(right));
+            }
             for (offset, index) in range.clone().enumerate() {
                 let row = band(body, y + offset as f32 * height, height);
                 let mut row_ui = child(ui, row);

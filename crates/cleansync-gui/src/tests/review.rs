@@ -690,15 +690,60 @@ fn profiles_settings_history_and_overdue_boundary_persist_across_restart() {
     };
     assert!(diag.is_none(), "expected Report, got {diag:?}");
 
+    // The report links to the log of this run.
+    static OPENED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    app.open_file = |path| {
+        *OPENED.lock().unwrap() = Some(fs::read_to_string(path)?);
+        Ok(())
+    };
+    click(&ctx, &mut app, 1120., "Open log", 0);
+    let log = OPENED.lock().unwrap().take().expect("log opened");
+    let copied = dst.join("item.txt").display().to_string();
+    assert!(
+        log.lines()
+            .any(|l| l.starts_with("Created ") && l.ends_with(&copied)),
+        "{log}"
+    );
+
     // 3. Open Frame 12 History directly from Frame 11 Report ("View history").
     click(&ctx, &mut app, 1120., "View history", 0);
     assert!(matches!(&app.dialog, Some(Dialog::History(runs)) if !runs.is_empty()));
+    let started = match &app.dialog {
+        Some(Dialog::History(runs)) => {
+            cleansync_api::format_local_datetime(runs[0].started_at_unix_s)
+        }
+        _ => unreachable!(),
+    };
+    let _ = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    let nodes = window(&ctx, &mut app, 1120., 660., 1., vec![])
+        .platform_output
+        .accesskit_update
+        .unwrap()
+        .nodes;
+    assert!(nodes.iter().any(|(_, n)| n.value() == Some(&started)));
     click(&ctx, &mut app, 1120., "Done", 0);
+
+    // Sync options are kept without opening Edit profile. Folder edits are not.
+    app.preview.pairs[0].destination = root.join("elsewhere").display().to_string();
+    click(&ctx, &mut app, 1120., "Synchronization mode · Update", 0);
+    click(&ctx, &mut app, 1120., "Mirror", 0);
+    click(&ctx, &mut app, 1120., "Time and size", 0);
+    click(&ctx, &mut app, 1120., "Content hash", 0);
+    click(&ctx, &mut app, 1120., "Apply", 0);
+    assert!(app.dialog.is_none());
 
     // 4. Restart Desktop from the same portable data dir: profile and history survive!
     let (state2, _) = PortableState::open(root.into()).unwrap();
     let mut app2 = Desktop::new(Ok(state2));
     assert_eq!(app2.profiles[0].id.as_deref(), Some(saved_id.as_str()));
+    assert_eq!(app2.preview.mode, cleansync_api::SyncMode::Mirror);
+    assert_eq!(app2.preview.comparison, cleansync_api::Comparison::Blake3);
+    assert_eq!(app2.preview.pairs[0].destination, dst.display().to_string());
+
+    // The sidebar opens the same history.
+    click(&ctx, &mut app2, 1120., "History", 0);
+    assert!(matches!(&app2.dialog, Some(Dialog::History(runs)) if !runs.is_empty()));
+    click(&ctx, &mut app2, 1120., "Done", 0);
 
     // Verify exact 168-hour boundary in sidebar summary!
     let summary = cleansync_api::HistoryStore::open(root)
@@ -860,7 +905,7 @@ fn update_checks_respect_opt_out_quiet_offline_manual_inline_and_not_now_dismiss
     app2.state
         .as_mut()
         .unwrap()
-        .save_general_settings(true, false)
+        .save_general_settings(true, false, true)
         .unwrap();
     let (reopened, _lock) = PortableState::open(tmp2.path().to_path_buf()).unwrap();
     let mut app2 = Desktop::new(Ok(reopened));
@@ -1995,7 +2040,6 @@ fn n36_about_dialog_and_embedded_licenses_work_from_empty_directory() {
             .any(|(_, n)| n.value().or(n.label()).is_some_and(|s| s.contains(needle)))
     };
     assert!(has_text(env!("CARGO_PKG_VERSION")));
-    assert!(has_text(&theme::platform_label()));
     assert!(has_text("Copyright (C) 2026 Gabriel-Eugen Vaduva."));
     assert!(has_text("GNU General Public License v3.0 or later"));
 

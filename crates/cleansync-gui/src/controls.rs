@@ -17,6 +17,7 @@ pub enum Icon {
     Plus,
     Settings,
     Info,
+    History,
     Compare,
     Sync,
     FilePlus,
@@ -89,6 +90,10 @@ impl Icon {
                 paint.circle_stroke(center, 7., stroke);
                 paint.circle_filled(point(8., 5.), 1., color);
                 line(&[(8., 7.), (8., 12.)]);
+            }
+            Self::History => {
+                paint.circle_stroke(center, 7., stroke);
+                line(&[(8., 4.), (8., 8.5), (11., 10.)]);
             }
             Self::Compare => {
                 paint.circle_stroke(point(6., 6.), 5.5, stroke);
@@ -324,6 +329,45 @@ pub type Picker = fn(&str) -> Option<std::path::PathBuf>;
 
 pub fn pick_folder(label: &str) -> Option<std::path::PathBuf> {
     rfd::FileDialog::new().set_title(label).pick_folder()
+}
+
+/// Open a file with the program the system uses for it.
+pub fn open_file(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: `wide` is null-terminated and outlives the call. The other
+        // pointers may be null.
+        let code = unsafe {
+            windows_sys::Win32::UI::Shell::ShellExecuteW(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                wide.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+            )
+        } as usize;
+        // Values up to 32 are error codes.
+        if code > 32 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        let mut child = std::process::Command::new(opener).arg(path).spawn()?;
+        // Collect the exit status so no finished process is left behind.
+        std::thread::spawn(move || child.wait());
+        Ok(())
+    }
 }
 
 /// The caller owns the value. Cancelling the native dialog leaves it untouched.

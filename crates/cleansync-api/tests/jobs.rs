@@ -100,7 +100,7 @@ fn transfer_tracker_excludes_paused_time_detects_stalls_and_computes_eta() {
     assert_eq!(snap.current_bytes_per_sec, 100_000);
     assert_eq!(
         (snap.eta_seconds, snap.stage_eta_seconds),
-        (Some(7), Some(7))
+        (Some(7), Some(5))
     );
     assert_eq!(snap.samples_60s.len(), 60);
 

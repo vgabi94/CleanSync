@@ -653,6 +653,22 @@ fn rates_and_estimates_follow_the_current_stage() {
     );
     assert_eq!(later.samples_60s, vec![0; 60]);
 
+    // Small files move few bytes. That must not make the large ones look slow.
+    // 300 files take 10 ms each, then 100 files of 100 MB run at 1 GB/s: 13 s.
+    let mut t = TransferTracker::new("j".into(), 400, 0, 10_000_000_000, 0);
+    for (i, key) in keys[..300].iter().enumerate() {
+        copy(&mut t, key, 1_000, i as u64 * 10);
+    }
+    let small = t.snapshot(2_999);
+    assert!(small.eta_seconds.unwrap() > 10_000);
+    let estimate = small.stage_eta_seconds.unwrap();
+    assert!(estimate < 60, "{estimate}");
+    for (i, key) in keys[300..350].iter().enumerate() {
+        copy(&mut t, key, 100_000_000, 3_000 + i as u64 * 100);
+    }
+    let estimate = t.snapshot(8_000).stage_eta_seconds.unwrap();
+    assert!((4..=7).contains(&estimate), "{estimate}");
+
     // Large files are estimated by bytes. Each reports its own speed.
     let mut t = TransferTracker::new("j".into(), 2, 0, 40_000_000, 0);
     for key in &keys[..2] {

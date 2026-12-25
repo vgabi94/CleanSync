@@ -9,6 +9,7 @@ use egui::{Align, Button, Color32, ComboBox, Layout, RichText, ScrollArea};
 pub(super) struct SettingsDraft {
     pub respect_gitignore: bool,
     pub check_for_updates_on_startup: bool,
+    pub keep_sync_logs: bool,
     pub error: Option<String>,
 }
 
@@ -17,6 +18,7 @@ impl Default for SettingsDraft {
         Self {
             respect_gitignore: true,
             check_for_updates_on_startup: true,
+            keep_sync_logs: true,
             error: None,
         }
     }
@@ -27,6 +29,7 @@ impl SettingsDraft {
         Self {
             respect_gitignore: s.respect_gitignore,
             check_for_updates_on_startup: s.check_for_updates_on_startup,
+            keep_sync_logs: s.keep_sync_logs,
             error: None,
         }
     }
@@ -261,6 +264,7 @@ impl Desktop {
                                 if *method != self.preview.comparison {
                                     self.preview.comparison = *method;
                                     self.preview.invalidate();
+                                    self.persist_sync_options();
                                     self.table.reset_scroll();
                                 }
                                 close = true;
@@ -282,6 +286,7 @@ impl Desktop {
                                     self.preview.custom_rules = draft.custom_rules;
                                     self.preview.safety = draft.safety.clone();
                                     self.preview.invalidate();
+                                    self.persist_sync_options();
                                     self.table.reset_scroll();
                                 }
                                 close = true;
@@ -424,7 +429,7 @@ impl Desktop {
                                 close = true;
                             }
                             close |= transfer::interrupted_buttons(ui, draft, &mut self.dialog);
-                        } else if let Dialog::Report(_) = &view {
+                        } else if let Dialog::Report(record) = &view {
                             close |= ui
                                 .add(
                                     Button::new(RichText::new("Close").color(Color32::WHITE))
@@ -433,6 +438,23 @@ impl Desktop {
                                 .clicked();
                             if ui.button("View history").clicked() {
                                 self.open_history();
+                                close = true;
+                            }
+                            if let Ok(state) = &self.state
+                                && let Some(log) =
+                                    cleansync_api::run_log_path(&state.root, &record.job_id)
+                                && ui
+                                    .add(
+                                        Button::new(RichText::new("Open log").color(accent(ui)))
+                                            .frame(false),
+                                    )
+                                    .clicked()
+                                && let Err(error) = (self.open_file)(&log)
+                            {
+                                self.dialog = Some(Dialog::Message(
+                                    "Cannot open the log".into(),
+                                    format!("{error}\n{}", log.display()),
+                                ));
                                 close = true;
                             }
                         } else if let Dialog::History(_) = &view {
@@ -468,14 +490,16 @@ impl Desktop {
                             {
                                 let draft = &mut self.settings_draft;
                                 if let Ok(state) = &mut self.state {
-                                    let (gitignore, updates) = (
+                                    let (gitignore, updates, logs) = (
                                         draft.respect_gitignore,
                                         draft.check_for_updates_on_startup,
+                                        draft.keep_sync_logs,
                                     );
-                                    match state.save_general_settings(gitignore, updates) {
+                                    match state.save_general_settings(gitignore, updates, logs) {
                                         Ok(()) => {
                                             state.settings.respect_gitignore = gitignore;
                                             state.settings.check_for_updates_on_startup = updates;
+                                            state.settings.keep_sync_logs = logs;
                                             draft.error = None;
                                             close = true;
                                         }
@@ -620,10 +644,6 @@ impl Desktop {
                     tip(&response, description);
                 }
                 ui.separator();
-                ui.add_enabled(
-                    false,
-                    egui::Checkbox::new(&mut false, "Follow symbolic links"),
-                );
                 ui.weak("Symbolic links and junctions are always skipped.");
             }
             Dialog::SyncSettings(draft) => {
@@ -922,6 +942,10 @@ impl Desktop {
                     "Respect .gitignore by default",
                 );
                 ui.checkbox(
+                    &mut self.settings_draft.keep_sync_logs,
+                    "Keep a log of every sync",
+                );
+                ui.checkbox(
                     &mut self.settings_draft.check_for_updates_on_startup,
                     "Check for updates at startup",
                 );
@@ -989,11 +1013,7 @@ impl Desktop {
                     ui.add_space(6.);
                     ui.vertical(|ui| {
                         ui.label(RichText::new("CleanSync").font(theme::bold(18.)));
-                        ui.weak(format!(
-                            "Version {} · {}",
-                            env!("CARGO_PKG_VERSION"),
-                            theme::platform_label()
-                        ));
+                        ui.weak(concat!("Version ", env!("CARGO_PKG_VERSION")));
                     });
                 });
                 ui.add_space(8.);
@@ -1096,6 +1116,7 @@ impl Desktop {
                                 });
                             });
                         });
+                        ui.weak(cleansync_api::format_local_datetime(run.started_at_unix_s));
                         ui.separator();
                     }
                     if let Some(rec) = open_record {

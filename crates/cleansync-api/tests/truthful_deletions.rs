@@ -275,3 +275,50 @@ fn older_windows_records_are_not_presented_as_recycled() {
     assert_eq!((legacy.trashed, legacy.removed_unverified), expected);
     assert_eq!(fs::read_to_string(&path).unwrap(), old, "log was rewritten");
 }
+
+#[test]
+fn each_run_keeps_a_log_of_what_really_happened() {
+    let log = |f: &Fixture, id: &str| cleansync_api::run_log_path(&f.data, id);
+    let run = |f: &Fixture, dry: bool, cancel_early: bool| {
+        fs::write(f.right.join("new.txt"), b"older").unwrap();
+        fs::write(f.left.join("extra.txt"), b"x").unwrap();
+        let plan = f.plan(SyncMode::Mirror, DeletionPolicy::Trash);
+        let cancel = CancellationToken::default();
+        let mut bin = Bin::new(f.dir.path());
+        bin.cancel_after_first = cancel_early.then(|| cancel.clone());
+        f.run(&plan, &bin, dry, &cancel, |_| {}).unwrap()
+    };
+    let count = |text: &str, label: &str| {
+        text.lines()
+            .filter(|l| l.split("  ").next() == Some(label))
+            .count()
+    };
+
+    let f = Fixture::new();
+    let done = run(&f, false, false);
+    let text = fs::read_to_string(log(&f, &done.job_id).unwrap()).unwrap();
+    assert!(text.contains("Mode:      Mirror"), "{text}");
+    for (label, n) in [("Created", 1), ("Updated", 1), ("Recycled", 3)] {
+        assert_eq!(count(&text, label), n, "{label}\n{text}");
+    }
+    assert!(text.contains(&f.right.join("extra.txt").display().to_string()));
+    assert_eq!(count(&text, "Not deleted"), 0);
+
+    // Work that a cancelled run left behind is listed too.
+    let f = Fixture::new();
+    let stopped = run(&f, false, true);
+    assert_eq!(stopped.state, JobState::Cancelled);
+    let text = fs::read_to_string(log(&f, &stopped.job_id).unwrap()).unwrap();
+    assert!(text.contains("Result:    Cancelled"), "{text}");
+    assert_eq!(count(&text, "Recycled"), 1, "{text}");
+    assert_eq!(count(&text, "Not deleted"), 2, "{text}");
+
+    // Dry runs change nothing, and the setting turns logs off.
+    let f = Fixture::new();
+    let dry = run(&f, true, false);
+    assert!(log(&f, &dry.job_id).is_none());
+    let (state, _) = cleansync_api::PortableState::open(f.data.clone()).unwrap();
+    state.config_set("keep_sync_logs", "false").unwrap();
+    let off = run(&f, false, false);
+    assert!(log(&f, &off.job_id).is_none());
+}
