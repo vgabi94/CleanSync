@@ -74,16 +74,16 @@ fn cli_profile_lifecycle_config_copy_concurrency_and_history() -> io::Result<()>
     assert_eq!(back_auto["value"], "auto");
     assert_eq!(
         cli(&s, &["config", "get", "batch_files"], 0)?["value"],
-        "64"
+        "32"
     );
-    cli(&s, &["config", "set", "batch_files", "256"], 0)?;
+    cli(&s, &["config", "set", "batch_files", "128"], 0)?;
     for bad in ["0", "1025", "many"] {
         let err = cli(&s, &["config", "set", "batch_files", bad], 2)?;
         assert_eq!(err["code"], "invalid_arguments");
     }
     assert_eq!(
         cli(&s, &["config", "get", "batch_files"], 0)?["value"],
-        "256"
+        "128"
     );
 
     // 2. Profile create -> sync by saved name -> rename preserves profile_id & history!

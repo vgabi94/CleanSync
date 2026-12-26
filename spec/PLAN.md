@@ -398,11 +398,14 @@ On 24 December 2026 this rule replaced the adaptive controller from N21b. Drive 
 #### Configuration and device limits
 
 - **Copies per device** defaults to Auto and has no control in the desktop app. Accept the TOML value `"auto"` or a positive integer in `performance.copy_concurrency`. Expose the same choices in the CLI and MCP request schemas. Reject invalid or unsupported values before scanning and report the supported range.
-- **Auto** allows four copies at once on an SSD and one on a hard disk or an unidentified drive. A copy uses a slot on both its drives, so the slower drive decides.
+- **Auto** starts with up to four writers on an SSD and one on a hard disk or an unidentified drive. A copy uses a slot on both drives. Share the slot across partitions when Windows reports the same storage device number or Linux reports the same parent block device. Keep volume identity checks independent of scheduling.
+- Keep one controller per destination device for each run. Start with byte targets of 64 MiB for SSD, 32 MiB for HDD and 16 MiB for unidentified storage. Start with file targets of 256, 128 and 64 respectively, subject to all resource and configured limits. Adjust byte targets between 4 and 128 MiB. A slow destination can reduce the target and SSD writer count. Require three fast groups before increasing them. Exclude source waits from decisions to reduce destination throughput.
+- When the endpoints have distinct identities and the destination is not a known HDD, Auto can stage one group while the previous group commits. Keep both device slots until outstanding work settles. Fall back to inline commits under resource pressure. Drain on root changes and before leaving the copy stage. A hard failure prevents publication of the next staged batch. Keep verification and replacement in the same order in both paths.
+- Stream large files sequentially. Where supported, request intermediate write-back at adaptive intervals without adding a full sync at each interval. Always perform the normal final commit. A fixed concurrency number disables adaptive scheduling and uses the 64 MiB grouping threshold.
 - **A number** sets the limit for every drive. The failure handling in section 6 applies in both modes. A value of 1 serializes copies sharing a device. Independent devices may still work in parallel.
 - **The most specific number wins**, in every interface: the run, then the profile, then the app setting. A profile left on Auto follows the app setting. An explicit Auto for one run overrides both.
 - **Drive type** comes from the operating system without elevated rights: the seek penalty property on Windows and `queue/rotational` on Linux. macOS, network shares, and drives or USB adapters that do not answer count as unidentified.
-- **Files per batch** is the number of small files saved to the drive together, from 1 to 1024 and 64 by default. It has no control in the desktop app. Store it as `performance.batch_files` in the app settings and apply it to GUI, CLI and MCP runs. A batch also ends at 16 MB. Unix uses at most 16 because staged files stay open.
+- **Files per batch** sets the maximum number of small files saved together, from 1 to 1024 and 32 by default. It has no control in the desktop app. Store it as `performance.batch_files` in the app settings and apply it to GUI, CLI and MCP runs. Unix uses at most 16. The shared handle budget can end a group earlier. With the default 64 handles, allow up to 30 files per group when overlapping two batches.
 - Keep scan workers separate from copy workers. If a volume cannot be identified, share one conservative budget across the affected paths.
 - Budget both source reads and destination writes across pairs and concurrent jobs. Reserve both slots together, charging a shared device once. Queue fairly when either endpoint is full. Enforce global worker, memory and open-file ceilings in both modes. Release reservations on every exit path. Never let a task hold one device while waiting for the other.
 - Parallelize independent files. Keep each individual file sequential. Preserve plan dependencies, directory creation and removal order, verification, locks, approvals, exclusions and safe replacement. On I/O failure, follow section 6.
@@ -416,7 +419,7 @@ See [FreeFileSync per-device performance settings](https://freefilesync.org/manu
 
 | Scenario | Required result |
 |---|---|
-| SSD, hard disk and unidentified drives | Auto allows 4, 1 and 1. |
+| SSD, hard disk and unidentified drives | Auto starts at 4, 1 and 1. |
 | Empty plan, zero-byte files, one large file, short job | No division by zero, artificial delays or extra work. |
 | Unknown devices, shared source, shared destination and opposite directions | Account for both endpoints without double-charging. Assert every ceiling, fair progress and no deadlock. |
 | Fixed values, invalid input and override precedence | Respect the same limit across interfaces. Invalid settings fail early. |

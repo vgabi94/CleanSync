@@ -42,13 +42,51 @@ pub(crate) fn volume_name(path: &Path) -> Option<Vec<u16>> {
 }
 
 #[cfg(windows)]
-fn spins(path: &Path) -> Option<bool> {
+fn open_volume(path: &Path) -> Option<std::fs::File> {
     use std::{
         ffi::OsString,
         fs::File,
-        os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle},
-        ptr,
+        os::windows::{ffi::OsStringExt, fs::OpenOptionsExt},
     };
+    let name = volume_name(path)?;
+    File::options()
+        .access_mode(0)
+        .open(OsString::from_wide(name.strip_suffix(&[0])?))
+        .ok()
+}
+
+/// Scheduling only. Partitions on one drive share its queue. A device
+/// number can be recycled, so it must never replace a volume safety check.
+#[cfg(windows)]
+pub(crate) fn disk_id(path: &Path) -> Option<String> {
+    use std::{os::windows::io::AsRawHandle, ptr};
+    use windows_sys::Win32::System::{
+        IO::DeviceIoControl,
+        Ioctl::{IOCTL_STORAGE_GET_DEVICE_NUMBER, STORAGE_DEVICE_NUMBER},
+    };
+    let volume = open_volume(path)?;
+    let mut reply = STORAGE_DEVICE_NUMBER::default();
+    let mut returned = 0;
+    // SAFETY: A synchronous query with no input and a live, sized output.
+    let ok = unsafe {
+        DeviceIoControl(
+            volume.as_raw_handle(),
+            IOCTL_STORAGE_GET_DEVICE_NUMBER,
+            ptr::null(),
+            0,
+            (&raw mut reply).cast(),
+            size_of_val(&reply) as u32,
+            &mut returned,
+            ptr::null_mut(),
+        )
+    };
+    (ok != 0 && returned as usize >= size_of_val(&reply) && reply.DeviceNumber != u32::MAX)
+        .then(|| format!("disk:{}:{}", reply.DeviceType, reply.DeviceNumber))
+}
+
+#[cfg(windows)]
+fn spins(path: &Path) -> Option<bool> {
+    use std::{os::windows::io::AsRawHandle, ptr};
     use windows_sys::Win32::System::{
         IO::DeviceIoControl,
         Ioctl::{
@@ -56,12 +94,7 @@ fn spins(path: &Path) -> Option<bool> {
             STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
         },
     };
-    let name = volume_name(path)?;
-    // No access rights, so this handle can only ask about the drive.
-    let volume = File::options()
-        .access_mode(0)
-        .open(OsString::from_wide(name.strip_suffix(&[0])?))
-        .ok()?;
+    let volume = open_volume(path)?;
     let query = STORAGE_PROPERTY_QUERY {
         PropertyId: StorageDeviceSeekPenaltyProperty,
         QueryType: PropertyStandardQuery,
@@ -86,21 +119,35 @@ fn spins(path: &Path) -> Option<bool> {
 }
 
 #[cfg(target_os = "linux")]
-fn spins(path: &Path) -> Option<bool> {
+fn block_device(path: &Path) -> Option<std::path::PathBuf> {
     use std::{fs, os::unix::fs::MetadataExt};
     let dev = fs::metadata(path).ok()?.dev();
     let (major, minor) = (libc::major(dev), libc::minor(dev));
-    let device = fs::canonicalize(format!("/sys/dev/block/{major}:{minor}")).ok()?;
-    // A partition has no queue of its own. Its disk is the parent folder.
-    let answer = [Some(device.as_path()), device.parent()]
-        .into_iter()
-        .flatten()
-        .find_map(|d| fs::read_to_string(d.join("queue/rotational")).ok())?;
+    let mut device = fs::canonicalize(format!("/sys/dev/block/{major}:{minor}")).ok()?;
+    if device.join("partition").exists() {
+        device.pop();
+    }
+    Some(device)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn disk_id(path: &Path) -> Option<String> {
+    Some(block_device(path)?.to_string_lossy().into_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn spins(path: &Path) -> Option<bool> {
+    let answer = std::fs::read_to_string(block_device(path)?.join("queue/rotational")).ok()?;
     match answer.trim() {
         "0" => Some(false),
         "1" => Some(true),
         _ => None,
     }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub(crate) fn disk_id(_: &Path) -> Option<String> {
+    None
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]

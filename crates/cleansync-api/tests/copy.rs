@@ -4,7 +4,7 @@ use std::{
     io::{self, Read},
     path::Path,
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -12,9 +12,9 @@ use std::{
 
 use cleansync_api::{
     CancellationToken, CompareOptions, Comparison, CopyBackend, CopyConcurrency, CopyOptions,
-    ErrorCode, FilterOptions, Filters, FolderPair, OsCopyBackend, Performance, PlanOptions,
-    Profile, RunRequest, STAGING_PREFIX, Safety, StagedFile, SyncError, SyncMode, VolumeIdentity,
-    cleanup_staging_files, execute_copies,
+    DeviceBudget, DeviceClass, ErrorCode, FilterOptions, Filters, FolderPair, OsCopyBackend,
+    Performance, PlanOptions, Profile, ResourceLimits, RunRequest, STAGING_PREFIX, Safety,
+    StagedFile, SyncError, SyncMode, VolumeIdentity, cleanup_staging_files, execute_copies,
 };
 
 fn write_at(path: &Path, data: &[u8], secs: u64) {
@@ -382,8 +382,8 @@ fn injected_write_flush_verify_rename_and_cancel_failures_preserve_original_targ
     let dir = tempfile::tempdir().unwrap();
     let left = dir.path().join("src");
     let right = dir.path().join("dst");
-    // >256 KiB so the second read loop sees cancellation cleanly.
-    write_at(&left.join("big.bin"), &vec![b'X'; 300_000], 1_700_000_500);
+    // >1 MiB so the second read loop sees cancellation cleanly.
+    write_at(&left.join("big.bin"), &vec![b'X'; 1_200_000], 1_700_000_500);
     write_at(&right.join("big.bin"), b"keep-old", 1_700_000_100);
     let plan = plan_for(dir.path(), &left, &right, false);
     let backend = SharedFaultBackend::new(Fault::CancelMidWrite(cancel.clone()));
@@ -473,6 +473,11 @@ struct GroupBackend {
     /// Fail only this occurrence of `fail`, counted from zero.
     fail_at: Option<usize>,
     cancel_on_write: Option<(usize, CancellationToken)>,
+    // A test can hold the first commit until the next file is staged.
+    overlap: Option<Arc<(Mutex<bool>, Condvar)>>,
+    hard_flush_error: bool,
+    class: Option<DeviceClass>,
+    shared_disk: bool,
     /// Each side reports a drive of its own.
     two_drives: bool,
     reads: Arc<Mutex<Vec<std::thread::ThreadId>>>,
@@ -509,6 +514,12 @@ impl StagedFile for GroupStaged {
             .unwrap()
             .insert(std::thread::current().id());
         self.1.step("write")?;
+        if let Some(gate) = &self.1.overlap
+            && self.1.count("write") == 2
+        {
+            *gate.0.lock().unwrap() = true;
+            gate.1.notify_all();
+        }
         if let Some((at, token)) = &self.1.cancel_on_write
             && self.1.count("write") == *at
         {
@@ -518,6 +529,18 @@ impl StagedFile for GroupStaged {
     }
     fn flush_and_sync(&mut self) -> io::Result<()> {
         self.1.step("sync")?;
+        if let Some(gate) = &self.1.overlap {
+            let (started, _) = gate
+                .1
+                .wait_timeout_while(gate.0.lock().unwrap(), Duration::from_secs(5), |started| {
+                    !*started
+                })
+                .unwrap();
+            assert!(*started, "second file could not start during first flush");
+        }
+        if self.1.hard_flush_error {
+            return Err(io::Error::from(io::ErrorKind::StorageFull));
+        }
         self.0.flush_and_sync()
     }
     fn write_back(&mut self) -> io::Result<bool> {
@@ -534,6 +557,12 @@ impl StagedFile for GroupStaged {
 }
 
 impl CopyBackend for GroupBackend {
+    fn disk_id(&self, _: &Path) -> Option<String> {
+        self.shared_disk.then(|| "same-disk".to_string())
+    }
+    fn device_class(&self, _: &Path) -> DeviceClass {
+        self.class.unwrap_or(DeviceClass::Unknown)
+    }
     fn volume_identity(&self, root: &Path) -> Result<VolumeIdentity, SyncError> {
         if self.two_drives {
             return Ok(VolumeIdentity(root.display().to_string()));
@@ -573,6 +602,14 @@ impl CopyBackend for GroupBackend {
     fn remove_staged(&self, staged_path: &Path) -> io::Result<()> {
         OsCopyBackend.remove_staged(staged_path)
     }
+    fn write_back_names(&self, dir: &Path) -> io::Result<bool> {
+        if self.no_shared_flush {
+            return Ok(false);
+        }
+        self.step("write_back_names")?;
+        let _ = OsCopyBackend.write_back_names(dir)?;
+        Ok(true)
+    }
     fn sync_names(&self, dir: &Path, entries: &[&Path]) -> io::Result<()> {
         self.step("names")?;
         OsCopyBackend.sync_names(dir, entries)
@@ -595,7 +632,9 @@ fn copy_group(
     }
     let plan = plan_for(dir.path(), &left, &right, false);
     let options = CopyOptions {
-        concurrency: Some(CopyConcurrency::Fixed(1.try_into().unwrap())),
+        concurrency: options
+            .concurrency
+            .or(Some(CopyConcurrency::Fixed(1.try_into().unwrap()))),
         ..options.clone()
     };
     let report = execute_copies(&plan, backend, &options, cancel, |_| {}).unwrap();
@@ -758,4 +797,201 @@ fn small_files_are_read_ahead_only_from_another_drive() {
     let updated = updated.iter().filter(|u| **u).count();
     assert_eq!(updated, report.copied_files.len());
     assert_eq!(updated + report.failed.len(), 10);
+}
+
+#[test]
+fn multi_folder_batches_coalesce_directory_flushes_when_supported() {
+    for no_shared_flush in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let left = dir.path().join("src");
+        let right = dir.path().join("dst");
+        for folder in ["a", "b", "c"] {
+            for i in 0..2 {
+                let rel = format!("{folder}/f{i}.txt");
+                write_at(
+                    &left.join(&rel),
+                    format!("data-{folder}-{i}").as_bytes(),
+                    2_000,
+                );
+                // Pre-create destination folders so Step 1 has no folder-creation flushes.
+                fs::create_dir_all(right.join(folder)).unwrap();
+            }
+        }
+        let plan = plan_for(dir.path(), &left, &right, false);
+        let backend = GroupBackend {
+            no_shared_flush,
+            ..Default::default()
+        };
+        let options = CopyOptions {
+            concurrency: Some(CopyConcurrency::Fixed(1.try_into().unwrap())),
+            ..Default::default()
+        };
+        let report =
+            execute_copies(&plan, &backend, &options, &Default::default(), |_| {}).unwrap();
+        assert_eq!(report.copied_files.len(), 6);
+        assert!(report.failed.is_empty());
+        if no_shared_flush {
+            assert_eq!(backend.count("write_back_names"), 0);
+            assert_eq!(backend.count("names"), 3);
+        } else {
+            // 3 folders -> 2 write_back_names + 1 full sync_names barrier.
+            assert_eq!(backend.count("write_back_names"), 2);
+            assert_eq!(backend.count("names"), 1);
+        }
+    }
+}
+
+#[test]
+fn preallocated_multi_chunk_files_copy_exact_bytes_and_verify() {
+    let dir = tempfile::tempdir().unwrap();
+    let left = dir.path().join("src");
+    let right = dir.path().join("dst");
+    let medium: Vec<u8> = (0..200_000).map(|i| (i % 251) as u8).collect();
+    let large: Vec<u8> = (0..1_500_000).map(|i| ((i * 7) % 253) as u8).collect();
+    write_at(&left.join("medium.bin"), &medium, 1_700_000_200);
+    write_at(&left.join("large.bin"), &large, 1_700_000_300);
+
+    let plan = plan_for(dir.path(), &left, &right, true);
+    let report = execute_copies(
+        &plan,
+        &OsCopyBackend,
+        &CopyOptions::default(),
+        &CancellationToken::default(),
+        |_| {},
+    )
+    .unwrap();
+    assert!(report.failed.is_empty());
+    assert_eq!(report.copied_files.len(), 2);
+    assert_eq!(report.bytes_copied, (medium.len() + large.len()) as u64);
+    assert_eq!(fs::read(right.join("medium.bin")).unwrap(), medium);
+    assert_eq!(fs::read(right.join("large.bin")).unwrap(), large);
+    assert!(!has_staging_files(&right));
+}
+
+#[test]
+fn auto_overlaps_one_commit_and_discards_speculative_files_on_hard_failure() {
+    for hard_flush_error in [false, true] {
+        let backend = GroupBackend {
+            two_drives: true,
+            overlap: Some(Default::default()),
+            hard_flush_error,
+            ..Default::default()
+        };
+        let budget = DeviceBudget::new(1, ResourceLimits::default());
+        let options = CopyOptions {
+            concurrency: Some(CopyConcurrency::Auto),
+            batch_files: Some(1),
+            budget: Some(budget.clone()),
+            ..Default::default()
+        };
+        let (report, updated, leftovers) = copy_group(&backend, &options, &Default::default());
+        assert!(!leftovers);
+        assert_eq!(budget.global_active(), 0);
+        if hard_flush_error {
+            assert_eq!(backend.count("write"), 2);
+            assert_eq!(report.failed.len(), 1);
+            assert_eq!(report.skipped.len(), 9);
+            assert!(report.copied_files.is_empty());
+            assert!(updated.iter().all(|u| !u));
+        } else {
+            assert_eq!(report.copied_files.len(), 10);
+            assert!(updated.iter().all(|u| *u));
+            let steps = backend.log.lock().unwrap();
+            let commits: Vec<_> = steps
+                .iter()
+                .filter(|s| matches!(**s, "sync" | "rename" | "names"))
+                .copied()
+                .collect();
+            assert_eq!(commits, ["sync", "rename", "names"].repeat(10));
+        }
+    }
+}
+
+#[test]
+fn auto_drains_an_inflight_commit_on_cancel() {
+    let cancel = CancellationToken::default();
+    let backend = GroupBackend {
+        two_drives: true,
+        overlap: Some(Default::default()),
+        cancel_on_write: Some((2, cancel.clone())),
+        ..Default::default()
+    };
+    let options = CopyOptions {
+        concurrency: Some(CopyConcurrency::Auto),
+        batch_files: Some(1),
+        ..Default::default()
+    };
+    let (report, updated, leftovers) = copy_group(&backend, &options, &cancel);
+    assert!(report.cancelled && !leftovers);
+    assert_eq!(report.copied_files.len(), 1);
+    assert_eq!(updated.iter().filter(|u| **u).count(), 1);
+}
+
+#[test]
+fn auto_serializes_same_drive_hdd_and_resource_limited_copies() {
+    for (two_drives, class, restricted, shared_disk) in [
+        (false, DeviceClass::Unknown, false, false),
+        (true, DeviceClass::Unknown, false, true),
+        (true, DeviceClass::Hdd, false, false),
+        (true, DeviceClass::Unknown, true, false),
+    ] {
+        let backend = GroupBackend {
+            two_drives,
+            class: Some(class),
+            shared_disk,
+            ..Default::default()
+        };
+        let mut options = CopyOptions {
+            concurrency: Some(CopyConcurrency::Auto),
+            batch_files: Some(1),
+            ..Default::default()
+        };
+        if restricted {
+            options.resource_limits.max_open_files = 2;
+            options.resource_limits.max_buffer_bytes = 1024 * 1024;
+            options.batch_files = Some(256);
+        }
+        let (report, updated, leftovers) = copy_group(&backend, &options, &Default::default());
+        assert_eq!(report.copied_files.len(), 10);
+        assert!(updated.iter().all(|u| *u) && !leftovers);
+        let steps = backend.log.lock().unwrap();
+        let writes: Vec<_> = steps.iter().filter(|s| **s != "open").copied().collect();
+        assert_eq!(writes, ["write", "sync", "rename", "names"].repeat(10));
+    }
+}
+
+#[test]
+fn auto_streaming_keeps_final_sync_and_preserves_original_if_write_back_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let left = dir.path().join("src");
+    let right = dir.path().join("dst");
+    let data = vec![47; 17 * 1024 * 1024 + 7];
+    write_at(&left.join("large.bin"), &data, 2_000);
+    write_at(&right.join("large.bin"), b"old", 1_000);
+    let plan = plan_for(dir.path(), &left, &right, true);
+    for fail in [Some("write_back"), None] {
+        let backend = GroupBackend {
+            fail,
+            ..Default::default()
+        };
+        let report = execute_copies(
+            &plan,
+            &backend,
+            &Default::default(),
+            &Default::default(),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(backend.count("write_back"), 1);
+        assert!(!has_staging_files(&right));
+        if fail.is_some() {
+            assert_eq!(report.failed.len(), 1);
+            assert_eq!(backend.count("rename"), 0);
+            assert_eq!(fs::read(right.join("large.bin")).unwrap(), b"old");
+        } else {
+            assert_eq!(report.copied_files.len(), 1);
+            assert_eq!(backend.count("sync"), 1);
+            assert_eq!(fs::read(right.join("large.bin")).unwrap(), data);
+        }
+    }
 }

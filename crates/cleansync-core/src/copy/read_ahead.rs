@@ -3,14 +3,14 @@
 use std::{
     io::Read,
     path::Path,
-    sync::{Condvar, Mutex, MutexGuard},
+    sync::{Arc, Condvar, Mutex, MutexGuard},
 };
 
 use super::CopyBackend;
-use crate::CancellationToken;
+use crate::{CancellationToken, DeviceBudget, budget::Reservation};
 
 /// Larger files stream directly. Their cost is transfer time, not latency.
-const MAX_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_BUFFERED_BYTES: usize = 32 * 1024 * 1024;
 /// Keeps tiny files from being read long before they are written.
 const MAX_FILES_AHEAD: usize = 512;
@@ -18,7 +18,7 @@ const MAX_FILES_AHEAD: usize = 512;
 enum Slot {
     Waiting,
     Loading,
-    Ready(Vec<u8>),
+    Ready(Vec<u8>, Reservation),
     Taken,
 }
 
@@ -79,7 +79,7 @@ impl<'a> ReadAhead<'a> {
 
     /// The file's contents, or `None` when the worker should read it itself.
     /// Call once for every task, including skipped ones, to free its memory.
-    pub fn take(&self, index: usize) -> Option<Vec<u8>> {
+    pub fn take(&self, index: usize) -> Option<(Vec<u8>, Reservation)> {
         let mut state = self.lock();
         state.position = state.position.max(index);
         while matches!(state.slots[index], Slot::Loading) {
@@ -87,9 +87,9 @@ impl<'a> ReadAhead<'a> {
         }
         let slot = std::mem::replace(&mut state.slots[index], Slot::Taken);
         let data = match slot {
-            Slot::Ready(data) => {
+            Slot::Ready(data, memory) => {
                 state.buffered -= data.len();
-                Some(data)
+                Some((data, memory))
             }
             _ => None,
         };
@@ -98,7 +98,12 @@ impl<'a> ReadAhead<'a> {
         data
     }
 
-    pub fn run(&self, backend: &dyn CopyBackend, cancel: &CancellationToken) {
+    pub fn run(
+        &self,
+        backend: &dyn CopyBackend,
+        cancel: &CancellationToken,
+        budget: &Arc<DeviceBudget>,
+    ) {
         for (index, file) in self.files.iter().enumerate() {
             let Some((path, size)) = *file else {
                 continue;
@@ -124,12 +129,15 @@ impl<'a> ReadAhead<'a> {
             }
             // Workers repeat a failed read themselves, so errors, retries and
             // files that changed size are handled in one place.
-            let loaded = load(backend, path, size);
+            let loaded = budget.try_prefetch(expected + 1).and_then(|memory| {
+                let _source = budget.try_reserve(1, 0)?;
+                load(backend, path, size).map(|data| (data, memory))
+            });
             let mut state = self.lock();
             state.slots[index] = match loaded {
-                Some(data) => {
+                Some((data, memory)) => {
                     state.buffered += data.len();
-                    Slot::Ready(data)
+                    Slot::Ready(data, memory)
                 }
                 None => Slot::Waiting,
             };

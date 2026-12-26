@@ -15,7 +15,7 @@ pub const AUTO_SSD_COPIES: usize = 4;
 pub const DEFAULT_GLOBAL_WORKERS: usize = 16;
 pub const DEFAULT_MAX_OPEN_FILES: usize = 64;
 pub const DEFAULT_MAX_BUFFER_BYTES: usize = 64 * 1024 * 1024;
-pub const COPY_BUFFER_RESERVATION_BYTES: usize = 512 * 1024;
+pub const COPY_BUFFER_RESERVATION_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -180,6 +180,23 @@ pub struct AdmissionPermit {
     bytes_reserved: usize,
 }
 
+/// Extra handles and buffers used within an admitted copy. Never wait for
+/// these while holding a permit: a worker can always commit inline instead.
+pub(crate) struct Reservation {
+    budget: Arc<DeviceBudget>,
+    files: usize,
+    bytes: usize,
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let mut state = self.budget.state.lock().unwrap();
+        state.open_files -= self.files;
+        state.buffer_bytes -= self.bytes;
+        self.budget.cv.notify_all();
+    }
+}
+
 impl Drop for AdmissionPermit {
     fn drop(&mut self) {
         let mut s = self.budget.state.lock().unwrap();
@@ -213,6 +230,36 @@ impl Drop for AdmissionPermit {
 }
 
 impl DeviceBudget {
+    pub(crate) fn resources(&self) -> ResourceLimits {
+        self.resources
+    }
+
+    pub(crate) fn try_reserve(self: &Arc<Self>, files: usize, bytes: usize) -> Option<Reservation> {
+        self.reserve(files, bytes, 0)
+    }
+
+    /// The reader cannot consume the last writer's buffer. Only an admitted
+    /// writer can consume a prefetched file and release its reservation.
+    pub(crate) fn try_prefetch(self: &Arc<Self>, bytes: usize) -> Option<Reservation> {
+        self.reserve(0, bytes, COPY_BUFFER_RESERVATION_BYTES)
+    }
+
+    fn reserve(self: &Arc<Self>, files: usize, bytes: usize, spare: usize) -> Option<Reservation> {
+        let mut state = self.state.lock().unwrap();
+        if files > self.resources.max_open_files - state.open_files
+            || bytes + spare > self.resources.max_buffer_bytes - state.buffer_bytes
+        {
+            return None;
+        }
+        state.open_files += files;
+        state.buffer_bytes += bytes;
+        Some(Reservation {
+            budget: self.clone(),
+            files,
+            bytes,
+        })
+    }
+
     pub fn new(default_per_device: usize, resources: ResourceLimits) -> Arc<Self> {
         Arc::new(Self {
             resources,

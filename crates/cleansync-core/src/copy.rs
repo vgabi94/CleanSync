@@ -23,22 +23,28 @@ use crate::{
     ScanOutcome, Side, SyncError, validate_copy_concurrency,
 };
 
+mod adaptive;
+mod pipeline;
 mod read_ahead;
+use crate::budget::Reservation;
+use adaptive::{Controller, Sample, Window};
+use pipeline::CommitQueue;
 use read_ahead::ReadAhead;
 
 pub const STAGING_PREFIX: &str = ".cleansync-stage-";
-const CHUNK_BYTES: usize = 256 * 1024;
+const CHUNK_BYTES: usize = 1024 * 1024;
+const PREALLOCATE_MIN_BYTES: u64 = 64 * 1024;
 const MAX_TRANSIENT_RETRIES: usize = 2;
 /// Files each worker saves together unless the app setting says otherwise.
-pub const DEFAULT_BATCH_FILES: usize = 64;
+pub const DEFAULT_BATCH_FILES: usize = 32;
 pub const MAX_BATCH_FILES: usize = 1024;
 /// Staged files stay open, and Unix often allows only 256 per process.
 #[cfg(not(windows))]
 const UNIX_BATCH_FILES: usize = 16;
 /// Lets the drive combine and reorder flushes it cannot share.
 const FLUSH_THREADS: usize = 8;
-/// Large files fill a group on their own, so they commit as they finish.
-const GROUP_BYTES: u64 = 16 * 1024 * 1024;
+/// Fixed concurrency keeps the original synchronous grouping policy.
+const FIXED_GROUP_BYTES: u64 = 64 * adaptive::MIB;
 
 /// OS-provided volume/device identity for a destination root or existing ancestor.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -47,6 +53,11 @@ pub struct VolumeIdentity(pub String);
 /// Writable handle to a staged temporary file beside the target.
 pub trait StagedFile: Send {
     fn path(&self) -> &Path;
+    /// Hint the expected final size so the filesystem can pre-allocate extents
+    /// without changing logical file length.
+    fn preallocate(&mut self, _size: u64) -> io::Result<()> {
+        Ok(())
+    }
     fn write_all(&mut self, buf: &[u8]) -> io::Result<()>;
     fn flush_and_sync(&mut self) -> io::Result<()>;
     /// Send cached data and metadata to the device without waiting for the
@@ -62,6 +73,10 @@ pub trait StagedFile: Send {
 /// disconnecting real hardware.
 pub trait CopyBackend: Send + Sync {
     fn volume_identity(&self, root: &Path) -> Result<VolumeIdentity, SyncError>;
+    /// Optional physical scheduling identity, independent of volume checks.
+    fn disk_id(&self, _root: &Path) -> Option<String> {
+        None
+    }
     fn device_class(&self, _root: &Path) -> DeviceClass {
         DeviceClass::Unknown
     }
@@ -78,8 +93,54 @@ pub trait CopyBackend: Send + Sync {
     ) -> Result<(), SyncError>;
     fn replace_target(&self, staged_path: &Path, target_path: &Path) -> io::Result<()>;
     fn remove_staged(&self, staged_path: &Path) -> io::Result<()>;
+    /// Send cached directory entries to the device without waiting for the
+    /// device's own cache, so one later `sync_names` on the same volume covers
+    /// them. False means the filesystem cannot, and nothing was done.
+    fn write_back_names(&self, _dir: &Path) -> io::Result<bool> {
+        Ok(false)
+    }
     /// Wait until the names of `entries`, all inside `dir`, are on the disk.
     fn sync_names(&self, dir: &Path, entries: &[&Path]) -> io::Result<()>;
+}
+
+#[cfg(windows)]
+fn win_write_back(file: &File) -> io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::{
+        Wdk::Storage::FileSystem::NtFlushBuffersFileEx,
+        Win32::Foundation::{
+            RtlNtStatusToDosError, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_PARAMETER,
+            STATUS_NOT_IMPLEMENTED, STATUS_NOT_SUPPORTED,
+        },
+        Win32::System::IO::IO_STATUS_BLOCK,
+    };
+    // From ntifs.h.
+    const FLUSH_FLAGS_NO_SYNC: u32 = 2;
+    let mut status = IO_STATUS_BLOCK::default();
+    // SAFETY: The handle is open for writing and the status block outlives
+    // the synchronous call. No parameters are defined for this flag.
+    let result = unsafe {
+        NtFlushBuffersFileEx(
+            file.as_raw_handle(),
+            FLUSH_FLAGS_NO_SYNC,
+            std::ptr::null(),
+            0,
+            &mut status,
+        )
+    };
+    match result {
+        0.. => Ok(true),
+        STATUS_INVALID_DEVICE_REQUEST
+        | STATUS_INVALID_PARAMETER
+        | STATUS_NOT_IMPLEMENTED
+        | STATUS_NOT_SUPPORTED => Ok(false),
+        // A failed write-back can be the only indication of deferred I/O
+        // failure. Do not mask it with a later successful flush.
+        // SAFETY: RtlNtStatusToDosError takes a status value, no pointers.
+        code => Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(code) } as i32,
+        )),
+    }
 }
 
 /// Real OS copy backend.
@@ -96,6 +157,50 @@ impl StagedFile for OsStagedFile {
         &self.path
     }
 
+    #[cfg(windows)]
+    fn preallocate(&mut self, size: u64) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ALLOCATION_INFO, FileAllocationInfo, SetFileInformationByHandle,
+        };
+        let Ok(allocation_size) = i64::try_from(size) else {
+            return Ok(());
+        };
+        let info = FILE_ALLOCATION_INFO {
+            AllocationSize: allocation_size,
+        };
+        // SAFETY: Valid writable handle and initialized `FILE_ALLOCATION_INFO` struct.
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                self.file.as_raw_handle(),
+                FileAllocationInfo,
+                (&raw const info).cast(),
+                size_of_val(&info) as u32,
+            )
+        };
+        if ok == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn preallocate(&mut self, size: u64) -> io::Result<()> {
+        use std::os::unix::io::AsRawFd;
+        let Ok(len) = libc::off_t::try_from(size) else {
+            return Ok(());
+        };
+        // SAFETY: Valid open file descriptor and non-negative length.
+        let rc =
+            unsafe { libc::fallocate(self.file.as_raw_fd(), libc::FALLOC_FL_KEEP_SIZE, 0, len) };
+        if rc != 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
     fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
         self.file.write_all(buf)
     }
@@ -107,26 +212,7 @@ impl StagedFile for OsStagedFile {
 
     #[cfg(windows)]
     fn write_back(&mut self) -> io::Result<bool> {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::{
-            Wdk::Storage::FileSystem::NtFlushBuffersFileEx, Win32::System::IO::IO_STATUS_BLOCK,
-        };
-        // From ntifs.h. windows-sys does not export it.
-        const FLUSH_FLAGS_NO_SYNC: u32 = 2;
-        let mut status = IO_STATUS_BLOCK::default();
-        // SAFETY: The handle is open for writing and the status block outlives
-        // the synchronous call. No parameters are defined for this flag.
-        let result = unsafe {
-            NtFlushBuffersFileEx(
-                self.file.as_raw_handle(),
-                FLUSH_FLAGS_NO_SYNC,
-                std::ptr::null(),
-                0,
-                &mut status,
-            )
-        };
-        // Any failure falls back to a full flush, which reports real errors.
-        Ok(result >= 0)
+        win_write_back(&self.file)
     }
 
     fn set_modified(&mut self, mtime: SystemTime) -> io::Result<()> {
@@ -143,6 +229,10 @@ impl CopyBackend for OsCopyBackend {
             )
         })?;
         os_volume_identity(&existing)
+    }
+
+    fn disk_id(&self, root: &Path) -> Option<String> {
+        crate::drive::disk_id(&existing_ancestor(root)?)
     }
 
     fn device_class(&self, root: &Path) -> DeviceClass {
@@ -216,6 +306,20 @@ impl CopyBackend for OsCopyBackend {
 
     fn replace_target(&self, staged_path: &Path, target_path: &Path) -> io::Result<()> {
         os_replace(staged_path, target_path)
+    }
+
+    #[cfg(windows)]
+    fn write_back_names(&self, dir: &Path) -> io::Result<bool> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+        let Ok(handle) = File::options()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(dir)
+        else {
+            return Ok(false);
+        };
+        win_write_back(&handle)
     }
 
     fn sync_names(&self, dir: &Path, entries: &[&Path]) -> io::Result<()> {
@@ -318,6 +422,17 @@ fn timed<T>(clock: &AtomicU64, work: impl FnOnce() -> T) -> T {
 }
 
 impl Clocks {
+    fn add(&self, batch: &Self) {
+        for (total, part) in [
+            (&self.read, &batch.read),
+            (&self.write, &batch.write),
+            (&self.flush, &batch.flush),
+            (&self.rename, &batch.rename),
+        ] {
+            total.fetch_add(part.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+    }
+
     fn timings(&self) -> CopyTimings {
         let ms = |clock: &AtomicU64| clock.load(Ordering::Relaxed) / 1_000_000;
         CopyTimings {
@@ -467,7 +582,7 @@ pub fn validate_batch_files(value: usize) -> Result<usize, SyncError> {
 fn endpoint(backend: &dyn CopyBackend, root: &Path) -> EndpointDevice {
     match backend.volume_identity(root) {
         Ok(vol) if !vol.0.is_empty() => EndpointDevice {
-            id: DeviceId::Resolved(vol.0),
+            id: DeviceId::Resolved(backend.disk_id(root).unwrap_or(vol.0)),
             class: backend.device_class(root),
         },
         _ => EndpointDevice {
@@ -523,6 +638,20 @@ pub fn execute_copies(
     let batch_files = validate_batch_files(options.batch_files.unwrap_or(DEFAULT_BATCH_FILES))?;
     #[cfg(not(windows))]
     let batch_files = batch_files.min(UNIX_BATCH_FILES);
+    let budget = options
+        .budget
+        .clone()
+        .unwrap_or_else(|| DeviceBudget::new(1, options.resource_limits));
+    let resources = budget.resources();
+    if resources.max_open_files < 2
+        || resources.max_buffer_bytes < COPY_BUFFER_RESERVATION_BYTES
+        || resources.max_global_workers == 0
+    {
+        return Err(SyncError::new(
+            ErrorCode::InvalidArguments,
+            "Copy budget cannot admit a single writer",
+        ));
+    }
     let pair_map: HashMap<PairId, (&Path, &Path)> = plan
         .profile
         .folders
@@ -530,11 +659,12 @@ pub fn execute_copies(
         .map(|p| (p.id, (p.left.as_path(), p.right.as_path())))
         .collect();
 
-    let mut new_folders: BTreeMap<PairId, Vec<(&EntryKey, Side, PathBuf)>> = BTreeMap::new();
+    let mut new_folders: BTreeMap<(PairId, Side), Vec<(&EntryKey, PathBuf)>> = BTreeMap::new();
     let mut report = CopyReport {
         effective_limit: concurrency.limit(DeviceClass::Unknown),
         ..CopyReport::default()
     };
+    let clocks = Clocks::default();
     // Looked up once per root. Asking for every file costs more than copying it.
     let mut endpoints: HashMap<(PairId, Side), (EndpointDevice, EndpointDevice)> = HashMap::new();
     let mut file_tasks: Vec<(
@@ -590,9 +720,9 @@ pub fn execute_copies(
             } else {
                 report.created_dirs.push(key.clone());
                 new_folders
-                    .entry(key.pair_id)
+                    .entry((key.pair_id, target))
                     .or_default()
-                    .push((key, target, dst));
+                    .push((key, dst));
             }
         } else {
             let pair_id = item.expected.key.pair_id;
@@ -604,17 +734,17 @@ pub fn execute_copies(
         }
     }
 
-    for (pair_id, folders) in &new_folders {
+    for (&(pair_id, side), folders) in &new_folders {
         let paths: Vec<_> = folders.iter().map(|(.., dst)| dst.as_path()).collect();
-        if let Err(err) = sync_names(backend, &paths) {
+        if let Err(err) = timed(&clocks.rename, || sync_names(backend, &paths)) {
             let location = Some(ErrorLocation {
-                pair_id: *pair_id,
-                side: None,
+                pair_id,
+                side: Some(side),
                 relative_path: None,
             });
             return Err(map_io_error(err, location));
         }
-        for &(key, side, _) in folders {
+        for &(key, _) in folders {
             on_event(ActionEvent::Finished {
                 key,
                 side,
@@ -625,18 +755,20 @@ pub fn execute_copies(
     drop(working);
 
     if report.cancelled || file_tasks.is_empty() {
+        report.timings = clocks.timings();
         return Ok(report);
     }
 
     // 2. Share one budget across pairs and give each drive its own limit.
-    let budget = options
-        .budget
-        .clone()
-        .unwrap_or_else(|| DeviceBudget::new(1, options.resource_limits));
+    let auto = concurrency == CopyConcurrency::Auto;
+    let mut controllers = HashMap::new();
     let mut worker_count = 0;
     let mut most = 1;
     for (src_dev, dst_dev) in endpoints.values() {
-        let mut limit = options.resource_limits.max_global_workers;
+        controllers
+            .entry(dst_dev.id.clone())
+            .or_insert_with(|| Mutex::new(Controller::new(dst_dev.class, batch_files)));
+        let mut limit = resources.max_global_workers;
         for dev in [src_dev, dst_dev] {
             let allowed = concurrency.limit(dev.class);
             budget.set_device_limit(dev.id.clone(), allowed);
@@ -647,7 +779,7 @@ pub fn execute_copies(
     }
     report.effective_limit = most;
     let worker_count = worker_count
-        .clamp(1, options.resource_limits.max_global_workers.max(1))
+        .clamp(1, resources.max_global_workers)
         .min(file_tasks.len());
 
     let halted = Mutex::new(report.halted_pairs.clone());
@@ -655,13 +787,13 @@ pub fn execute_copies(
     let results: Mutex<Vec<CopyOutcome>> = Mutex::new(Vec::with_capacity(file_tasks.len()));
     let next_index = AtomicUsize::new(0);
     let cancelled = AtomicBool::new(false);
-    let clocks = Clocks::default();
     let ctx = CopyContext {
         backend,
         verify,
         cancel,
         on_event: &on_event,
         clocks: &clocks,
+        stream_window: None,
     };
     let sizes: Vec<_> = file_tasks
         .iter()
@@ -701,8 +833,40 @@ pub fn execute_copies(
         results.lock().unwrap().push(Err((key.clone(), err)));
     };
     // Record one group's outcomes, retrying transient failures alone.
-    let finish_group = |group: &mut Vec<Staged>| {
-        for (job, mut outcome) in commit_group(&ctx, std::mem::take(group)) {
+    let finish_group = |batch: Batch| {
+        let Batch {
+            files,
+            bytes,
+            clocks: local,
+            handles: _handles,
+        } = batch;
+        let Some(first) = files.first() else {
+            clocks.add(&local);
+            return;
+        };
+        let pair = first.job.key.pair_id;
+        let dest = &endpoints[&(pair, first.job.target)].1;
+        let count = files.len();
+        // A hard error in the previous commit invalidates speculative work.
+        if halted.lock().unwrap().contains(&pair) {
+            for Staged {
+                job, path, file, ..
+            } in files
+            {
+                drop(file);
+                let _ = backend.remove_staged(&path);
+                skip(job.key, job.target);
+            }
+            clocks.add(&local);
+            return;
+        }
+        let ctx = CopyContext {
+            clocks: &local,
+            ..ctx
+        };
+        let mut success = true;
+        let initial_read = local.read.load(Ordering::Relaxed);
+        for (job, mut outcome) in commit_group(&ctx, files) {
             for _ in 0..MAX_TRANSIENT_RETRIES {
                 if !matches!(&outcome, Err((err, hard)) if is_retryable(err, *hard)) {
                     break;
@@ -714,6 +878,7 @@ pub fn execute_copies(
                         .1
                 });
             }
+            success &= outcome.is_ok();
             match outcome {
                 Ok((bytes, warning)) => {
                     on_event(ActionEvent::Finished {
@@ -732,28 +897,50 @@ pub fn execute_copies(
                 Err((err, hard_halt)) => fail(job.key, job.target, err, hard_halt),
             }
         }
+        clocks.add(&local);
+        if auto && success && !cancel.is_cancelled() {
+            let mut controller = controllers[&dest.id].lock().unwrap();
+            let previous = controller.writers;
+            controller.observe(Sample {
+                bytes,
+                files: count,
+                read: Duration::from_nanos(initial_read),
+                write: Duration::from_nanos(local.write.load(Ordering::Relaxed)),
+                save: Duration::from_nanos(local.flush.load(Ordering::Relaxed))
+                    + Duration::from_nanos(local.rename.load(Ordering::Relaxed)),
+            });
+            if previous != controller.writers {
+                budget.set_device_limit(dest.id.clone(), controller.writers);
+            }
+        }
     };
 
     let guards: Vec<_> = (0..worker_count).map(|_| ahead.worker()).collect();
     std::thread::scope(|scope| {
-        scope.spawn(|| ahead.run(backend, cancel));
+        scope.spawn(|| ahead.run(backend, cancel, &budget));
         for guard in guards {
             let (ctx, ahead, finish_group) = (&ctx, &ahead, &finish_group);
             let (skip, fail) = (&skip, &fail);
             let (file_tasks, pair_map, identities) = (&file_tasks, &pair_map, &identities);
             let (halted, cancelled) = (&halted, &cancelled);
             let (budget, next_index) = (&budget, &next_index);
+            let controllers = &controllers;
             scope.spawn(move || {
                 let _guard = guard;
                 let _working = cancel.work();
-                let mut group: Vec<Staged> = Vec::new();
-                // Kept until the group commits, so workers sharing one slot
-                // fill whole groups in turn instead of many partial ones.
+                let mut batch = Batch::default();
+                let mut queue = None::<CommitQueue>;
                 let mut permit = None;
+                let mut root = None;
+                let drain = |queue: &mut Option<CommitQueue>, batch: &mut Batch| {
+                    if let Some(q) = queue {
+                        q.wait();
+                    }
+                    finish_group(std::mem::take(batch));
+                };
                 loop {
-                    // Do not leave finished files uncommitted during a pause.
                     if cancel.is_paused() {
-                        finish_group(&mut group);
+                        drain(&mut queue, &mut batch);
                         permit = None;
                     }
                     if cancel.is_cancelled() {
@@ -766,18 +953,100 @@ pub fn execute_copies(
                         break;
                     };
                     let key = &item.expected.key;
-                    // One flush covers one volume, so a group stays in one root.
-                    if group.first().is_some_and(|s| {
-                        s.job.key.pair_id != key.pair_id || s.job.target != *target
-                    }) {
-                        finish_group(&mut group);
+                    let current = (key.pair_id, *target);
+                    // Never cross roots with queued work or a borrowed device slot.
+                    if root != Some(current) {
+                        drain(&mut queue, &mut batch);
                         permit = None;
+                        root = Some(current);
                     }
                     let is_halted = || halted.lock().unwrap().contains(&key.pair_id);
                     if is_halted() {
                         ahead.take(idx);
                         skip(key, *target);
                         continue;
+                    }
+                    let (left_root, right_root) = pair_map[&key.pair_id];
+                    let (dst_root, expected_vol, src_outcome) = match target {
+                        Side::Right => (
+                            right_root,
+                            identities.get(&key.pair_id),
+                            &item.expected.left,
+                        ),
+                        Side::Left => (left_root, None, &item.expected.right),
+                    };
+                    let (expected_size, expected_mtime) = match src_outcome {
+                        ScanOutcome::Present { state } => (
+                            Some(state.size_bytes),
+                            state.modified_unix_ns.and_then(unix_ns_to_time),
+                        ),
+                        _ => (None, None),
+                    };
+                    let job = CopyJob {
+                        key,
+                        target: *target,
+                        src,
+                        dst,
+                        dest_root: dst_root,
+                        expected_vol,
+                        expected_size,
+                        expected_mtime,
+                    };
+                    let can_overlap = auto
+                        && src_dev.id != dst_dev.id
+                        && src_dev.id != DeviceId::UnknownShared
+                        && dst_dev.id != DeviceId::UnknownShared
+                        && dst_dev.class != DeviceClass::Hdd;
+                    let mut window = if auto {
+                        controllers[&dst_dev.id].lock().unwrap().window
+                    } else {
+                        Window {
+                            bytes: FIXED_GROUP_BYTES,
+                            files: batch_files,
+                        }
+                    };
+                    if can_overlap {
+                        // Leave space for a second group, the source reader,
+                        // read-ahead and verification under the same budget.
+                        let per_group = resources.max_open_files.saturating_sub(3) / 2;
+                        window.files = window.files.min(per_group.max(1));
+                    }
+                    // Reserve the next handle without waiting. If this file
+                    // would exceed either bound, dispatch the completed batch
+                    // first. The writer permit covers the first staged handle.
+                    if !batch.files.is_empty() {
+                        let fits = batch.bytes < window.bytes
+                            && (!auto
+                                || batch.bytes.saturating_add(expected_size.unwrap_or(0))
+                                    <= window.bytes)
+                            && batch.files.len() < window.files;
+                        if let Some(handle) = fits.then(|| budget.try_reserve(1, 0)).flatten() {
+                            batch.handles.push(handle);
+                        } else {
+                            if let Some(q) = &mut queue {
+                                q.wait();
+                            }
+                            let full = std::mem::take(&mut batch);
+                            // The committer needs room for verification or a retry.
+                            if can_overlap
+                                && !is_halted()
+                                && !cancel.is_paused()
+                                && !cancel.is_cancelled()
+                                && budget.active_count(&dst_dev.id)
+                                    <= budget.device_limit(&dst_dev.id)
+                                && let Some(extra) =
+                                    budget.try_reserve(2, COPY_BUFFER_RESERVATION_BYTES)
+                            {
+                                queue
+                                    .get_or_insert_with(|| {
+                                        CommitQueue::new(scope, cancel, finish_group)
+                                    })
+                                    .start(full, extra);
+                            } else {
+                                finish_group(full);
+                                permit = None;
+                            }
+                        }
                     }
                     if permit.is_none() {
                         match budget.acquire(
@@ -801,64 +1070,41 @@ pub fn execute_copies(
                     if is_halted() {
                         ahead.take(idx);
                         skip(key, *target);
-                        if group.is_empty() {
+                        if batch.files.is_empty() {
+                            drain(&mut queue, &mut batch);
                             permit = None;
                         }
                         continue;
                     }
-                    let (left_root, right_root) = pair_map[&key.pair_id];
-                    let (dst_root, expected_vol, src_outcome) = match target {
-                        Side::Right => (
-                            right_root,
-                            identities.get(&key.pair_id),
-                            &item.expected.left,
-                        ),
-                        Side::Left => (left_root, None, &item.expected.right),
+                    let local = CopyContext {
+                        clocks: &batch.clocks,
+                        stream_window: auto.then_some(window.bytes),
+                        ..*ctx
                     };
-                    let expected_mtime = match src_outcome {
-                        ScanOutcome::Present { state } => {
-                            state.modified_unix_ns.and_then(unix_ns_to_time)
-                        }
-                        _ => None,
-                    };
-                    let job = CopyJob {
-                        key,
-                        target: *target,
-                        src,
-                        dst,
-                        dest_root: dst_root,
-                        expected_vol,
-                        expected_mtime,
-                    };
-                    let data = timed(&ctx.clocks.read, || ahead.take(idx));
-                    // `commit_group` checks again before anything is renamed.
-                    let volume = if group.is_empty() {
+                    let (data, _memory) = timed(&local.clocks.read, || ahead.take(idx)).unzip();
+                    let volume = if batch.files.is_empty() {
                         job.check_volume(backend)
                     } else {
                         Ok(())
                     };
-                    let staged = volume.and_then(|()| stage_file(ctx, &job, data));
+                    let staged = volume.and_then(|()| stage_file(&local, &job, data));
                     match staged {
                         Ok(staged) => {
-                            group.push(staged);
-                            if group.len() >= batch_files
-                                || group.iter().map(|s| s.bytes).sum::<u64>() >= GROUP_BYTES
-                            {
-                                finish_group(&mut group);
-                            }
+                            batch.bytes = batch.bytes.saturating_add(staged.bytes);
+                            batch.files.push(staged);
                         }
                         Err((err, _)) if err.code == ErrorCode::Cancelled => {
                             cancelled.store(true, Ordering::Release);
                             break;
                         }
-                        Err((err, hard_halt)) => fail(key, *target, err, hard_halt),
-                    }
-                    if group.is_empty() {
-                        permit = None;
+                        Err((err, hard_halt)) => {
+                            batch.handles.pop();
+                            fail(key, *target, err, hard_halt);
+                        }
                     }
                 }
-                // Also after cancellation. These files are complete.
-                finish_group(&mut group);
+                // Cancellation still settles complete files. No worker survives the job.
+                drain(&mut queue, &mut batch);
             });
         }
     });
@@ -879,16 +1125,26 @@ pub fn execute_copies(
         }
     }
 
-    report.cancelled = cancelled.load(Ordering::Acquire);
+    report.cancelled = cancel.is_cancelled() || cancelled.load(Ordering::Acquire);
     Ok(report)
 }
 
+#[derive(Default)]
+struct Batch<'a> {
+    files: Vec<Staged<'a>>,
+    bytes: u64,
+    clocks: Clocks,
+    handles: Vec<Reservation>,
+}
+
+#[derive(Clone, Copy)]
 struct CopyContext<'a> {
     backend: &'a dyn CopyBackend,
     verify: bool,
     cancel: &'a CancellationToken,
     on_event: &'a (dyn Fn(ActionEvent) + Send + Sync),
     clocks: &'a Clocks,
+    stream_window: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -899,6 +1155,7 @@ struct CopyJob<'a> {
     dst: &'a Path,
     dest_root: &'a Path,
     expected_vol: Option<&'a VolumeIdentity>,
+    expected_size: Option<u64>,
     expected_mtime: Option<SystemTime>,
 }
 
@@ -1002,13 +1259,36 @@ fn stage_once<'a>(
         backend
             .create_dir_all(parent)
             .map_err(|e| job.io_error(e))?;
-        backend.create_staged(parent).map_err(|e| job.io_error(e))
+        let mut staged = backend.create_staged(parent).map_err(|e| job.io_error(e))?;
+        if let Some(size) = job.expected_size
+            && size >= PREALLOCATE_MIN_BYTES
+        {
+            // Hint only; filesystems without preallocation still write normally.
+            let _ = staged.preallocate(size);
+        }
+        Ok(staged)
     })?;
     let path = file.path().to_path_buf();
 
     let mut hasher = ctx.verify.then(blake3::Hasher::new);
     let mut bytes = 0u64;
+    let mut since_back = 0;
+    let mut stream_window = ctx.stream_window;
     let mut write = |chunk: &[u8]| -> Result<(), CopyError> {
+        // For a large stream, ask the OS to send the preceding window to
+        // the device. Never add full syncs on unsupported filesystems. The
+        // final mandatory flush still happens before replacement.
+        if let Some(limit) = stream_window
+            && since_back >= limit
+        {
+            let start = Instant::now();
+            let supported =
+                timed(&ctx.clocks.flush, || file.write_back()).map_err(|e| job.io_error(e))?;
+            stream_window = supported.then(|| adaptive::stream_limit(limit, start.elapsed()));
+            since_back = 0;
+            check()?;
+        }
+        since_back += chunk.len() as u64;
         timed(&ctx.clocks.write, || file.write_all(chunk)).map_err(|e| job.io_error(e))?;
         if let Some(hasher) = &mut hasher {
             hasher.update(chunk);
@@ -1071,26 +1351,73 @@ fn stage_once<'a>(
 }
 
 /// Wait until new names are on the disk. Works on every filesystem: names live
-/// in folders, so those are what gets flushed.
+/// in folders, so those are what gets flushed. All `entries` must belong to the
+/// same volume so one final sync covers folders written back without a barrier.
 fn sync_names(backend: &dyn CopyBackend, entries: &[&Path]) -> io::Result<()> {
-    let mut folders: BTreeMap<&Path, Vec<&Path>> = BTreeMap::new();
+    let mut grouped: BTreeMap<&Path, Vec<&Path>> = BTreeMap::new();
     for entry in entries {
         if let Some(parent) = entry.parent() {
-            folders.entry(parent).or_default().push(entry);
+            grouped.entry(parent).or_default().push(entry);
         }
     }
-    folders.iter().try_for_each(|(dir, entries)| {
-        let mut outcome = backend.sync_names(dir, entries);
+    let folders: Vec<(&Path, Vec<&Path>)> = grouped.into_iter().collect();
+    let Some(last) = folders.len().checked_sub(1) else {
+        return Ok(());
+    };
+
+    let sync_dir = |dir: &Path, items: &[&Path]| -> io::Result<()> {
+        let mut outcome = backend.sync_names(dir, items);
         // A virus scanner can briefly lock something that just appeared.
         for delay_ms in [20, 100, 500] {
             if outcome.is_ok() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(delay_ms));
-            outcome = backend.sync_names(dir, entries);
+            outcome = backend.sync_names(dir, items);
         }
         outcome
-    })
+    };
+
+    let mut pending = Vec::new();
+    for (index, (dir, items)) in folders.into_iter().enumerate() {
+        // The last folder always gets a full flush, which covers the others.
+        if index < last && backend.write_back_names(dir)? {
+            continue;
+        }
+        pending.push((dir, items));
+    }
+    let sync = pending.pop();
+    let mut first_err: Option<io::Error> = None;
+    if !pending.is_empty() {
+        let size = pending.len().div_ceil(FLUSH_THREADS);
+        let errs: Mutex<Option<io::Error>> = Mutex::new(None);
+        std::thread::scope(|scope| {
+            for chunk in pending.chunks(size) {
+                let errs = &errs;
+                scope.spawn(move || {
+                    for (dir, items) in chunk {
+                        if let Err(err) = sync_dir(dir, items) {
+                            let mut guard = errs.lock().unwrap();
+                            if guard.is_none() {
+                                *guard = Some(err);
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        first_err = errs.into_inner().unwrap();
+    }
+    if let Some((dir, items)) = sync
+        && let Err(err) = sync_dir(dir, &items)
+        && first_err.is_none()
+    {
+        first_err = Some(err);
+    }
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 /// Put every staged file's contents on the disk.
@@ -1312,7 +1639,11 @@ fn is_hard_os_error(error: &io::Error) -> bool {
     {
         // ERROR_DISK_FULL (112), ERROR_HANDLE_DISK_FULL (39), ERROR_NOT_READY (21),
         // ERROR_DEV_NOT_EXIST (55), ERROR_DISK_QUOTA (1295).
-        matches!(error.raw_os_error(), Some(21 | 39 | 55 | 112 | 1295))
+        // Also ERROR_CRC, ERROR_WRITE_FAULT, ERROR_IO_DEVICE and ERROR_DEVICE_NOT_CONNECTED.
+        matches!(
+            error.raw_os_error(),
+            Some(21 | 23 | 29 | 39 | 55 | 112 | 1117 | 1167 | 1295)
+        )
     }
     #[cfg(unix)]
     {

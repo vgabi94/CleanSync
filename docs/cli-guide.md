@@ -56,7 +56,7 @@ cleansync-cli history show <JOB_ID> --json
 
 cleansync-cli config get copy_concurrency --json
 cleansync-cli config set copy_concurrency 4 --json
-cleansync-cli config set batch_files 64 --json
+cleansync-cli config set batch_files 32 --json
 cleansync-cli doctor --non-interactive --json
 cleansync-cli schema
 cleansync-cli version --json
@@ -68,7 +68,11 @@ Each run writes `<data-dir>/logs/runs/<JOB_ID>.log`. It lists every folder and f
 
 ### Copy Limits
 
-`copy_concurrency` sets how many files are copied at once on one drive. `auto` uses 4 when both drives are SSDs, and 1 for hard disks and drives that do not report their type. Many USB adapters do not.
+`copy_concurrency = "auto"` starts with up to four writers on an SSD and one on a hard disk or a drive that does not report its type. Both drives must have a free slot. CleanSync shares slots across partitions when the operating system identifies their common disk.
+
+Auto adjusts the batch size during the run using the time spent reading, writing and saving each group. It can reduce SSD concurrency during slow writes and restore it after sustained fast transfers. With separate drives and a non-rotating or unidentified destination, each writer can prepare one batch while the previous batch is being saved. A fixed concurrency number keeps synchronous batches.
+
+`batch_files` is a ceiling for small files in one group. It defaults to 32 and accepts 1 through 1024. The open-file budget, platform limits, file sizes and measured speed can end a group earlier. Large files stream in order. When supported, Auto requests intermediate write-back during a large file and still flushes the completed file before replacement.
 
 A number for the run (`--copy-concurrency`) comes first, then the profile, then `config set`. A profile on `auto` follows `config set`. Use `--copy-concurrency auto` to ignore both for one run.
 
