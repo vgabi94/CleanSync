@@ -648,9 +648,9 @@ fn scenario_5_upgrade_and_rollback_preserve_state() {
         "cleansync"
     });
     let real_bin_bytes = fs::read(env!("CARGO_BIN_EXE_cleansync-cli")).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_cleansync-cli"), &exe_copy).unwrap();
+    support::copy_executable(Path::new(env!("CARGO_BIN_EXE_cleansync-cli")), &exe_copy).unwrap();
     let cli_copy = cli_beside(&exe_copy);
-    fs::copy(&exe_copy, &cli_copy).unwrap();
+    support::copy_executable(&exe_copy, &cli_copy).unwrap();
 
     let target = ReleaseTarget::current();
     let archive = release::release(target, &real_bin_bytes, &real_bin_bytes);

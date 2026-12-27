@@ -152,9 +152,19 @@ impl RestartRunner for OsRestartRunner {
             use std::os::windows::process::CommandExt;
             command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
         }
-        let out = command
-            .output()
-            .map_err(|e| format!("failed to launch new binary: {e}"))?;
+        let mut out = command.output();
+        // On Linux a sibling thread's concurrent fork can briefly hold a
+        // freshly written executable busy (ETXTBSY).
+        for delay_ms in [10u64, 25, 50, 100] {
+            match &out {
+                Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                    out = command.output();
+                }
+                _ => break,
+            }
+        }
+        let out = out.map_err(|e| format!("failed to launch new binary: {e}"))?;
         if !out.status.success() {
             return Err(format!("new binary exited with {}", out.status));
         }
