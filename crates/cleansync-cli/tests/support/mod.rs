@@ -5,21 +5,23 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
-/// Copy a test executable without opening a writable file descriptor in this
-/// multithreaded test process, avoiding Linux `ETXTBSY` when sibling threads
-/// fork concurrently.
+/// Each install needs its own file. Hard links can make macOS report the
+/// same executable path for processes launched from different directories.
 pub fn copy_executable(src: &Path, dst: &Path) -> io::Result<()> {
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     {
-        if fs::hard_link(src, dst).is_ok() {
-            return Ok(());
-        }
-        if let Ok(status) = Command::new("cp").arg(src).arg(dst).status()
-            && status.success()
-        {
-            return Ok(());
+        // Only the child opens the destination for writing. Concurrent forks
+        // in the test harness cannot inherit that descriptor and cause ETXTBSY.
+        let output = Command::new("cp").arg("--").arg(src).arg(dst).output()?;
+        if !output.status.success() {
+            return Err(io::Error::other(format!(
+                "cp {src:?} {dst:?} failed ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            )));
         }
     }
+    #[cfg(not(target_os = "linux"))]
     fs::copy(src, dst)?;
     Ok(())
 }

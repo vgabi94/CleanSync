@@ -12,15 +12,14 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, UNIX_EPOCH},
 };
 
 use cleansync_api::{
     CancellationToken, CompareOptions, Comparison, ErrorCode, ExecuteOptions, FilterOptions,
-    Filters, FolderPair, GitHubRelease, HistoryStore, JobState, OsCopyBackend, Performance,
-    PlanOptions, PlanStore, PortableState, Profile, ProfileStore, ReleaseTarget, ReleaseTransport,
-    RestartRunner, RunOutcome, RunRecord, RunRequest, Safety, SyncError, SyncMode, SystemClock,
+    Filters, FolderPair, GitHubRelease, HistoryStore, JobState, OsCopyBackend, OsRestartRunner,
+    Performance, PlanOptions, PlanStore, PortableState, Profile, ProfileStore, ReleaseTarget,
+    ReleaseTransport, RunOutcome, RunRecord, RunRequest, Safety, SyncError, SyncMode, SystemClock,
     TrashAdapter, UpdateConsent, UpdateError, cli_beside, execute_plan, install_verified_release,
 };
 use serde_json::{Value, json};
@@ -600,23 +599,6 @@ fn scenario_5_upgrade_and_rollback_preserve_state() {
             Ok(b.clone())
         }
     }
-    struct ToggleRestart(AtomicBool);
-    impl RestartRunner for ToggleRestart {
-        fn verify_and_restart(&self, exe: &Path, _: &str) -> Result<(), String> {
-            if self.0.load(Ordering::SeqCst) {
-                return Err("injected restart crash".into());
-            }
-            // Verify the swapped real binary actually launches `--version` cleanly!
-            let out = std::process::Command::new(exe)
-                .arg("--version")
-                .output()
-                .map_err(|e| e.to_string())?;
-            if !out.status.success() {
-                return Err("new exe --version failed".into());
-            }
-            Ok(())
-        }
-    }
 
     let s = Sandbox::new().unwrap();
     write_at(&s.source.join("doc.txt"), b"hello", 1_700_000_000);
@@ -654,7 +636,8 @@ fn scenario_5_upgrade_and_rollback_preserve_state() {
 
     let target = ReleaseTarget::current();
     let archive = release::release(target, &real_bin_bytes, &real_bin_bytes);
-    let offer = release::offer(target, "1.1.0", &archive);
+    let mut offer = release::offer(target, env!("CARGO_PKG_VERSION"), &archive);
+    offer.current_version = "0.0.0".into();
     let consent = UpdateConsent::to(&offer);
     let mut map = HashMap::new();
     map.insert(
@@ -676,9 +659,20 @@ fn scenario_5_upgrade_and_rollback_preserve_state() {
             .spawn()
             .unwrap()
     };
+    let other_install = s.command().unwrap();
+    let other_cli = Path::new(other_install.get_program());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let identity = |path: &Path| {
+            let meta = fs::metadata(path).unwrap();
+            (meta.dev(), meta.ino())
+        };
+        assert_ne!(identity(&cli_copy), identity(other_cli));
+        assert_ne!(identity(&cli_copy), identity(&exe_copy));
+    }
     let mut connected = serve(&cli_copy);
-    let mut elsewhere = s.command().unwrap();
-    let mut elsewhere = serve(Path::new(elsewhere.arg("mcp").get_program()));
+    let mut elsewhere = serve(other_cli);
 
     // 1. Successful verified upgrade using real compiled binary & `--version` check!
     let outcome = install_verified_release(
@@ -688,13 +682,13 @@ fn scenario_5_upgrade_and_rollback_preserve_state() {
         &consent,
         target,
         &transport,
-        &ToggleRestart(AtomicBool::new(false)),
+        &OsRestartRunner,
         None,
         &cancel,
         |_| {},
     )
     .unwrap();
-    assert_eq!(outcome.installed_version, "1.1.0");
+    assert_eq!(outcome.installed_version, env!("CARGO_PKG_VERSION"));
     assert_eq!(outcome.stopped_commands, 1);
     assert!(!connected.wait().unwrap().success());
     assert!(
@@ -738,7 +732,7 @@ fn scenario_5_upgrade_and_rollback_preserve_state() {
         &UpdateConsent::to(&offer2),
         target,
         &LocalMemTransport(map2),
-        &ToggleRestart(AtomicBool::new(true)),
+        &OsRestartRunner,
         None,
         &cancel,
         |_| {},
