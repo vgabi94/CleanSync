@@ -1,0 +1,10 @@
+# Suppress Windows MSVC .pdb generation across all profiles.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "link-arg=/DEBUG:NONE"]
+
+# Release-only shortcuts so local runs reuse target/release and never populate target/debug.
+[alias]
+b = "build --locked --workspace --release"
+r = "run --locked --release"
+t = "test --locked --workspace --release"
+c = "clippy --locked --workspace --all-targets --release -- -D warnings"

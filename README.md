@@ -53,15 +53,12 @@ Both executables share the same sync engine, ignore rules, portable profiles, se
 Requires a recent stable Rust toolchain (edition 2024) and the host C/C++ build tools (MSVC on Windows, Xcode Command Line Tools on macOS, system C build tools on Linux). Ignore-rule parity tests also expect `git` on `PATH`; CleanSync itself runs without Git installed.
 
 ```bash
-# Format, lint, and run the full workspace test suite
+# Format, lint, and run the full workspace test suite (release profile only)
 cargo fmt --all --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
+cargo clippy --locked --workspace --all-targets --release -- -D warnings
+cargo test --locked --workspace --release
 
-# Build debug binaries
-cargo build --locked --workspace
-
-# Build optimized release binaries (thin LTO, stripped, no console window for GUI on Windows)
+# Build optimized release binaries (thin LTO, stripped, no PDBs, no console window for GUI on Windows)
 cargo build --locked --workspace --release
 
 # Launch the desktop app

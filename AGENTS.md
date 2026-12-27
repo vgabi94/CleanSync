@@ -85,10 +85,12 @@ Machine-readable JSON Schemas for every tool are published in [`schemas/`](schem
 
 ## Development Verification
 
+Always use `--release` for builds, tests, and lints so Cargo reuses `target/release` and does not populate `target/debug`. Windows MSVC `.pdb` files are disabled in `.cargo/config.toml`.
+
 ```sh
 cargo fmt --all --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
+cargo clippy --locked --workspace --all-targets --release -- -D warnings
+cargo test --locked --workspace --release
 cargo build --locked --workspace --release
 cargo run --locked --release --bin cleansync -- --version
 cargo run --locked --release --bin cleansync-cli -- --version
