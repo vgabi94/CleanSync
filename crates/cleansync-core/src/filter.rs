@@ -20,6 +20,8 @@ use rules::Rules;
 /// App defaults and temporary overrides never become saved profile data.
 #[derive(Clone, Debug)]
 pub struct FilterOptions {
+    /// Active portable data directory. This is application state, never a profile override.
+    pub data_dir: Option<PathBuf>,
     pub default_respect_gitignore: bool,
     pub respect_gitignore: Option<bool>,
     /// Optional explicit source for global excludes. Otherwise use Git's global configuration.
@@ -31,6 +33,7 @@ pub struct FilterOptions {
 impl Default for FilterOptions {
     fn default() -> Self {
         Self {
+            data_dir: None,
             default_respect_gitignore: true,
             respect_gitignore: None,
             global_excludes_file: None,
@@ -89,6 +92,7 @@ impl Filters {
 
 #[derive(Debug)]
 struct Extra {
+    runtime: crate::cache::ProtectedPaths,
     read_nested_rules: bool,
     include: Rules,
     exclude: Rules,
@@ -98,6 +102,7 @@ struct Extra {
 impl Extra {
     fn compile(filters: &Filters) -> Result<Self, SyncError> {
         Ok(Self {
+            runtime: Default::default(),
             read_nested_rules: filters.read_nested_rules,
             include: Rules::compile(
                 Path::new("filters.include"),
@@ -141,7 +146,10 @@ impl DirectoryFilter {
         filters: &Filters,
         options: &FilterOptions,
     ) -> Result<Self, SyncError> {
-        let extra = Extra::compile(filters)?;
+        let mut extra = Extra::compile(filters)?;
+        if let Some(data_dir) = &options.data_dir {
+            extra.runtime = crate::cache::ProtectedPaths::new(pair, data_dir)?;
+        }
         let mut merged_bypasses: Vec<FileBypass> = filters
             .bypasses
             .iter()
@@ -163,14 +171,16 @@ impl DirectoryFilter {
             trees: Vec::new(),
             root_exclusion: None,
         };
-        if filters.exclude_git_directory
+        if result.extra.runtime.root {
+            result.root_exclusion = Some(Exclusion::RuntimeCache);
+        } else if filters.exclude_git_directory
             && [&pair.left, &pair.right]
                 .iter()
                 .any(|root| root.iter().any(|part| part.eq_ignore_ascii_case(".git")))
         {
             result.root_exclusion = Some(Exclusion::GitMetadata);
         } else if filters.respects_gitignore(options) {
-            let both = matches!(mode, SyncMode::TwoWay | SyncMode::Custom);
+            let both = mode == SyncMode::TwoWay;
             for (root, side) in [(&pair.left, Side::Left), (&pair.right, Side::Right)]
                 .into_iter()
                 .take(if both { 2 } else { 1 })
@@ -306,6 +316,9 @@ impl DirectoryFilter {
         use FilterDecision::*;
         if let Some(reason) = &self.root_exclusion {
             return Ok((Exclude(reason.clone()), Vec::new()));
+        }
+        if full_rel.is_some_and(|rel| self.extra.runtime.contains(rel.as_path())) {
+            return Ok((Exclude(Exclusion::RuntimeCache), Vec::new()));
         }
         if self.extra.protect_metadata && name.eq_ignore_ascii_case(".git") {
             return Ok((Exclude(Exclusion::GitMetadata), Vec::new()));

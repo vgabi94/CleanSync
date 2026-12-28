@@ -6,9 +6,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Comparison, CopyConcurrency, DeletionPolicy, ErrorCode, Filters, FolderPair, HistoryStore,
-    JobState, Performance, PortableState, Profile, ProfileRunSummary, ProfileStore, RunOutcome,
-    SCHEMA_VERSION, Safety, SyncError, SyncMode,
+    Comparison, CopyConcurrency, DeletionPolicy, ErrorCode, Filters, FolderPair, HistoryMode,
+    HistoryStore, JobState, Performance, PortableState, Profile, ProfileRunSummary, ProfileStore,
+    RunOutcome, SCHEMA_VERSION, Safety, SyncError, SyncMode,
 };
 
 #[derive(Default, Deserialize, JsonSchema)]
@@ -82,7 +82,7 @@ pub struct HistoryRunItem {
     pub plan_id: String,
     pub profile_id: Option<String>,
     pub profile_name: String,
-    pub mode: SyncMode,
+    pub mode: HistoryMode,
     pub state: JobState,
     pub outcome: RunOutcome,
     pub started_at_unix_s: i64,
@@ -262,7 +262,6 @@ pub fn create_profile_cli(
             copy_concurrency: conc,
             ..Performance::default()
         },
-        custom_rules: None,
     };
     SaveProfileInput {
         profile_id: None,

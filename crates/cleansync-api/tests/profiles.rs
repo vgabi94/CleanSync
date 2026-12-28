@@ -243,11 +243,105 @@ fn one_way_profiles_allow_shared_sources_and_sibling_targets() {
         edited.mode = mode;
         edited.validate().unwrap();
     }
-    for mode in [SyncMode::TwoWay, SyncMode::Custom] {
-        edited.mode = mode;
-        let error = edited.validate().unwrap_err();
-        assert_eq!(error.location.unwrap().side, Some(Side::Left));
+    edited.mode = SyncMode::TwoWay;
+    let error = edited.validate().unwrap_err();
+    assert_eq!(error.location.unwrap().side, Some(Side::Left));
+}
+
+#[test]
+fn legacy_custom_profiles_are_rejected_without_breaking_listing_or_mutating_files() -> io::Result<()>
+{
+    let legacy_with_rules = format!(
+        "mode = \"custom\"\n{MINIMAL}[custom_rules]\nsource_only = \"copy_to_right\"\ndestination_only = \"skip\"\n"
+    );
+    let legacy_mode_only = format!("mode = \"custom\"\n{MINIMAL}");
+    let legacy_rules_only = format!("{MINIMAL}[custom_rules]\nsource_only = \"copy_to_right\"\n");
+    for text in [&legacy_with_rules, &legacy_mode_only, &legacy_rules_only] {
+        let err = Profile::from_toml(text).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArguments);
+        assert!(
+            err.message.contains("custom") && err.message.contains("no longer supported"),
+            "{err}"
+        );
+        assert!(
+            err.message.contains("update")
+                && err.message.contains("mirror")
+                && err.message.contains("two_way"),
+            "{err}"
+        );
     }
+
+    let json_err = serde_json::from_str::<SyncMode>("\"custom\"").unwrap_err();
+    assert!(
+        json_err.to_string().contains("no longer supported"),
+        "{json_err}"
+    );
+
+    let dir = tempfile::tempdir()?;
+    let data = dir.path().join("data");
+    let store = cleansync_api::ProfileStore::open(&data).unwrap();
+    let valid = store.save(None, &profile()).unwrap();
+
+    // Simulate both an indexed legacy Custom profile (upgrade case) and a newly dropped file.
+    let profiles_dir = data.join("profiles");
+    let indexed_path = profiles_dir.join("legacy-indexed.toml");
+    let indexed_text = legacy_with_rules.replace("Portable", "LegacyIndexed");
+    fs::write(&indexed_path, &indexed_text)?;
+    let index_path = profiles_dir.join("index.json");
+    let mut index: serde_json::Value = serde_json::from_str(&fs::read_to_string(&index_path)?)?;
+    index["entries"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": "prof_legacy_1",
+            "name": "LegacyIndexed",
+            "filename": "legacy-indexed.toml",
+        }));
+    fs::write(&index_path, serde_json::to_vec_pretty(&index).unwrap())?;
+
+    let dropped_path = profiles_dir.join("legacy-dropped.toml");
+    let dropped_text = legacy_mode_only.replace("Portable", "LegacyDropped");
+    fs::write(&dropped_path, &dropped_text)?;
+
+    // Listing still succeeds and returns all valid profiles without failing.
+    let listed = store.list().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, valid.id);
+    assert_eq!(listed[0].profile.name, "Portable");
+
+    // Direct lookups, arg resolution and import reject legacy Custom profiles with a clear error.
+    for key in ["LegacyIndexed", "prof_legacy_1", "LegacyDropped"] {
+        let err = store.get(key).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArguments, "{key}");
+        assert!(err.message.contains("no longer supported"), "{key}: {err}");
+        let arg_err = cleansync_api::ProfileStore::resolve_arg(&data, Path::new(key)).unwrap_err();
+        assert_eq!(arg_err.code, ErrorCode::InvalidArguments, "{key}");
+        assert!(
+            arg_err.message.contains("no longer supported"),
+            "{key}: {arg_err}"
+        );
+    }
+    let import_err = store.import(&dropped_path).unwrap_err();
+    assert_eq!(import_err.code, ErrorCode::InvalidArguments);
+    assert!(import_err.message.contains("no longer supported"));
+
+    let mut replacement = profile();
+    replacement.name = "LegacyIndexed".into();
+    for id in [None, Some("prof_legacy_1")] {
+        assert_eq!(
+            store.save(id, &replacement).unwrap_err().code,
+            ErrorCode::Conflict
+        );
+    }
+    replacement.name = "LegacyDropped".into();
+    assert_eq!(
+        store.save(None, &replacement).unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    // Legacy files are never silently converted or deleted.
+    assert_eq!(fs::read_to_string(&indexed_path)?, indexed_text);
+    assert_eq!(fs::read_to_string(&dropped_path)?, dropped_text);
+    Ok(())
 }
 
 #[test]

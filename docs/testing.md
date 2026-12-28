@@ -56,7 +56,7 @@ the paths it describes.
 | N07 | `invalid_toml_and_run_only_fields_are_rejected` | Syntax, unknown keys, approval or exclusion fields, invalid IDs, malformed roots and unsupported settings fail validation. | Windows, Linux, macOS |
 | N07 | `overlapping_writes_are_rejected_on_load_save_and_selection` | Nested roots, identical destinations and cross-pair read/write collisions return a safety error with pair ID and side. | Windows, Linux, macOS |
 | N07 | `windows_destination_aliases_collide_even_offline` | Different drive and UNC spellings, case, trailing dots, separators and extended prefixes cannot disguise duplicate destinations. | Windows, Linux, macOS |
-| N07 | `one_way_profiles_allow_shared_sources_and_sibling_targets` | Distinct sibling destinations can share a source in Update and Mirror. Two-way and Custom protect both sides. | Windows, Linux, macOS |
+| N07 | `one_way_profiles_allow_shared_sources_and_sibling_targets` | Distinct sibling destinations can share a source in Update and Mirror. Two-way protects both sides. | Windows, Linux, macOS |
 | N07 | `missing_source_is_valid_offline_but_cannot_start_a_run` | A profile with a missing source round-trips offline. Resolution returns a path error and leaves the tree empty. | Windows, Linux, macOS |
 | N07 | `selection_omits_offline_pairs_without_changing_saved_data` | An excluded unusable pair is skipped during resolution and included again on reload. | Windows, Linux, macOS |
 | N07 | `matching_filenames_and_missing_destinations_are_safe_to_resolve` | An explicit profile base resolves relative paths, detects absolute aliases, preserves same-named files and leaves missing targets absent. | Windows, Linux, macOS |
@@ -64,7 +64,7 @@ the paths it describes.
 | N07 | `unix_rejects_foreign_drive_roots_and_unencodable_profile_paths` | Windows drives cannot become Unix relative paths and non-UTF-8 paths fail before serialization. | Linux, macOS |
 | N08 | `decisions_and_origins_match_git_even_for_tracked_paths` | Git agrees on 28 paths covering tracked files, nesting, negation, ignored parents, case, anchoring, glob syntax, Unicode and rule origins. | Windows, Linux, macOS |
 | N08 | `nested_selection_inherits_only_to_nearest_repository` | A subfolder inherits applicable parent rules up to the repository boundary, including through a path with `..`. Disabling inheritance drops ancestor rules. | Windows, Linux, macOS |
-| N08 | `plain_folders_protect_destination_only_entries_and_two_way_uses_either_side` | Source rules protect destination-only paths in Update and Mirror. Either side protects paths in Two-way and Custom. | Windows, Linux, macOS |
+| N08 | `plain_folders_protect_destination_only_entries_and_two_way_uses_either_side` | Source rules protect destination-only paths in Update and Mirror. Either side protects paths in Two-way. | Windows, Linux, macOS |
 | N08 | `repository_and_global_excludes_are_opt_in_and_have_lower_precedence` | Enabling lower-priority sources preserves local overrides. | Windows, Linux, macOS |
 | N08 | `worktree_uses_the_shared_info_file` | A linked worktree resolves its shared info excludes. | Windows, Linux, macOS |
 | N08 | `settings_profile_and_run_overrides_are_independent_of_git_metadata` | Run overrides win over explicit profiles and inherited settings. Metadata protection remains independent. | Windows, Linux, macOS |
@@ -125,7 +125,7 @@ the paths it describes.
 | N15 | `mirror_never_deletes_directories_with_protected_descendants_and_orders_safely` | Mirror keeps ignored trees and any ancestor directories containing protected descendants, deletes only non-protected siblings, creates top-down and deletes bottom-up. | Windows, Linux, macOS |
 | N15 | `conflicts_protect_descendants_from_mirror_deletes_and_writes` | File/folder mismatches and case-colliding directory trees mark both roots and descendants as Conflict with zero writes or deletions. | Windows, Linux, macOS |
 | N15 | `empty_source_large_deletes_and_permanent_policy_emit_warnings_and_require_approval` | Empty sources, deletion counts meeting the threshold and Permanent deletion policy emit safety warnings and force approval even with confirm_deletions off. | Windows, Linux, macOS |
-| N15 | `incomplete_scans_unsupported_modes_and_protected_roots_fail_safely` | Incomplete scans return partial_completion, TwoWay/Custom return invalid_arguments and protected roots emit a warning with zero actions. | Windows, Linux, macOS |
+| N15 | `incomplete_scans_unsupported_modes_and_protected_roots_fail_safely` | Incomplete scans return partial_completion, protected roots emit a warning with zero actions. | Windows, Linux, macOS |
 | N15 | `multi_pair_plans_are_deterministic_and_preserve_pair_identity` | Repeated multi-pair plans keep matching filenames distinct by pair UUID, emit identical ordered items and action digests, and assign distinct plan IDs. | Windows, Linux, macOS |
 | N16 | `plans_are_immutable_bind_approvals_and_reject_overrides_without_new_plan` | Saved plans refuse overwrite, bind approvals to exact BLAKE3 action digests, reject protected-path overrides and require a fresh plan ID on action changes without carrying approvals. | Windows, Linux, macOS |
 | N16 | `revalidation_rejects_expired_plans_stale_files_and_changed_filters` | Revalidation returns stale_plan after expiry, file modification or .gitignore edits and rejects tampered stored snapshots. | Windows, Linux, macOS |
@@ -174,7 +174,7 @@ the paths it describes.
 | N23 | `each_run_keeps_a_log_of_what_really_happened` | A finished run logs each created, updated and recycled file. A cancelled run also lists the deletions it did not reach. Dry runs and `keep_sync_logs = false` write no log. | Windows, Linux, macOS |
 | N24 | `external_scheduling_from_unrelated_dir_with_closed_stdin` | Exercises unattended CLI sync from an unrelated directory with stdin closed across success, missing drive (exit 4), blocked unapproved Mirror deletion (exit 7) and concurrent write contention (exit 7). | Windows, Linux, macOS |
 | N24 | `all_fifteen_mcp_tools_validated_through_live_stdio_and_disconnect` | Drives all 15 Section 8 MCP tools through a live stdio client and verifies clean server exit with zero hang on abrupt stdin disconnect. | Windows, Linux, macOS |
-| N32 | `n32_profile_and_tree_controls_end_to_end` | Covers Edit profile across all tabs and narrow widths, Update file-plus / Mirror / Two-way / Custom mode icons, Expand All / Collapse All shared tree controls, disabled flat-tab and zero-folder states, search filter preservation, nearest-ancestor focus recovery after collapse, zero rescans, unchanged plan digest and O(1) FoldState million-row toggles. | Windows, Linux, macOS |
+| N32 | `n32_profile_and_tree_controls_end_to_end` | Covers Edit profile across all tabs and narrow widths, Update file-plus / Mirror / Two-way mode icons, Expand All / Collapse All shared tree controls, disabled flat-tab and zero-folder states, search filter preservation, nearest-ancestor focus recovery after collapse, zero rescans, unchanged plan digest and O(1) FoldState million-row toggles. | Windows, Linux, macOS |
 | N33 | `old_profiles_saving_reordering_root_replacement_and_validation`, `duplicate_names_across_pairs_nested_rules_precedence_and_untouched_siblings`, `missing_source_in_mirror_cannot_delete_protected_counterpart_and_two_way_keeps_opposite_side`, `stale_approvals_rule_mutation_and_mcp_policy_revocation_fail_closed`, `cli_and_mcp_bypasses_enforce_policy_and_preserve_untouched_siblings` | Covers old TOML profiles, pair reordering & root-replacement bypass invalidation, traversal/`.git` rejection, duplicate names across pairs with untouched siblings on disk, nested/same-file/include/opposite-side rule precedence, pruned parent safety, Mirror missing-source protection, stale approval & rule-mutation revalidation, CLI `--bypass` & `profile bypass`, and live MCP policy enforcement & revocation. | Windows, Linux, macOS |
 | N34 | `n34_ignored_and_filters_bypass_workflow_end_to_end` | Exercises frames 05, 07, 22, 25 and 28–30 end to end: folder vs eligible file rows, one-time bypass & compare with zero premature writes, profile switch clearing temporary bypasses, failed save error retention, naming an unsaved profile to persist a bypass, restart persistence, staged removal cancelled vs applied in Filters, and byte-identical `.gitignore`. | Windows, Linux, macOS |
 | N35 | `mixed_errors_metadata_warnings_both_directions_duplicate_names_and_profile_edits`, `legacy_history_records_and_issue_counts_exceeding_activity_buffer`, `n35_transfer_activity_full_path_tooltips_and_structured_reports` | Injects failed writes (with intact originals), timestamp metadata warnings, mixed outcomes, cancellation, reverse Two-way copies, duplicate filenames across pairs, Unicode paths, legacy history JSON loading, post-run profile root edits, >200 issues exceeding the activity buffer, Frame 31 focusable full-path tooltips, Frames 32–33 ordered Reports and GUI/CLI/MCP outcome parity. | Windows, Linux, macOS |
@@ -342,7 +342,7 @@ scan rejection and deterministic multi-pair action digests.
 
 Run `cargo test --locked -p cleansync-api --test plan_store`. The
 [plan store tests](../crates/cleansync-api/tests/plan_store.rs) exercise atomic
-immutable plan storage under `<data-dir>/plans/`, BLAKE3 digest-bound approvals,
+immutable plan storage under `<cache-dir>/plans/`, BLAKE3 digest-bound approvals,
 derived override plans with fresh IDs, live revalidation against file edits and
 changed `.gitignore` rules, expired plans, tamper checks and real cross-process
 write locks including crash recovery after killing the lock-holding child process.
@@ -433,26 +433,11 @@ edit-vs-delete and simultaneous-edit conflicts, `.gitignore` protection on both
 sides, partial-failure isolation (advancing baseline strictly for succeeded
 items), and zero-write reruns.
 
-## N26 Conflict resolution, Custom rules and rename detection
+## N26 Conflict resolution and portable cache
 
-Run `cargo test --locked -p cleansync-api --test conflicts_and_custom` and
-`cargo test --locked -p cleansync-gui reviewing`. The
-[conflict and custom tests](../crates/cleansync-api/tests/conflicts_and_custom.rs)
-and GUI tests verify Custom mode per-category rules and TOML round-trips,
-unambiguous 1:1 BLAKE3 rename/move detection, ambiguous rename conflicts in
-Two-way and Custom, disconnected share rejection (`PathUnavailable`),
-explicit conflict resolution across GUI Frame 08, CLI `plan resolve` and MCP
-`create_sync_plan` `resolutions`, and proof that unresolved conflicts never
-overwrite or delete data.
+`cargo test --locked --release -p cleansync-api --test conflicts_and_custom` covers changes at the old and new paths, duplicate copies, edit-versus-delete conflicts, explicit resolution and disconnected shares. Moves do not require content hashing or generate ambiguity conflicts.
 
-- `mirror_copies_duplicate_moves_and_removes_only_the_old_paths` checks two
-  identical copies moving together alongside a unique same-size file. It
-  compares direct and desktop plans, runs an approved Mirror in temporary
-  folders, checks protected siblings and verifies a zero-change second pass.
-- `duplicate_moves_and_type_conflicts_match_the_approval_plan` compares the
-  Conflicts tab paths and counts with the confirmation plan in Mirror and
-  Custom. `custom_folder_conflicts_include_all_blocked_descendants` checks
-  that conflicted parent folders and blocked children stay visible.
+`cargo test --locked --release -p cleansync-api --test cache` checks expiration, active locks, cleanup policy and legacy paths. `cargo test --locked --release -p cleansync-cli --test runtime_cache` exercises a Mirror backup of the running installation. Its profile must reach the backup, its cache must stay local and pre-existing cache files at the destination must survive.
 
 ## N27 GitHub release checking
 
@@ -502,7 +487,7 @@ MCP stdio server, and portable storage:
 | Filesystem differences | `cleansync-core/src/compare/tests.rs`, `cleansync-api/tests/{scanner,comparison}.rs` | Windows x64 | Unix symlink/non-UTF-8 pending CI |
 | Comparison, planning & approval | `cleansync-api/tests/{comparison,planning,plan_store}.rs`, `cleansync-cli/tests/{comparison,planning}.rs` | Windows x64 | Full schema validation |
 | Execution & recovery | `cleansync-api/tests/{copy,remove,jobs}.rs`, `cleansync-cli/tests/{execution,e2e_scenarios}.rs` | Windows x64 | Fault-injected + sandboxed Trash |
-| Two-way & Custom | `cleansync-api/tests/{two_way_baselines,conflicts_and_custom}.rs` | Windows x64 | Includes rename ambiguity & offline shares |
+| Two-way & conflict resolution | `cleansync-api/tests/{two_way_baselines,conflicts_and_custom}.rs` | Windows x64 | Includes duplicate files and offline shares |
 | Jobs & copy limits | `cleansync-api/tests/{budgets,copy_stress}.rs` | Windows x64 | Limits, fault injection and soak |
 | Desktop GUI | `cleansync-gui/src/tests.rs`, `tests/{scanning,review}.rs` | Windows x64 | Headless AccessKit + visual checks |
 | CLI & unattended scheduling | `cleansync-cli/tests/{startup,inspection,comparison,planning,execution,profiles_workflow,unattended,e2e_scenarios}.rs` | Windows x64 | Closed stdin from unrelated CWD |
@@ -512,7 +497,7 @@ MCP stdio server, and portable storage:
 ## N29 Performance benchmarks and advanced-mode parity
 
 Run `cargo test --locked -p cleansync-api --test copy_stress` for randomized
-`Update`, `Mirror`, `TwoWay` and `Custom` parity across `Fixed(1)`, `Fixed(4)`
+`Update`, `Mirror` and `TwoWay` parity across `Fixed(1)`, `Fixed(4)`
 and `Auto`. Run `pwsh -NoProfile -File benchmarks/run_benchmarks.ps1 -Repeats 5`
 against a release build to reproduce local startup, cancellation, scan, memory
 and transfer benchmarks on disposable directories. Published local measurements
@@ -543,7 +528,7 @@ pre-publish release risks are recorded in
 Run `cargo test --locked -p cleansync-gui --lib`. The
 `n32_profile_and_tree_controls_end_to_end` test verifies **Edit profile** on
 desktop, compact and narrow widths across all four tabs, the Update file-plus /
-Mirror / Two-way / Custom mode icons in the toolbar and frame 04, **Expand All**
+Mirror / Two-way mode icons in the toolbar and frame 04, **Expand All**
 and **Collapse All** (including icon-only collapse at narrow widths, disabled
 states on flat tabs or zero-folder comparisons, keyboard activation, shared
 expansion across Changes and All files, preserved search filter and plan digest

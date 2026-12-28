@@ -59,10 +59,8 @@ pub fn bytes(n: u64) -> String {
 }
 
 pub fn problem(node: Node) -> &'static str {
-    match node.origin {
-        Some(ConflictOrigin::AmbiguousRename) => return "Multiple files match this rename",
-        Some(ConflictOrigin::Ancestor) => return "Parent folder has a conflict",
-        None => {}
+    if node.origin == Some(ConflictOrigin::Ancestor) {
+        return "Parent folder has a conflict";
     }
     match node.diff {
         Difference::Ambiguous {

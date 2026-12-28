@@ -48,7 +48,6 @@ fn basic_profile(mode: SyncMode, left: &Path, right: &Path) -> Profile {
         filters: Filters::default(),
         safety: Safety::default(),
         performance: Performance::default(),
-        custom_rules: None,
     }
 }
 
@@ -328,16 +327,18 @@ fn incomplete_scans_unsupported_modes_and_protected_roots_fail_safely() {
     .unwrap_err();
     assert_eq!(err.code, ErrorCode::PartialCompletion);
 
-    // Invalid custom rules are rejected before planning.
-    let clean_left = dir.path().join("clean_src");
-    fs::create_dir(&clean_left).unwrap();
-    let mut bad_custom = basic_profile(SyncMode::Custom, &clean_left, &right);
-    bad_custom.custom_rules = Some(cleansync_api::CustomRules {
-        source_only: cleansync_api::CustomAction::CopyToLeft,
-        ..cleansync_api::CustomRules::default()
-    });
-    let err = build_plan(dir.path(), bad_custom, PlanOptions::default()).unwrap_err();
+    // Legacy custom-mode TOML profiles are rejected before planning with a helpful message.
+    let legacy_custom = format!(
+        "name = \"Legacy\"\nmode = \"custom\"\n[[folders]]\nid = \"{}\"\nleft = \"clean_src\"\nright = \"dst\"\n[custom_rules]\nsource_only = \"copy_to_right\"\n",
+        FolderPair::new(&left, &right).id
+    );
+    let err = Profile::from_toml(&legacy_custom).unwrap_err();
     assert_eq!(err.code, ErrorCode::InvalidArguments);
+    assert!(
+        err.message.to_lowercase().contains("custom")
+            && err.message.contains("no longer supported"),
+        "{err}"
+    );
 
     // Protected root produces zero actions and a warning.
     write_at(
@@ -385,7 +386,6 @@ fn multi_pair_plans_are_deterministic_and_preserve_pair_identity() {
         filters: Filters::default(),
         safety: Safety::default(),
         performance: Performance::default(),
-        custom_rules: None,
     };
     let opts = PlanOptions {
         now_unix_s: 1_700_000_000,

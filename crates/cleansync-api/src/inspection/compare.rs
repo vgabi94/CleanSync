@@ -218,6 +218,9 @@ fn run_comparison(
     mut options: FilterOptions,
     cancel: &CancellationToken,
 ) -> Result<Target, SyncError> {
+    if let Some(dir) = data_dir {
+        options.data_dir = Some(dir.to_owned());
+    }
     match (spec.left, spec.right, spec.profile) {
         (Some(left), Some(right), None) if spec.exclude_pairs.is_empty() => {
             let left = absolute(&left)?;
@@ -231,7 +234,6 @@ fn run_comparison(
                 filters: Filters::default(),
                 safety: Safety::default(),
                 performance: Performance::default(),
-                custom_rules: None,
             };
             spec.overrides
                 .apply_for_pairs(&profile.folders, &mut options, &mut profile.filters)

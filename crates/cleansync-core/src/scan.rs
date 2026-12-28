@@ -112,6 +112,8 @@ pub enum Exclusion {
         line: NonZeroUsize,
     },
     GitMetadata,
+    /// CleanSync runtime files and the corresponding paths on the other side.
+    RuntimeCache,
     /// An active include list has no matching positive rule.
     NotIncluded,
     Link,

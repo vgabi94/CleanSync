@@ -27,6 +27,16 @@
   },
   "outputSchema": {
     "$defs": {
+      "HistoryMode": {
+        "description": "Mode recorded for a past run. Includes the retired Custom mode so older\nhistory stays readable. It never converts back into a selectable `SyncMode`.",
+        "enum": [
+          "update",
+          "mirror",
+          "two_way",
+          "custom"
+        ],
+        "type": "string"
+      },
       "HistoryRunItem": {
         "properties": {
           "bytes_copied": {
@@ -60,7 +70,7 @@
             "type": "string"
           },
           "mode": {
-            "$ref": "#/$defs/SyncMode"
+            "$ref": "#/$defs/HistoryMode"
           },
           "outcome": {
             "$ref": "#/$defs/RunOutcome"
@@ -117,15 +127,6 @@
           "warning",
           "error",
           "cancelled"
-        ],
-        "type": "string"
-      },
-      "SyncMode": {
-        "enum": [
-          "update",
-          "mirror",
-          "two_way",
-          "custom"
         ],
         "type": "string"
       }

@@ -1,7 +1,7 @@
 use super::*;
 use cleansync_api::{
-    Action, ApprovalActor, Comparison, CustomAction, CustomRules, DeletionPolicy, McpAccess, Plan,
-    PlanOptions, PlanStore, Safety, Settings, Side, SyncMode,
+    Action, ApprovalActor, Comparison, DeletionPolicy, McpAccess, Plan, PlanOptions, PlanStore,
+    Safety, Settings, Side, SyncMode,
 };
 use egui::{Align, Button, Color32, ComboBox, Layout, RichText, ScrollArea};
 
@@ -10,6 +10,7 @@ pub(super) struct SettingsDraft {
     pub respect_gitignore: bool,
     pub check_for_updates_on_startup: bool,
     pub keep_sync_logs: bool,
+    pub auto_cleanup: bool,
     pub error: Option<String>,
 }
 
@@ -19,6 +20,7 @@ impl Default for SettingsDraft {
             respect_gitignore: true,
             check_for_updates_on_startup: true,
             keep_sync_logs: true,
+            auto_cleanup: true,
             error: None,
         }
     }
@@ -30,6 +32,7 @@ impl SettingsDraft {
             respect_gitignore: s.respect_gitignore,
             check_for_updates_on_startup: s.check_for_updates_on_startup,
             keep_sync_logs: s.keep_sync_logs,
+            auto_cleanup: s.auto_cleanup,
             error: None,
         }
     }
@@ -37,7 +40,6 @@ impl SettingsDraft {
 
 pub(super) struct SyncDraft {
     pub mode: SyncMode,
-    pub custom_rules: CustomRules,
     pub safety: Safety,
 }
 
@@ -73,7 +75,6 @@ impl Desktop {
     pub(super) fn open_sync_settings(&mut self) {
         self.dialog = Some(Dialog::SyncSettings(SyncDraft {
             mode: self.preview.mode,
-            custom_rules: self.preview.custom_rules,
             safety: self.preview.safety.clone(),
         }));
     }
@@ -180,7 +181,6 @@ impl Desktop {
             Dialog::ConfirmSync(draft) => match draft.plan.profile.mode {
                 SyncMode::Mirror => "Review Mirror changes".into(),
                 SyncMode::TwoWay => "Review Two-way changes".into(),
-                SyncMode::Custom => "Review Custom changes".into(),
                 SyncMode::Update => "Review Update changes".into(),
             },
             Dialog::Conflict(_) => "Both copies changed".into(),
@@ -279,11 +279,9 @@ impl Desktop {
                                 .clicked()
                             {
                                 if draft.mode != self.preview.mode
-                                    || draft.custom_rules != self.preview.custom_rules
                                     || draft.safety != self.preview.safety
                                 {
                                     self.preview.mode = draft.mode;
-                                    self.preview.custom_rules = draft.custom_rules;
                                     self.preview.safety = draft.safety.clone();
                                     self.preview.invalidate();
                                     self.persist_sync_options();
@@ -490,16 +488,23 @@ impl Desktop {
                             {
                                 let draft = &mut self.settings_draft;
                                 if let Ok(state) = &mut self.state {
-                                    let (gitignore, updates, logs) = (
+                                    let (gitignore, updates, logs, auto_cleanup) = (
                                         draft.respect_gitignore,
                                         draft.check_for_updates_on_startup,
                                         draft.keep_sync_logs,
+                                        draft.auto_cleanup,
                                     );
-                                    match state.save_general_settings(gitignore, updates, logs) {
+                                    match state.save_general_settings(
+                                        gitignore,
+                                        updates,
+                                        logs,
+                                        auto_cleanup,
+                                    ) {
                                         Ok(()) => {
                                             state.settings.respect_gitignore = gitignore;
                                             state.settings.check_for_updates_on_startup = updates;
                                             state.settings.keep_sync_logs = logs;
+                                            state.settings.auto_cleanup = auto_cleanup;
                                             draft.error = None;
                                             close = true;
                                         }
@@ -653,7 +658,6 @@ impl Desktop {
                     (SyncMode::Update, "Update", "Keep extra files"),
                     (SyncMode::Mirror, "Mirror", "Match source"),
                     (SyncMode::TwoWay, "Two-way", "Track both sides"),
-                    (SyncMode::Custom, "Custom", "Edit actions"),
                 ] {
                     ui.horizontal(|ui| {
                         ui.radio_value(
@@ -697,88 +701,6 @@ impl Desktop {
                     );
                 }
                 ui.checkbox(&mut draft.safety.confirm_deletions, "Confirm deletions");
-                if draft.mode == SyncMode::Custom {
-                    ui.separator();
-                    ui.strong("Custom actions");
-                    let action_name = |a: CustomAction| match a {
-                        CustomAction::CopyToRight => "Copy to destination",
-                        CustomAction::CopyToLeft => "Copy to source",
-                        CustomAction::DeleteRight => "Delete on destination",
-                        CustomAction::DeleteLeft => "Delete on source",
-                        CustomAction::Skip => "Skip",
-                        CustomAction::Conflict => "Conflict",
-                    };
-                    let mut row =
-                        |id: &str, label: &str, val: &mut CustomAction, opts: &[CustomAction]| {
-                            ui.horizontal(|ui| {
-                                ui.label(label);
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ComboBox::from_id_salt(id)
-                                        .selected_text(action_name(*val))
-                                        .show_ui(ui, |ui| {
-                                            for &opt in opts {
-                                                ui.selectable_value(val, opt, action_name(opt));
-                                            }
-                                        });
-                                });
-                            });
-                        };
-                    row(
-                        "custom source only",
-                        "Source only",
-                        &mut draft.custom_rules.source_only,
-                        &[
-                            CustomAction::CopyToRight,
-                            CustomAction::DeleteLeft,
-                            CustomAction::Skip,
-                            CustomAction::Conflict,
-                        ],
-                    );
-                    row(
-                        "custom dest only",
-                        "Destination only",
-                        &mut draft.custom_rules.destination_only,
-                        &[
-                            CustomAction::CopyToLeft,
-                            CustomAction::DeleteRight,
-                            CustomAction::Skip,
-                            CustomAction::Conflict,
-                        ],
-                    );
-                    row(
-                        "custom left newer",
-                        "Source newer",
-                        &mut draft.custom_rules.left_newer,
-                        &[
-                            CustomAction::CopyToRight,
-                            CustomAction::CopyToLeft,
-                            CustomAction::Skip,
-                            CustomAction::Conflict,
-                        ],
-                    );
-                    row(
-                        "custom right newer",
-                        "Destination newer",
-                        &mut draft.custom_rules.right_newer,
-                        &[
-                            CustomAction::CopyToRight,
-                            CustomAction::CopyToLeft,
-                            CustomAction::Skip,
-                            CustomAction::Conflict,
-                        ],
-                    );
-                    row(
-                        "custom equal diff",
-                        "Same time, different",
-                        &mut draft.custom_rules.equal_time_different,
-                        &[
-                            CustomAction::CopyToRight,
-                            CustomAction::CopyToLeft,
-                            CustomAction::Skip,
-                            CustomAction::Conflict,
-                        ],
-                    );
-                }
             }
             Dialog::Conflict(draft) => {
                 ui.strong(format!("Pair {} · {}", draft.pair_number, draft.path));
@@ -944,6 +866,10 @@ impl Desktop {
                 ui.checkbox(
                     &mut self.settings_draft.keep_sync_logs,
                     "Keep a log of every sync",
+                );
+                ui.checkbox(
+                    &mut self.settings_draft.auto_cleanup,
+                    "Automatically clean up temporary files",
                 );
                 ui.checkbox(
                     &mut self.settings_draft.check_for_updates_on_startup,

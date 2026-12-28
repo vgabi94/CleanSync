@@ -60,7 +60,7 @@ impl Profile {
         &self,
         key_for: impl Fn(&Path, Side) -> Result<Key, SyncError>,
     ) -> Result<(), SyncError> {
-        let both_writable = matches!(self.mode, SyncMode::TwoWay | SyncMode::Custom);
+        let both_writable = self.mode == SyncMode::TwoWay;
         let mut seen: Vec<(Root, Key)> = Vec::new();
         for (index, pair) in self.folders.iter().enumerate() {
             for (side, path) in [(Side::Left, &pair.left), (Side::Right, &pair.right)] {

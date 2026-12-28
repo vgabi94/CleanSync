@@ -24,7 +24,7 @@ Both executables share the same sync engine, ignore rules, portable profiles, se
 
 ### Sync Engine & Ignore Rules
 - **`.gitignore`-aware by default:** Respects nested `.gitignore` files, parent repository rules, optional `.git/info/exclude` and global Git excludes, plus per-profile extra exclusions and **Only sync these** include lists. `.git` metadata is protected separately, and ignored paths are never deleted—even in Mirror mode—with per-file ignore-rule bypasses and an **Ignored** inspector showing the exact rule file and line.
-- **Sync modes & safety:** Supports **Update**, **Mirror**, **Two-way** (with per-pair baselines), and **Custom** modes across multi-pair profiles. Deletes go to the Recycle Bin / Trash by default and are verified before reporting; cross-process locks, live pre-apply revalidation, and per-run text sync logs protect against unintended writes.
+- **Sync modes & safety:** Supports **Update**, **Mirror** and **Two-way** (with per-pair baselines) across multi-pair profiles. Deletes go to the Recycle Bin / Trash by default and are verified before reporting; cross-process locks, live pre-apply revalidation, and per-run text sync logs protect against unintended writes.
 - **Four comparison methods & content verification:** `Time and size` (default), `Size only`, `BLAKE3` content hash, and `Byte by byte`, plus standalone `verify` runs. Symbolic links and junctions are always skipped.
 - **Fast parallel transfers:** Multi-threaded scanning, batched copying and recycling, and adaptive SSD/HDD copy concurrency (or a fixed per-device limit).
 
@@ -77,6 +77,22 @@ CleanSync is **portable by default** and never writes to OS application data fol
 
 1. `--data-dir <path>` CLI flag (absolute path to a writable directory, optional override)
 2. **Default portable directory:** `<exe_dir>/.usrdata` alongside `cleansync` and `cleansync-cli`
+
+### Backing up CleanSync
+
+Back up `.usrdata` to keep profiles, settings, recent profiles, history, Two-way baselines and logs. CleanSync stores disposable plans, approvals, locks and temporary metadata in the sibling `.cache` folder. With an explicit data directory such as `D:\Portable\Work`, the cache is `D:\Portable\.cache-Work`. Give CleanSync write access to both locations.
+
+The live application log and MCP audit log stay on the original machine because they change while a run is being prepared. Per-run logs remain eligible for backup.
+
+The scanner automatically protects this instance's cache and the matching path in the other folder, including from Mirror deletions. Other applications' caches are unaffected. You can remove manual exclusions for CleanSync's old plans and locks. Compare again after upgrading to create a fresh plan.
+
+**Automatically clean up temporary files** is on by default in Settings. It removes expired plans and abandoned temporary files while keeping saved profiles, history and logs. See the [CLI guide](docs/cli-guide.md) for timing and configuration.
+
+### Sync behavior after upgrading
+
+A moved file is handled at its old and new paths according to the selected mode. CleanSync no longer reads file contents to infer moves during preview. Explicit BLAKE3 comparison and verification remain available. In Two-way mode, editing a file on one side while deleting it on the other still produces a conflict.
+
+Legacy Custom profiles are preserved on disk. Before using one, choose Update, Mirror or Two-way and review the new comparison, especially the planned deletions. No automatic mode conversion is performed.
 
 ## CLI Quick Reference
 

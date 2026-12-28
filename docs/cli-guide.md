@@ -62,6 +62,14 @@ cleansync-cli schema
 cleansync-cli version --json
 ```
 
+### Cache cleanup
+
+Run `cleansync-cli config get auto_cleanup` to check the setting. Use `cleansync-cli config set auto_cleanup false` to disable automatic cleanup or `cleansync-cli config set auto_cleanup true` to re-enable it.
+
+CleanSync checks at startup and when saving plans after ten minutes of activity. Plans expire after 15 minutes by default. An expired plan cannot run, and the cleaner leaves it available for inspection for an additional hour. The cleaner removes orphaned approvals, abandoned temporary files and stale run locks. It also checks the previous portable layout. Turning cleanup off does not extend plan validity or prevent normal lock release and crash recovery.
+
+The default cache is `.cache` beside `.usrdata`. A custom data directory uses a sibling named `.cache-<directory name>`. A filesystem root, or a custom data directory whose parent cannot be written, uses a `.cleansync-cache` child. A portable installation directly in the home directory uses `.cache-cleansync` to avoid the shared system cache. Use the same data directory for the GUI, CLI and MCP server and close older versions before upgrading. Choose a dedicated directory for each installation.
+
 ### Sync Logs
 
 Each run writes `<data-dir>/logs/runs/<JOB_ID>.log`. It lists every folder and file created, updated, recycled, permanently deleted, skipped or failed, and planned work a cancelled or failed run did not finish. The file is written when the run ends, so a crash leaves none. Dry runs do not write one. Turn logs off with `cleansync-cli config set keep_sync_logs false`.

@@ -246,3 +246,45 @@ fn mcp_profile_and_history_tools_enforce_policy() -> io::Result<()> {
     s.assert_sentinel_intact();
     Ok(())
 }
+
+#[test]
+fn legacy_custom_history_is_reported_by_cli_and_mcp() -> io::Result<()> {
+    let s = Sandbox::new()?;
+    let dir = s.data.join("history");
+    fs::create_dir_all(&dir)?;
+    fs::write(
+        dir.join("job_legacy.json"),
+        json!({
+            "schema_version": 1, "job_id": "job_legacy", "plan_id": "plan_legacy",
+            "profile_id": null, "profile_name": "Legacy", "mode": "custom",
+            "started_at_unix_s": 1_700_000_000, "completed_at_unix_s": 1_700_000_010,
+            "state": "completed", "outcome": "success", "copied_files": [],
+            "created_dirs": [], "trashed": [], "permanently_deleted": [], "skipped": [],
+            "failed": [], "warnings": [], "bytes_copied": 5, "dry_run": false
+        })
+        .to_string(),
+    )?;
+
+    let history = cli(&s, &["history", "list", "--profile", "Legacy"], 0)?;
+    assert_eq!(history["runs"][0]["job_id"], "job_legacy");
+    assert_eq!(history["runs"][0]["mode"], "custom");
+    let jobs = cli(&s, &["jobs", "list"], 0)?;
+    assert_eq!(jobs["jobs"][0]["mode"], "custom");
+    let shown = cli(&s, &["history", "show", "job_legacy"], 0)?;
+    assert_eq!(shown["bytes_copied"], 5);
+
+    let replies = mcp_session(
+        &mut s.command()?,
+        &[
+            call("get_sync_history", json!({"profile": "Legacy"})),
+            call("get_job_status", json!({"job_id": "job_legacy"})),
+        ],
+    )?;
+    let runs = &content(&replies[0], false)["runs"];
+    assert_eq!(runs[0]["job_id"], "job_legacy");
+    assert_eq!(runs[0]["mode"], "custom");
+    assert_eq!(content(&replies[1], false)["state"], "completed");
+
+    s.assert_sentinel_intact();
+    Ok(())
+}

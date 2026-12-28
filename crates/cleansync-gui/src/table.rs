@@ -848,12 +848,8 @@ fn detail(
         let left_present = matches!(entry.left, ScanOutcome::Present { .. });
         let right_present = matches!(entry.right, ScanOutcome::Present { .. });
         let can_replace_dest = !structural && left_present;
-        let can_replace_source = !structural
-            && right_present
-            && matches!(
-                mode,
-                cleansync_api::SyncMode::TwoWay | cleansync_api::SyncMode::Custom
-            );
+        let can_replace_source =
+            !structural && right_present && mode == cleansync_api::SyncMode::TwoWay;
         let choice = match resolved {
             Some(cleansync_api::Action::Create {
                 target: cleansync_api::Side::Right,

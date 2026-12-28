@@ -308,14 +308,7 @@ impl AuditLog {
     }
 
     pub fn record(&self, entry: &AuditEntry) -> Result<(), SyncError> {
-        let lock = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.logs_dir.join("mcp-audit.lock"))
-            .map_err(|e| SyncError::new(ErrorCode::Unexpected, e.to_string()))?;
-        lock.lock()
+        let _lock = crate::store_lock::acquire(self.logs_dir.parent().unwrap(), "mcp-audit.lock")
             .map_err(|e| SyncError::new(ErrorCode::Unexpected, e.to_string()))?;
         let mut file = File::options()
             .create(true)

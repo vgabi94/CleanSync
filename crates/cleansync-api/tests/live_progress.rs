@@ -67,7 +67,6 @@ impl Fixture {
             filters: Default::default(),
             safety: Default::default(),
             performance: Default::default(),
-            custom_rules: None,
         };
         profile.safety.deletion_policy = policy;
         profile.safety.verify_after_copy = verify;

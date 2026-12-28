@@ -91,11 +91,16 @@ enum Dialog {
     Message(String, String),
 }
 
+struct UnsupportedCustomProfile {
+    path: std::path::PathBuf,
+}
+
 struct Session {
     id: Option<String>,
     name: String,
     draft: Option<Preview>,
     history: Option<&'static sample::Profile>,
+    unsupported_custom: Option<UnsupportedCustomProfile>,
 }
 impl Session {
     fn new(name: String) -> Self {
@@ -104,8 +109,62 @@ impl Session {
             name,
             draft: None,
             history: None,
+            unsupported_custom: None,
         }
     }
+}
+
+fn unsupported_custom_dialog(name: &str, path: &std::path::Path) -> Dialog {
+    Dialog::Message(
+        "Unsupported profile".into(),
+        format!(
+            "\"{name}\" uses Custom sync mode, which is no longer supported.\n\n\
+             Your existing profile file was left untouched at:\n\
+             {}\n\n\
+             Create a profile under a different name, or choose Update, Mirror, or Two-way in the file and remove the custom_rules section.",
+            path.display()
+        ),
+    )
+}
+
+fn discover_unsupported_custom_profiles(
+    root: &std::path::Path,
+    loaded_filenames: &std::collections::HashSet<std::ffi::OsString>,
+) -> Vec<(String, std::path::PathBuf)> {
+    let dir = root.join("profiles");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<std::path::PathBuf> = entries
+        .filter_map(|e| e.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.extension().and_then(|ext| ext.to_str()) == Some("toml")
+                && path
+                    .file_name()
+                    .is_some_and(|name| !loaded_filenames.contains(name))
+        })
+        .collect();
+    paths.sort();
+
+    let mut found = Vec::new();
+    for path in paths {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let fallback = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Custom profile");
+        if let Some(name) = cleansync_api::Profile::legacy_custom_name(&text) {
+            let name = if name.trim().is_empty() {
+                fallback.to_owned()
+            } else {
+                name
+            };
+            found.push((name, path));
+        }
+    }
+    found
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -190,29 +249,53 @@ impl Desktop {
 
         let mut profiles = Vec::new();
         let mut preview = Preview::empty(respect);
-        if let Ok(st) = &state
-            && let Ok(store) = ProfileStore::open(&st.root)
-            && let Ok(saved) = store.list()
-            && !saved.is_empty()
-        {
-            for (idx, item) in saved.into_iter().enumerate() {
-                let p = Preview::from_profile(&item.profile, respect);
-                if idx == 0 {
-                    preview = p;
-                    profiles.push(Session {
-                        id: Some(item.id),
-                        name: item.profile.name,
-                        draft: None,
-                        history: None,
-                    });
-                } else {
-                    profiles.push(Session {
-                        id: Some(item.id),
-                        name: item.profile.name,
-                        draft: Some(p),
-                        history: None,
-                    });
+        let mut startup_dialog = None;
+        if let Ok(st) = &state {
+            let mut loaded_filenames = std::collections::HashSet::new();
+            if let Ok(store) = ProfileStore::open(&st.root)
+                && let Ok(saved) = store.list()
+            {
+                for (idx, item) in saved.into_iter().enumerate() {
+                    if let Some(fname) = item.path.file_name() {
+                        loaded_filenames.insert(fname.to_os_string());
+                    }
+                    let p = Preview::from_profile(&item.profile, respect);
+                    if idx == 0 {
+                        preview = p;
+                        profiles.push(Session {
+                            id: Some(item.id),
+                            name: item.profile.name,
+                            draft: None,
+                            history: None,
+                            unsupported_custom: None,
+                        });
+                    } else {
+                        profiles.push(Session {
+                            id: Some(item.id),
+                            name: item.profile.name,
+                            draft: Some(p),
+                            history: None,
+                            unsupported_custom: None,
+                        });
+                    }
                 }
+            }
+            let had_valid = !profiles.is_empty();
+            let unsupported = discover_unsupported_custom_profiles(&st.root, &loaded_filenames);
+            if !had_valid {
+                profiles.push(Session::new("Untitled".into()));
+                if let Some((name, path)) = unsupported.first() {
+                    startup_dialog = Some(unsupported_custom_dialog(name, path));
+                }
+            }
+            for (name, path) in unsupported {
+                profiles.push(Session {
+                    id: None,
+                    name,
+                    draft: None,
+                    history: None,
+                    unsupported_custom: Some(UnsupportedCustomProfile { path }),
+                });
             }
         }
         if profiles.is_empty() {
@@ -233,7 +316,7 @@ impl Desktop {
             drawer: false,
             pairs_height: layout.pairs_height,
             table,
-            dialog: None,
+            dialog: startup_dialog,
             settings_draft,
             update_transport: Arc::new(HttpReleaseTransport::default()),
             update_restart: Arc::new(OsRestartRunner),
@@ -385,12 +468,13 @@ impl Desktop {
     fn poll_updates(&mut self, ctx: &egui::Context) {
         if !self.startup_update_checked {
             self.startup_update_checked = true;
-            if let Some(dir) = self
-                .exe_path_override
-                .clone()
-                .or_else(|| std::env::current_exe().ok())
-                .as_deref()
-                .and_then(std::path::Path::parent)
+            if self.state.as_ref().is_ok_and(|s| s.settings.auto_cleanup)
+                && let Some(dir) = self
+                    .exe_path_override
+                    .clone()
+                    .or_else(|| std::env::current_exe().ok())
+                    .as_deref()
+                    .and_then(std::path::Path::parent)
             {
                 let _ = cleanup_update_artifacts(dir);
             }
@@ -463,11 +547,19 @@ impl Desktop {
         let profile = self
             .preview
             .to_profile(self.profiles[self.selected].name.clone());
-        if let Ok(store) = ProfileStore::open(&state.root)
-            && let Ok(saved) = store.save(self.profiles[self.selected].id.as_deref(), &profile)
-        {
-            self.profiles[self.selected].id = Some(saved.id.clone());
+        let saved = ProfileStore::open(&state.root).and_then(|store| {
+            let saved = store.save(self.profiles[self.selected].id.as_deref(), &profile)?;
             let _ = store.record_recent(&saved.id);
+            Ok(saved.id)
+        });
+        match saved {
+            Ok(id) => self.profiles[self.selected].id = Some(id),
+            Err(error) => {
+                self.dialog = Some(Dialog::Message(
+                    "Cannot save profile".into(),
+                    format!("Your changes are still open. {}", error.message),
+                ))
+            }
         }
     }
 
@@ -486,7 +578,6 @@ impl Desktop {
         let saved = ProfileStore::open(&state.root).and_then(|store| {
             let mut profile = store.get(&id)?.profile;
             profile.mode = options.mode;
-            profile.custom_rules = options.custom_rules;
             profile.comparison = options.comparison;
             profile.safety = options.safety;
             store.save(Some(&id), &profile)

@@ -229,6 +229,9 @@ impl ScanInput {
         cancel: &CancellationToken,
     ) -> Result<ScanResult, SyncError> {
         cancel.check()?;
+        if let Some(dir) = data_dir {
+            options.data_dir = Some(dir.to_owned());
+        }
         let page = page::Page::new(self.limit, self.cursor)?;
         match (self.path, self.profile) {
             (Some(path), None) if self.exclude_pairs.is_empty() => {

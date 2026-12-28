@@ -46,7 +46,7 @@ impl Desktop {
     ) {
         let Ok(state) = &self.state else { return };
         let data_dir = state.root.clone();
-        let filter_options = state.settings.filter_options(None);
+        let filter_options = state.filter_options();
         let trash = Arc::clone(&self.trash);
         let plan_id = plan.plan_id.clone();
         let profile_name = self.profiles[self.selected].name.clone();

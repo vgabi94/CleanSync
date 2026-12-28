@@ -10,7 +10,7 @@ use std::{
 use cleansync_api::{
     Action, ApprovalActor, CancellationToken, CompareOptions, Comparison, DeletionPolicy,
     ErrorCode, FilterOptions, Filters, FolderPair, Performance, PlanOptions, PlanStore, Profile,
-    RunRequest, Safety, Side, SyncMode,
+    RunRequest, Safety, Side, SyncMode, cache_root,
 };
 
 fn write_at(path: &Path, data: &[u8], secs: u64) {
@@ -35,7 +35,6 @@ fn mirror_profile(left: &Path, right: &Path) -> Profile {
         filters: Filters::default(),
         safety: Safety::default(),
         performance: Performance::default(),
-        custom_rules: None,
     }
 }
 
@@ -261,7 +260,9 @@ fn revalidation_rejects_expired_plans_stale_files_and_changed_filters() {
     assert_eq!(err.code, ErrorCode::StalePlan);
 
     // 4. Tampering with the stored plan JSON fails integrity check.
-    let raw_path = data.join("plans").join(format!("{}.json", plan.plan_id));
+    let raw_path = cache_root(&data)
+        .join("plans")
+        .join(format!("{}.json", plan.plan_id));
     let tampered = fs::read_to_string(&raw_path).unwrap().replace(
         "\"requires_approval\": true",
         "\"requires_approval\": false",
@@ -371,4 +372,115 @@ fn write_locks_block_overlapping_roots_across_processes_and_recover_after_crash(
         .acquire_write_lock(&mirror_profile(&src, &dst))
         .unwrap();
     drop(recovered);
+}
+
+#[test]
+fn plans_and_locks_live_in_the_cache_and_older_plans_never_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join(".usrdata");
+    let left = dir.path().join("src");
+    let right = dir.path().join("dst");
+    write_at(&left.join("a.txt"), b"one", 1_700_000_000);
+    fs::create_dir_all(&right).unwrap();
+
+    let store = PlanStore::open(&data).unwrap();
+    let plan = make_plan(dir.path(), mirror_profile(&left, &right), 1_000, 300);
+    store.save(&plan).unwrap();
+    let guard = store.acquire_write_lock(&plan.profile).unwrap();
+    let cache = dir.path().join(".cache");
+    let file = format!("{}.json", plan.plan_id);
+    assert!(cache.join("plans").join(&file).is_file());
+    assert!(cache.join("locks/plans.lock").is_file());
+    assert!(cache.join("locks/coordinator.lock").is_file());
+    assert_eq!(fs::read_dir(&data).unwrap().count(), 0);
+    drop(guard);
+    assert_eq!(fs::read_dir(cache.join("locks")).unwrap().count(), 2);
+
+    // The same plan, but only where versions up to 0.1.1 stored it.
+    fs::create_dir_all(data.join("plans")).unwrap();
+    let old = data.join("plans").join(&file);
+    fs::rename(cache.join("plans").join(&file), &old).unwrap();
+    let revalidate = || {
+        store
+            .revalidate(
+                &plan.plan_id,
+                &FilterOptions::default(),
+                1_100,
+                false,
+                &CancellationToken::default(),
+            )
+            .unwrap_err()
+            .code
+    };
+    assert_eq!(revalidate(), ErrorCode::StalePlan);
+
+    // A cached plan in another format is stale too.
+    let text = fs::read_to_string(&old).unwrap();
+    let other = text.replacen("\"schema_version\": 1", "\"schema_version\": 99", 1);
+    assert_ne!(text, other);
+    fs::write(cache.join("plans").join(&file), other).unwrap();
+    assert_eq!(revalidate(), ErrorCode::StalePlan);
+
+    // Comparing again gives a plan that works.
+    let fresh = make_plan(dir.path(), mirror_profile(&left, &right), 1_000, 300);
+    store.save(&fresh).unwrap();
+    store
+        .revalidate(
+            &fresh.plan_id,
+            &FilterOptions::default(),
+            1_100,
+            false,
+            &CancellationToken::default(),
+        )
+        .unwrap();
+}
+
+#[test]
+fn write_locks_of_a_running_older_version_still_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let src = dir.path().join("src");
+    let dst = dir.path().join("dst");
+    let other = dir.path().join("other");
+    for path in [&src, &dst, &other] {
+        fs::create_dir_all(path).unwrap();
+    }
+    let store = PlanStore::open(&data).unwrap();
+    let guard = store
+        .acquire_write_lock(&mirror_profile(&src, &dst))
+        .unwrap();
+    let locks = cache_root(&data).join("locks");
+    let manifest = fs::read_dir(&locks)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "json"))
+        .unwrap();
+    let record = fs::read(&manifest).unwrap();
+    drop(guard);
+
+    let legacy = data.join("locks");
+    fs::create_dir_all(&legacy).unwrap();
+    fs::write(legacy.join("coordinator.lock"), b"").unwrap();
+    fs::write(legacy.join("run_1_2_3.json"), record).unwrap();
+    let held = fs::File::create(legacy.join("run_1_2_3.lock")).unwrap();
+    held.lock().unwrap();
+    assert_eq!(
+        store
+            .acquire_write_lock(&mirror_profile(&src, &dst))
+            .unwrap_err()
+            .code,
+        ErrorCode::SafetyCheckFailed
+    );
+    drop(
+        store
+            .acquire_write_lock(&mirror_profile(&src, &other))
+            .unwrap(),
+    );
+    drop(held);
+    drop(
+        store
+            .acquire_write_lock(&mirror_profile(&src, &dst))
+            .unwrap(),
+    );
+    assert!(!legacy.join("run_1_2_3.lock").exists());
 }

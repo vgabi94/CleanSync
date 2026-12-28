@@ -15,11 +15,10 @@ use super::{
     unavailable,
 };
 use crate::{
-    Action, ApprovalActor, CancellationToken, CompareOptions, Comparison, CustomRules,
-    DeletionPolicy, DetectedRename, EntryKey, FileBypass, FilterOptions, Filters, FolderPair,
-    OperationCounts, OsTrashAdapter, PairId, Performance, PlanOptions, PlanStore, Profile,
-    RelativePath, RunRequest, SCHEMA_VERSION, Safety, Side, SyncError, SyncMode,
-    plan_store::now_unix_s,
+    Action, ApprovalActor, CancellationToken, CompareOptions, Comparison, DeletionPolicy, EntryKey,
+    FileBypass, FilterOptions, Filters, FolderPair, OperationCounts, OsTrashAdapter, PairId,
+    Performance, PlanOptions, PlanStore, Profile, RelativePath, RunRequest, SCHEMA_VERSION, Safety,
+    Side, SyncError, SyncMode, plan_store::now_unix_s,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -82,7 +81,7 @@ pub struct CreatePlanInput {
     /// Skip these profile pair IDs before accessing their folders.
     #[serde(default)]
     pub exclude_pairs: BTreeSet<PairId>,
-    /// Override synchronization mode (update, mirror, two_way, custom).
+    /// Override synchronization mode (update, mirror, two_way).
     pub mode: Option<SyncMode>,
     /// Override comparison method (time_and_size, size_only, blake3, byte_by_byte).
     pub method: Option<Comparison>,
@@ -90,8 +89,6 @@ pub struct CreatePlanInput {
     pub deletion_policy: Option<DeletionPolicy>,
     /// Override whether deletions require confirmation.
     pub confirm_deletions: Option<bool>,
-    /// Custom per-category rules when mode is custom.
-    pub custom_rules: Option<CustomRules>,
     /// Optional explicit per-path conflict or action overrides.
     #[serde(default)]
     pub resolutions: Vec<ActionOverride>,
@@ -136,8 +133,6 @@ pub struct PlanSummary {
     pub requires_approval: bool,
     pub approved: bool,
     pub warnings: Vec<SyncError>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub detected_renames: Vec<DetectedRename>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub applied_bypasses: Vec<FileBypass>,
 }
@@ -189,7 +184,6 @@ fn summarize_stored(
         requires_approval: plan.requires_approval,
         approved,
         warnings,
-        detected_renames: plan.detected_renames.clone(),
         applied_bypasses: plan.applied_bypasses.clone(),
     })
 }
@@ -261,6 +255,7 @@ impl CreatePlanInput {
         cancel: &CancellationToken,
     ) -> Result<PlanSummary, SyncError> {
         cancel.check()?;
+        options.data_dir = Some(data_dir.to_owned());
         let (profile, base, direct) = match (self.left, self.right, self.profile) {
             (Some(left), Some(right), None) if self.exclude_pairs.is_empty() => {
                 let left = absolute(&left)?;
@@ -278,7 +273,6 @@ impl CreatePlanInput {
                         verify_after_copy: false,
                     },
                     performance: Performance::default(),
-                    custom_rules: self.custom_rules,
                 };
                 self.overrides
                     .apply_for_pairs(&profile.folders, &mut options, &mut profile.filters)
@@ -309,10 +303,6 @@ impl CreatePlanInput {
                 if let Some(confirm) = self.confirm_deletions {
                     profile.safety.confirm_deletions = confirm;
                 }
-                if let Some(rules) = self.custom_rules {
-                    rules.validate()?;
-                    profile.custom_rules = Some(rules);
-                }
                 self.overrides.apply_for_pairs(
                     &profile.folders,
                     &mut options,
@@ -328,6 +318,11 @@ impl CreatePlanInput {
             }
         };
 
+        // Open before scanning: the first two-way run creates the baselines
+        // directory, which may itself be inside one of the selected roots.
+        let baseline_store = (profile.mode == SyncMode::TwoWay)
+            .then(|| crate::BaselineStore::open(data_dir))
+            .transpose()?;
         let request = RunRequest {
             profile,
             excluded_pairs: self.exclude_pairs,
@@ -344,8 +339,8 @@ impl CreatePlanInput {
         } else {
             report?
         };
-        let baselines = if report.scan().profile().mode == SyncMode::TwoWay {
-            crate::BaselineStore::open(data_dir)?.load_for_profile(report.scan().profile())?
+        let baselines = if let Some(store) = baseline_store {
+            store.load_for_profile(report.scan().profile())?
         } else {
             std::collections::HashMap::new()
         };

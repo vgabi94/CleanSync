@@ -320,7 +320,6 @@ enum CliSyncMode {
     Mirror,
     #[value(alias = "two_way")]
     TwoWay,
-    Custom,
 }
 
 impl From<CliSyncMode> for SyncMode {
@@ -329,7 +328,6 @@ impl From<CliSyncMode> for SyncMode {
             CliSyncMode::Update => Self::Update,
             CliSyncMode::Mirror => Self::Mirror,
             CliSyncMode::TwoWay => Self::TwoWay,
-            CliSyncMode::Custom => Self::Custom,
         }
     }
 }
@@ -391,7 +389,7 @@ pub struct PlanCmd {
     /// Skip one profile pair by UUID. Repeat to skip more.
     #[arg(long, requires = "profile")]
     exclude_pair: Vec<PairId>,
-    /// Sync mode (update or mirror). Defaults to profile mode or update.
+    /// Sync mode (update, mirror or two-way). Defaults to profile mode or update.
     #[arg(long, value_enum)]
     mode: Option<CliSyncMode>,
     /// Override comparison method.
@@ -515,7 +513,7 @@ pub struct SyncCmd {
     /// Skip one profile pair by UUID. Repeat to skip more.
     #[arg(long, requires = "profile")]
     exclude_pair: Vec<PairId>,
-    /// Sync mode (update or mirror). Defaults to profile mode or update.
+    /// Sync mode (update, mirror or two-way). Defaults to profile mode or update.
     #[arg(long, value_enum)]
     mode: Option<CliSyncMode>,
     /// Override comparison method.
@@ -754,7 +752,12 @@ pub struct Explain {
     options: Options,
 }
 
-pub fn run(command: Command, data_dir: PathBuf, options: FilterOptions) -> Result<Body, SyncError> {
+pub fn run(
+    command: Command,
+    state: PortableState,
+    options: FilterOptions,
+) -> Result<Body, SyncError> {
+    let data_dir = state.root.clone();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -856,7 +859,6 @@ pub fn run(command: Command, data_dir: PathBuf, options: FilterOptions) -> Resul
                     method: plan.method.map(Into::into),
                     deletion_policy: plan.deletion_policy.map(Into::into),
                     confirm_deletions: None,
-                    custom_rules: None,
                     resolutions: Vec::new(),
                     overrides: plan.options.try_into()?,
                 };
@@ -1150,32 +1152,28 @@ pub fn run(command: Command, data_dir: PathBuf, options: FilterOptions) -> Resul
                     result: Box::new(result),
                 }),
         },
-        Command::Config(cmd) => {
-            let (state, _) = PortableState::open(data_dir)
-                .map_err(|e| SyncError::new(ErrorCode::PathUnavailable, e.to_string()))?;
-            match cmd.subcommand {
-                ConfigSubcommand::Get { key } => {
-                    let value = state.config_get(&key)?;
-                    Ok(Body::Config {
-                        result: ConfigResult {
-                            schema_version: SCHEMA_VERSION,
-                            key,
-                            value,
-                        },
-                    })
-                }
-                ConfigSubcommand::Set { key, value } => {
-                    let saved = state.config_set(&key, &value)?;
-                    Ok(Body::Config {
-                        result: ConfigResult {
-                            schema_version: SCHEMA_VERSION,
-                            key,
-                            value: saved,
-                        },
-                    })
-                }
+        Command::Config(cmd) => match cmd.subcommand {
+            ConfigSubcommand::Get { key } => {
+                let value = state.config_get(&key)?;
+                Ok(Body::Config {
+                    result: ConfigResult {
+                        schema_version: SCHEMA_VERSION,
+                        key,
+                        value,
+                    },
+                })
             }
-        }
+            ConfigSubcommand::Set { key, value } => {
+                let saved = state.config_set(&key, &value)?;
+                Ok(Body::Config {
+                    result: ConfigResult {
+                        schema_version: SCHEMA_VERSION,
+                        key,
+                        value: saved,
+                    },
+                })
+            }
+        },
         _ => unreachable!("expected an inspection command"),
     }
 }
@@ -1187,6 +1185,7 @@ pub fn reason(exclusion: &Exclusion) -> String {
             line,
             pattern,
         } => format!("{}:{line} {pattern}", source.display()),
+        Exclusion::RuntimeCache => "protected CleanSync cache".into(),
         Exclusion::GitMetadata => "protected Git metadata".into(),
         Exclusion::Link => "link or junction".into(),
         Exclusion::NotIncluded => "no matching include pattern".into(),

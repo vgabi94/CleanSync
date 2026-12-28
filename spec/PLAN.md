@@ -28,7 +28,7 @@ Read this plan and inspect [CleanSync.figcraft](CleanSync.figcraft) before UI wo
 
 ## 2. Architecture
 
-Build the desktop app and the CLI as separate binaries over the shared API, with MCP as a library used by the CLI. The CLI is a console program without graphics dependencies, so shells wait for it and get its output and exit code. Embed assets and bundle SQLite. Store settings, profiles, logs, plans and history in .usrdata beside the executable by default. Allow --data-dir for read-only locations. Never silently redirect to OS profile folders. Test launch from a different working directory, GUI startup without a stray console, CLI redirection and MCP pipes on each OS.
+Build the desktop app and the CLI as separate binaries over the shared API, with MCP as a library used by the CLI. The CLI is a console program without graphics dependencies, so shells wait for it and get its output and exit code. Embed assets and bundle SQLite. Keep settings, profiles, logs, Two-way baselines and history in `.usrdata` beside the executable by default. Store plans, approvals, locks and temporary metadata in the sibling `.cache` folder. Enable [automatic cleanup](../docs/cli-guide.md#cache-cleanup) by default and let users disable it in Settings or the CLI. Allow --data-dir for read-only locations. Never silently redirect to OS profile folders. Test launch from a different working directory, GUI startup without a stray console, CLI redirection and MCP pipes on each OS.
 
 GUI (egui), CLI (clap) and MCP (rmcp) share the application API and Rust core. All interfaces use the same validation, filtering, planning and execution logic. CLI and MCP work without a running GUI. The MCP server calls the Rust API directly. CleanSync has no built-in scheduler, folder watcher, tray process or resident service. Closing the desktop app exits after handling active work.
 
@@ -76,7 +76,7 @@ The main workflow is to choose a profile with one or more folder pairs, compare 
 ### Review controls and profile editing
 
 - On every desktop and compact tab, **Edit profile** opens frame 02 with the selected profile name and all folder pairs. Preserve unsaved edits until Save or Cancel. Keep the included-pair count beside the link.
-- In the mode button and [frame 04](sync-methods.png), use a file with a plus for [Update](update-mode.png), a right arrow for Mirror, opposing arrows for Two-way and sliders for Custom. Keep the dropdown chevron separate and retain the mode name and button width. Update copies new or changed files and keeps destination extras. Row actions retain the pencil for replacements.
+- In the mode button and [frame 04](sync-methods.png), use a file with a plus for [Update](update-mode.png), a right arrow for Mirror and opposing arrows for Two-way. Keep the dropdown chevron separate and retain the mode name and button width. Update copies new or changed files and keeps destination extras. Row actions retain the pencil for replacements.
 - Order the controls below the pairs as **Filters**, **Time and size** (or the current comparison method), **Expand All**, **Collapse All**. Use outward and inward chevrons with text, focus states and accessible names. Keep the group together when wrapping. At narrow widths collapse the two tree buttons to labeled tooltips and icons before wrapping. Keep the click targets usable.
 - **Expand All** opens every level of the current comparison tree across included pairs. **Collapse All** returns to top-level folders and files as in [frame 27](collapsed-tree.png). Keep pair headers visible. Share folder state between both columns, Changes and All files. Keep search and action filters, highlight and scroll anchor where possible. Move focus to the nearest visible ancestor when a selected row disappears. Disable both on flat tabs and when there are no folders.
 - Use the comparison already in memory. An expand/collapse operation must preserve approvals, totals and selected actions, avoid filesystem reads and keep row rendering virtualized. Rebuild large indexes off the UI thread and discard stale results after a newer action or comparison.
@@ -205,11 +205,12 @@ Treat sizes below as initial design targets in egui logical points. Measure the 
 
 1. A per-run respect_gitignore choice overrides the explicit profile value, then the app setting, then the built-in default of true. Keep absent profile values absent on save so they continue to inherit changes.
 2. Protect .git metadata independently, including a selection inside .git. When Git matching is enabled, use the last matching line in the nearest applicable .gitignore, then parent files, repository info excludes and global excludes in that order. In plain folders start at the selected folder. Never reopen an excluded parent for a negated child.
-3. Use source rules for Update and Mirror. In Two-way and Custom protect a path when either side excludes it. A negation applies only to its own side.
+3. Use source rules for Update and Mirror. In Two-way, protect a path when either side excludes it. A negation applies only to its own side.
 4. Apply the profile exclude list, then the optional include list. Use Git-style patterns in order. A negation can undo an earlier match within its list. Neither list can restore a Git-protected path. Include matched directories and their descendants, and traverse unmatched directories to reach included children.
 5. Report the winning file or profile list, pattern and one-based line for rule matches. Return a separate reason for metadata and for missing an active include list. Fail on invalid or unreadable applicable rules. Default to case-insensitive patterns on Windows and macOS and case-sensitive patterns on Linux. Per-volume and repository case overrides are outside N08.
+6. Protect the running instance’s cache, legacy runtime files and live logs on both sides of the pair. Show the [reason in the inspector](ignored-cache.png) without a bypass. Keep saved profiles eligible for backup.
 
-Example: if the source ignores node_modules/, Mirror must preserve an existing destination node_modules/ directory.
+For example, if the source ignores node_modules/, Mirror must preserve an existing destination node_modules/ directory.
 
 ## 5. Comparison and synchronization
 
@@ -218,7 +219,8 @@ Example: if the source ignores node_modules/, Mirror must preserve an existing d
 | Update, default | Copy source-only and newer source files. Preserve destination-only files and flag ambiguous changes for review. |
 | Mirror | Make the destination match the source within the included paths. Preview deletions and replacements. |
 | Two-way | Use previous successful sync state to propagate changes and deletions. Flag independent edits and edit/delete conflicts. |
-| Custom | Configure actions by difference category. |
+
+Evaluate the old and new paths of a moved file independently in every mode. Do not read file contents to infer moves. Preserve legacy Custom profiles on disk and report that the mode is unsupported.
 
 Start with size and modification time. Offer size-only, BLAKE3 content hashing and byte-by-byte comparison. Account for timestamp precision, case collisions and file/directory type changes. Distinguish identical, different, ignored, inaccessible and unknown paths.
 
@@ -424,7 +426,7 @@ See [FreeFileSync per-device performance settings](https://freefilesync.org/manu
 | Unknown devices, shared source, shared destination and opposite directions | Account for both endpoints without double-charging. Assert every ceiling, fair progress and no deadlock. |
 | Fixed values, invalid input and override precedence | Respect the same limit across interfaces. Invalid settings fail early. |
 
-**Integration and stress tests.** Use isolated temporary directory trees and a fault-injecting filesystem adapter. Run the same plan from identical initial snapshots with serial, fixed parallel and Auto settings. Compare independent content hashes, paths, timestamps within filesystem precision, protected files, final statuses and persisted sync history. An unchanged second run must plan no writes. Exercise Update, Mirror and later Two-way and Custom modes.
+**Integration and stress tests.** Use isolated temporary directory trees and a fault-injecting filesystem adapter. Run the same plan from identical initial snapshots with serial, fixed parallel and Auto settings. Compare independent content hashes, paths, timestamps within filesystem precision, protected files, final statuses and persisted sync history. An unchanged second run must plan no writes. Exercise Update, Mirror and Two-way modes.
 
 - Generate randomized file trees, pair graphs and completion orders. Cover both throughput-limited and latency-limited workloads. Cover deep paths, many empty files, giant files, nested ignore rules and deletions beside protected entries. Verify every approved operation runs at most once to completion, even after retries.
 - Inject full disks, disconnects, permission failures, locked targets, source changes, cancellation and process interruption during staging and replacement. Verify original targets survive failed replacements, no unintended deletion occurs, partial work is reported, and locks, slots and temporary files are reclaimed on recovery.
@@ -473,7 +475,7 @@ Build tests alongside each feature, starting at N01. Use Rust unit tests for dec
 | Filesystem differences | Exercise Unicode and non-UTF-8 paths where supported, case and normalization collisions, timestamp precision, long paths, links, junctions, loops, locked files, network mounts and overlapping roots. Detect unsupported operations explicitly. |
 | Comparison, planning and approval | Cover every comparison method and sync mode, empty folders, type conflicts, action overrides, expired or changed plans, dry runs, cancellation and revoked permissions. Compare and plan must leave the synchronized trees untouched. |
 | Execution and recovery | Exercise create, replace, delete, Trash unavailable, permission denial, quota, short writes, failed flush or rename, failed verification, missing mounts and a replacement drive at the same path. Interrupt a child process before and after commit and restart it. Verify originals, committed files, cleanup and partial results. |
-| Two-way and Custom | Test initial baselines, independent edits, delete versus modify, ambiguous moves and partial success. Unresolved paths remain untouched. Repeating a completed sync without changes schedules zero writes. |
+| Two-way | Test initial baselines, independent edits, delete versus modify, moves involving duplicate files and partial success. Unresolved paths remain untouched. Repeating a completed sync without changes schedules zero writes. |
 | Jobs and concurrency | Test serial, fixed and Auto using the parallel copy suite above. Include overlapping processes, progress and ETA, pause, resume, cancellation, retry, skip, shutdown and job-history consistency. Verify locks release on failure. |
 | Desktop GUI | Drive real egui interactions with click and keyboard input against fixture state. Cover all tabs, collapsible trees, profiles, per-run exclusions, dialogs, destructive confirmation, conflict resolution, transfer controls, settings, log icons and the seven-day boundary. Check focus, accessibility, light and dark themes, resizing and DPI. Test native dialogs and window behavior on each OS. |
 | CLI | Run the compiled executable as a subprocess. Cover every command group, help, schema, invalid options, JSON and JSONL, stderr separation, timeouts, pagination, exit codes, non-interactive approval failure and external scheduling with stdin closed. |
@@ -504,7 +506,7 @@ Build tests alongside each feature, starting at N01. Use Rust unit tests for dec
 | 4. Planning | Immutable plans, action overrides, stale-plan rejection and agent access controls |
 | 5. Execution — v0.1 | Update and Mirror, safe replacement, destination checks, adaptive and fixed copy limits, trash handling, verification, progress and cancellation through all interfaces |
 | 6. Profiles — v0.2 | Multiple folder pairs, portable profiles, job history, agent documentation and portable builds for each OS |
-| 7. Advanced sync — v0.3 | Two-way history, conflict resolution, rename detection, custom rules and network-share testing |
+| 7. Advanced sync — v0.3 | Two-way history, conflict resolution and network-share testing |
 | 8. Application updates | Signed release assets, startup preference, manual checks, consent, portable replacement and rollback tests |
 | 9. Stable release — v1.0 | Performance benchmarks, recovery tests, single-binary smoke tests and complete documentation |
 

@@ -146,7 +146,7 @@ fn all_review_tabs_preserve_preview_and_expose_real_details_in_both_layouts() {
 }
 
 #[test]
-fn duplicate_moves_and_type_conflicts_match_the_approval_plan() {
+fn type_conflicts_match_the_approval_plan() {
     let (ctx, mut app, tree) = setup();
     let source = tree.path().join("source");
     let target = tree.path().join("target");
@@ -161,77 +161,28 @@ fn duplicate_moves_and_type_conflicts_match_the_approval_plan() {
     }
     app.preview.pairs[0].source = "source".into();
     app.preview.pairs[0].destination = "target".into();
-    app.preview.custom_rules.destination_only = cleansync_api::CustomAction::DeleteRight;
-
-    for mode in [SyncMode::Mirror, SyncMode::Custom] {
-        app.preview.mode = mode;
-        app.start_scan(&ctx, Default::default());
-        finish(&ctx, &mut app);
-        // A type collision stops descent, so only the parent is compared.
-        let mut expected = vec!["collision"];
-        if mode == SyncMode::Custom {
-            expected.extend(["new-a", "new-b", "old-a", "old-b"]);
-        }
-        assert_eq!(paths(&app, Tab::Conflicts), expected);
-        assert_eq!(app.preview.totals().conflicts, expected.len());
-        assert_eq!(
-            app.preview.totals().deletes,
-            if mode == SyncMode::Mirror { 2 } else { 0 }
-        );
-        app.preview.tab = Tab::Conflicts;
-        if mode == SyncMode::Custom {
-            click(&ctx, &mut app, 1120., "Resolve new-a", 0);
-            assert!(
-                matches!(&app.dialog, Some(Dialog::Conflict(d)) if d.problem.contains("rename"))
-            );
-            click(&ctx, &mut app, 1120., "Cancel", 0);
-        }
-        app.open_confirm_sync();
-        let Some(Dialog::ConfirmSync(draft)) = &app.dialog else {
-            panic!("missing approval dialog")
-        };
-        let planned: Vec<_> = draft
-            .plan
-            .items
-            .iter()
-            .filter(|item| item.action == cleansync_api::Action::Conflict)
-            .map(|item| item.expected.key.relative_path.as_path().to_str().unwrap())
-            .collect();
-        assert_eq!(planned, expected);
-        assert_eq!(draft.deletions.len(), app.preview.totals().deletes);
-        click(&ctx, &mut app, 1120., "Cancel", 0);
-    }
-}
-
-#[test]
-fn custom_folder_conflicts_include_all_blocked_descendants() {
-    let (ctx, mut app, tree) = setup();
-    fs::create_dir_all(tree.path().join("source/folder/sub")).unwrap();
-    fs::write(tree.path().join("source/folder/sub/file.txt"), "child").unwrap();
-    fs::create_dir(tree.path().join("target")).unwrap();
-    app.preview.pairs[0].source = "source".into();
-    app.preview.pairs[0].destination = "target".into();
-    app.preview.mode = SyncMode::Custom;
-    app.preview.custom_rules.source_only = cleansync_api::CustomAction::Conflict;
+    app.preview.mode = SyncMode::Mirror;
     app.start_scan(&ctx, Default::default());
     finish(&ctx, &mut app);
-    assert_eq!(
-        paths(&app, Tab::Conflicts),
-        ["folder", "folder/sub", "folder/sub/file.txt"]
-    );
-    assert_eq!(app.preview.totals().conflicts, 3);
-    let plan = app
-        .preview
-        .scan
-        .as_ref()
-        .unwrap()
-        .build_plan(Default::default())
-        .unwrap();
-    assert_eq!(plan.counts().conflict, 3);
-    app.preview.tab = Tab::Conflicts;
-    click(&ctx, &mut app, 1120., "Resolve folder/sub/file.txt", 0);
-    assert!(matches!(&app.dialog, Some(Dialog::Conflict(d))
-        if d.problem.contains("Parent folder") && !d.can_replace_dest && !d.can_replace_source));
+    // A type collision stops descent, so only the parent is compared.
+    let expected = vec!["collision"];
+    assert_eq!(paths(&app, Tab::Conflicts), expected);
+    assert_eq!(app.preview.totals().conflicts, 1);
+    assert_eq!(app.preview.totals().deletes, 2);
+    app.open_confirm_sync();
+    let Some(Dialog::ConfirmSync(draft)) = &app.dialog else {
+        panic!("missing approval dialog")
+    };
+    let planned: Vec<_> = draft
+        .plan
+        .items
+        .iter()
+        .filter(|item| item.action == cleansync_api::Action::Conflict)
+        .map(|item| item.expected.key.relative_path.as_path().to_str().unwrap())
+        .collect();
+    assert_eq!(planned, expected);
+    assert_eq!(draft.deletions.len(), app.preview.totals().deletes);
+    click(&ctx, &mut app, 1120., "Cancel", 0);
 }
 
 #[test]
@@ -645,11 +596,28 @@ fn profiles_settings_history_and_overdue_boundary_persist_across_restart() {
             "{gone} is still in Settings"
         );
     }
+    assert!(
+        nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Automatically clean up temporary files"))
+    );
+    assert!(!nodes.iter().any(|(_, n)| {
+        n.value() == Some("Remove expired synchronization plans and unused temporary files.")
+    }));
+    assert!(app.settings_draft.auto_cleanup);
     app.settings_draft.check_for_updates_on_startup = false;
+    click(
+        &ctx,
+        &mut app,
+        1120.,
+        "Automatically clean up temporary files",
+        0,
+    );
     click(&ctx, &mut app, 1120., "Save", 0);
     assert!(app.dialog.is_none());
     let (reopened_state, _) = PortableState::open(root.into()).unwrap();
     assert!(!reopened_state.settings.check_for_updates_on_startup);
+    assert!(!reopened_state.settings.auto_cleanup);
     assert_eq!(reopened_state.settings.batch_files, 200);
     assert_eq!(
         reopened_state.settings.copy_concurrency,
@@ -767,7 +735,7 @@ fn profiles_settings_history_and_overdue_boundary_persist_across_restart() {
 }
 
 #[test]
-fn two_way_conflict_resolution_frame_08_and_custom_mode() {
+fn two_way_conflict_resolution_frame_08() {
     let (ctx, mut app, temp) = setup();
     let left = temp.path().join("left");
     let right = temp.path().join("right");
@@ -819,15 +787,29 @@ fn two_way_conflict_resolution_frame_08_and_custom_mode() {
         }
     );
 
-    // Verify Frame 04 Custom mode rules UI opens cleanly.
+    // Verify Frame 04 shows only the 3 supported modes (Update, Mirror, Two-way).
     app.dialog = Some(Dialog::SyncSettings(dialogs::SyncDraft {
-        mode: cleansync_api::SyncMode::Custom,
-        custom_rules: cleansync_api::CustomRules::default(),
+        mode: cleansync_api::SyncMode::Mirror,
         safety: app.preview.safety.clone(),
     }));
     let _ = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    let out = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+    for mode_label in ["Update", "Mirror", "Two-way"] {
+        assert!(
+            nodes
+                .iter()
+                .any(|(_, n)| n.label().is_some_and(|l| l.contains(mode_label))),
+            "missing {mode_label}"
+        );
+    }
+    assert!(
+        !nodes
+            .iter()
+            .any(|(_, n)| n.label().is_some_and(|l| l.contains("Custom")))
+    );
     click(&ctx, &mut app, 1120., "Apply", 0);
-    assert_eq!(app.preview.mode, cleansync_api::SyncMode::Custom);
+    assert_eq!(app.preview.mode, cleansync_api::SyncMode::Mirror);
 }
 
 struct MockUpdateTransport {
@@ -910,7 +892,7 @@ fn update_checks_respect_opt_out_quiet_offline_manual_inline_and_not_now_dismiss
     app2.state
         .as_mut()
         .unwrap()
-        .save_general_settings(true, false, true)
+        .save_general_settings(true, false, true, true)
         .unwrap();
     let (reopened, _lock) = PortableState::open(tmp2.path().to_path_buf()).unwrap();
     let mut app2 = Desktop::new(Ok(reopened));
@@ -1199,10 +1181,9 @@ fn n30_design_resize_themes_dpi_unicode_and_accessibility_acceptance() {
         assert!(nodes.iter().any(|(_, n)| n.label() == Some("Save")));
         assert!(nodes.iter().any(|(_, n)| n.label() == Some("Cancel")));
 
-        // Synchronization + Custom rules (Frame 04 — tall dialog!)
+        // Synchronization settings (Frame 04)
         app.dialog = Some(Dialog::SyncSettings(dialogs::SyncDraft {
-            mode: SyncMode::Custom,
-            custom_rules: cleansync_api::CustomRules::default(),
+            mode: SyncMode::TwoWay,
             safety: app.preview.safety.clone(),
         }));
         let _ = window(&ctx, &mut app, 760., 560., scale, vec![]);
@@ -1849,7 +1830,7 @@ fn n35_transfer_activity_full_path_tooltips_and_structured_reports() {
         plan_id: "plan_n35".into(),
         profile_id: None,
         profile_name: "Project backup".into(),
-        mode: SyncMode::Mirror,
+        mode: SyncMode::Mirror.into(),
         started_at_unix_s: 1_700_000_000,
         completed_at_unix_s: Some(1_700_000_010),
         state,
@@ -2178,6 +2159,7 @@ fn n37_v2_visual_matrix_keyboard_and_tooltip_verification() {
             is_dir: false,
             rule: "*.log".into(),
             origin: ".gitignore:1".into(),
+            runtime_cache: false,
             bypass: Some(saved_bypass.clone()),
             save_in_profile: false,
             profile_name: "Project backup".into(),
@@ -2240,7 +2222,7 @@ fn report_stats_align_horizontally_and_long_modal_rows_stay_bounded() {
         plan_id: "plan-align-1".into(),
         profile_id: Some("p-test".into()),
         profile_name: "test".into(),
-        mode: SyncMode::Update,
+        mode: SyncMode::Update.into(),
         dry_run: false,
         state: cleansync_api::JobState::Completed,
         outcome: cleansync_api::RunOutcome::Success,
@@ -2424,5 +2406,181 @@ fn approval_is_blocked_with_a_way_out_when_deletions_cannot_be_recycled() {
     assert!(matches!(
         &app.dialog,
         Some(Dialog::ConfirmSync(d)) if d.recycling_blocked.is_none()
+    ));
+}
+
+#[test]
+fn runtime_cache_exclusion_is_protected_without_bypass() {
+    let (ctx, mut app, tmp) = setup();
+    let root = tmp.path();
+    let src = root.join("src");
+    let dst = root.join("dst");
+    let app_dir = src.join("portable");
+    let data_dir = app_dir.join(".usrdata");
+    let cache_dir = cleansync_api::cache_root(&data_dir);
+    fs::create_dir_all(data_dir.join("profiles")).unwrap();
+    fs::create_dir_all(cache_dir.join("plans")).unwrap();
+    fs::create_dir_all(&dst).unwrap();
+    fs::write(cache_dir.join("plans/p1.json"), b"{}").unwrap();
+    fs::write(src.join("keep.txt"), b"hello").unwrap();
+
+    let (state, _log) = PortableState::open(data_dir).unwrap();
+    app.state = Ok(state);
+    app.preview.pairs[0].source = src.display().to_string();
+    app.preview.pairs[0].destination = dst.display().to_string();
+    app.preview.mode = SyncMode::Mirror;
+    app.preview.filters.respect_gitignore = Some(false);
+
+    click(&ctx, &mut app, 1120., "Compare", 0);
+    finish(&ctx, &mut app);
+    assert!(app.preview.totals().ignored >= 1);
+    let ignored = format!("Ignored {}", app.preview.totals().ignored);
+    click(&ctx, &mut app, 1120., &ignored, 0);
+    click(
+        &ctx,
+        &mut app,
+        1120.,
+        "Explain ignored path portable/.cache",
+        0,
+    );
+    assert!(matches!(
+        &app.dialog,
+        Some(Dialog::Ignored(info))
+            if info.rule == "CleanSync cache"
+                && info.origin == "Built-in protection"
+                && info.bypass.is_none()
+    ));
+    let _ = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    let out = window(&ctx, &mut app, 1120., 660., 1., vec![]);
+    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+    assert!(
+        nodes.iter().any(|(_, n)| n.value()
+            == Some("CleanSync cache is always protected and can’t be bypassed."))
+    );
+    assert!(
+        !nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Bypass and compare"))
+    );
+}
+
+#[test]
+fn unsupported_custom_profiles_stay_safe_and_explain_when_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let profiles_dir = root.join("profiles");
+    fs::create_dir_all(&profiles_dir).unwrap();
+    let custom_path = profiles_dir.join("legacy-custom.toml");
+    let custom_toml = concat!(
+        "name = \"Legacy Custom\"\n",
+        "mode = \"custom\"\n",
+        "comparison = \"time_and_size\"\n\n",
+        "[[folders]]\n",
+        "id = \"1276fb05-7834-45e6-bd5b-e628337ba801\"\n",
+        "left = \"src\"\n",
+        "right = \"dst\"\n\n",
+        "[custom_rules]\n",
+        "source_only = \"copy_to_right\"\n",
+    );
+    fs::write(&custom_path, custom_toml).unwrap();
+
+    // 1. When only an unsupported Custom profile exists, Desktop opens safely on Untitled
+    //    and immediately explains why the Custom profile could not be opened.
+    let (state, _log) = PortableState::open(root.to_path_buf()).unwrap();
+    let ctx = Context::default();
+    theme::install(&ctx);
+    ctx.enable_accesskit();
+    let mut app = Desktop::new(Ok(state));
+    assert_eq!(app.profiles[0].name, "Untitled");
+    assert!(matches!(
+        &app.dialog,
+        Some(Dialog::Message(title, body))
+            if title == "Unsupported profile"
+                && body.contains("Legacy Custom")
+                && body.contains("Custom sync mode")
+                && body.contains("Update, Mirror, or Two-way")
+    ));
+    assert_eq!(fs::read_to_string(&custom_path).unwrap(), custom_toml);
+    click(&ctx, &mut app, 1120., "Done", 0);
+    assert!(app.dialog.is_none());
+
+    // Clicking the unsupported profile in the sidebar reopens the explanation without modifying disk.
+    click(
+        &ctx,
+        &mut app,
+        1120.,
+        "Legacy Custom, unsupported Custom profile",
+        0,
+    );
+    assert_eq!(app.selected, 0);
+    assert!(matches!(
+        &app.dialog,
+        Some(Dialog::Message(title, body))
+            if title == "Unsupported profile" && body.contains("Legacy Custom")
+    ));
+    assert_eq!(fs::read_to_string(&custom_path).unwrap(), custom_toml);
+
+    // 2. Alongside a valid profile, the valid profile opens normally and clicking the Custom
+    //    profile shows the explanation while keeping both files untouched.
+    let valid_profile = cleansync_api::Profile {
+        name: "Regular Backup".into(),
+        folders: vec![cleansync_api::FolderPair::new(
+            root.join("src"),
+            root.join("dst"),
+        )],
+        mode: SyncMode::Mirror,
+        comparison: Default::default(),
+        filters: Default::default(),
+        safety: Default::default(),
+        performance: Default::default(),
+    };
+    cleansync_api::ProfileStore::open(root)
+        .unwrap()
+        .save(None, &valid_profile)
+        .unwrap();
+
+    let (state2, _log2) = PortableState::open(root.to_path_buf()).unwrap();
+    let mut app2 = Desktop::new(Ok(state2));
+    assert_eq!(app2.profiles[0].name, "Regular Backup");
+    assert!(app2.dialog.is_none());
+    click(
+        &ctx,
+        &mut app2,
+        1120.,
+        "Legacy Custom, unsupported Custom profile",
+        0,
+    );
+    assert_eq!(app2.selected, 0);
+    assert!(matches!(
+        &app2.dialog,
+        Some(Dialog::Message(title, body))
+            if title == "Unsupported profile" && body.contains("Legacy Custom")
+    ));
+    assert_eq!(fs::read_to_string(&custom_path).unwrap(), custom_toml);
+}
+
+#[test]
+fn legacy_custom_runs_open_from_history() {
+    let (ctx, mut app, dir) = setup();
+    let history = dir.path().join("history");
+    fs::create_dir_all(&history).unwrap();
+    fs::write(
+        history.join("job_legacy.json"),
+        r#"{"schema_version":1,"job_id":"job_legacy","plan_id":"plan_legacy",
+            "profile_id":null,"profile_name":"Legacy","mode":"custom",
+            "started_at_unix_s":1700000000,"completed_at_unix_s":1700000010,
+            "state":"completed","outcome":"success","copied_files":[],"created_dirs":[],
+            "trashed":[],"permanently_deleted":[],"skipped":[],"failed":[],"warnings":[],
+            "bytes_copied":5,"dry_run":false}"#,
+    )
+    .unwrap();
+
+    app.open_history();
+    assert!(matches!(&app.dialog, Some(Dialog::History(runs)) if runs.len() == 1));
+    click(&ctx, &mut app, 1120., "Report", 0);
+    assert!(matches!(
+        &app.dialog,
+        Some(Dialog::Report(run))
+            if run.job_id == "job_legacy" && run.mode == cleansync_api::HistoryMode::Custom
     ));
 }

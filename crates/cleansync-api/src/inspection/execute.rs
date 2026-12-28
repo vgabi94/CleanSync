@@ -11,10 +11,10 @@ use serde::{Deserialize, Serialize};
 use super::{CreatePlanInput, Overrides};
 use crate::{
     ActiveJobRegistry, CancellationToken, Comparison, CopyConcurrency, DeletionPolicy, ErrorCode,
-    ExecuteOptions, FilterOptions, HistoryStore, JobState, OsCopyBackend, OsTrashAdapter, PairId,
-    PlanStore, RunIssue, RunOutcome, RunRecord, SCHEMA_VERSION, SyncError, SyncMode, SystemClock,
-    TransferSnapshot, authorize_mcp_plan_execution, execute_plan, execute_validated_plan,
-    plan_store::now_unix_s, validate_copy_concurrency,
+    ExecuteOptions, FilterOptions, HistoryMode, HistoryStore, JobState, OsCopyBackend,
+    OsTrashAdapter, PairId, PlanStore, RunIssue, RunOutcome, RunRecord, SCHEMA_VERSION, SyncError,
+    SyncMode, SystemClock, TransferSnapshot, authorize_mcp_plan_execution, execute_plan,
+    execute_validated_plan, plan_store::now_unix_s, validate_copy_concurrency,
 };
 
 #[derive(Deserialize, JsonSchema)]
@@ -96,7 +96,7 @@ pub struct ExecutionResult {
     pub state: JobState,
     pub outcome: RunOutcome,
     pub dry_run: bool,
-    pub mode: SyncMode,
+    pub mode: HistoryMode,
     pub effective_copy_limit: usize,
     pub created_dirs: usize,
     pub copied_files: usize,
@@ -185,7 +185,7 @@ pub struct JobSummaryItem {
     pub job_id: String,
     pub plan_id: String,
     pub profile_name: String,
-    pub mode: SyncMode,
+    pub mode: HistoryMode,
     pub state: JobState,
     pub outcome: RunOutcome,
     pub started_at_unix_s: i64,
@@ -340,7 +340,6 @@ impl SyncInput {
             method: self.method,
             deletion_policy: self.deletion_policy,
             confirm_deletions: self.confirm_deletions,
-            custom_rules: None,
             resolutions: Vec::new(),
             overrides: self.overrides,
         };

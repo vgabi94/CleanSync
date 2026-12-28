@@ -43,7 +43,6 @@ fn mirror_plan(
             ..Safety::default()
         },
         performance: Performance::default(),
-        custom_rules: None,
     };
     let cancel = CancellationToken::default();
     let scan = RunRequest {

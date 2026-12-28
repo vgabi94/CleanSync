@@ -56,6 +56,50 @@ fn write_at(path: &Path, data: &[u8], secs: u64) -> io::Result<()> {
         .set_modified(UNIX_EPOCH + Duration::from_secs(secs))
 }
 
+#[cfg(windows)]
+#[test]
+fn metadata_plans_work_when_file_contents_cannot_be_read() -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let s = Sandbox::new()?;
+    // The unmatched pair used to trigger rename detection. The matched pair
+    // exercises the selected comparison method under the same sharing limits.
+    let mut locks = Vec::new();
+    for path in [
+        s.source.join("new.bin"),
+        s.destination.join("old.bin"),
+        s.source.join("same.bin"),
+        s.destination.join("same.bin"),
+    ] {
+        write_at(&path, b"same contents", 1_700_000_000)?;
+        locks.push(fs::File::options().read(true).share_mode(0).open(path)?);
+    }
+    for mode in ["update", "mirror", "two-way"] {
+        let plan = |method: &str, code| {
+            cli(
+                &s,
+                &[
+                    "plan",
+                    "source",
+                    "destination",
+                    "--mode",
+                    mode,
+                    "--method",
+                    method,
+                ],
+                code,
+            )
+        };
+        for method in ["time-and-size", "size-only"] {
+            let result = plan(method, 0)?;
+            assert_eq!(result["operations"]["unchanged"], 1);
+            assert_eq!(result["operations"]["conflict"], 0);
+        }
+        assert_eq!(plan("blake3", 6)?["code"], "partial_completion");
+    }
+    Ok(())
+}
+
 #[test]
 fn cli_and_mcp_agree_on_mirror_and_update_plans_pagination_and_approval() -> io::Result<()> {
     let s = Sandbox::new()?;
@@ -219,8 +263,15 @@ right = "../missing-dst"
                 json!({
                     "left":"source",
                     "right":"destination",
-                    "mode":"custom",
-                    "custom_rules": {"source_only":"copy_to_left"}
+                    "mode":"custom"
+                }),
+            ),
+            call(
+                "create_sync_plan",
+                json!({
+                    "left":"source",
+                    "right":"destination",
+                    "custom_rules": {"source_only":"copy_to_right"}
                 }),
             ),
         ],
@@ -237,6 +288,72 @@ right = "../missing-dst"
     assert_eq!(content(&replies[1], true)["code"], "path_unavailable");
     assert_eq!(content(&replies[2], true)["code"], "invalid_arguments");
     assert_eq!(content(&replies[3], true)["code"], "invalid_arguments");
+    assert!(
+        content(&replies[3], true)["message"]
+            .as_str()
+            .unwrap()
+            .contains("no longer supported"),
+        "{}",
+        replies[3]
+    );
+    assert_eq!(content(&replies[4], true)["code"], "invalid_arguments");
+
+    // CLI rejects --mode custom as an invalid argument.
+    let cli_custom_err = cli(
+        &s,
+        &["plan", "source", "destination", "--mode", "custom"],
+        2,
+    )?;
+    assert_eq!(cli_custom_err["code"], "invalid_arguments");
+
+    // A legacy Custom profile in <data-dir>/profiles/ never breaks `profile list`
+    // and is rejected with an unsupported-mode message without mutating the file.
+    cli(
+        &s,
+        &[
+            "profile",
+            "create",
+            "GoodProfile",
+            "source",
+            "destination",
+            "--mode",
+            "update",
+        ],
+        0,
+    )?;
+    let legacy_path = s.data.join("profiles").join("legacy-custom.toml");
+    let legacy_text = format!(
+        "name = \"LegacyCustom\"\nmode = \"custom\"\n[[folders]]\nid = \"{pair1}\"\nleft = \"{}\"\nright = \"{}\"\n[custom_rules]\nsource_only = \"copy_to_right\"\n",
+        s.source.display().to_string().replace('\\', "\\\\"),
+        s.destination.display().to_string().replace('\\', "\\\\"),
+    );
+    fs::write(&legacy_path, &legacy_text)?;
+
+    let listed = cli(&s, &["profile", "list"], 0)?;
+    let profiles = listed["profiles"].as_array().unwrap();
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0]["name"], "GoodProfile");
+
+    let show_err = cli(&s, &["profile", "show", "LegacyCustom"], 2)?;
+    assert_eq!(show_err["code"], "invalid_arguments");
+    assert!(
+        show_err["message"]
+            .as_str()
+            .unwrap()
+            .contains("no longer supported"),
+        "{show_err}"
+    );
+
+    let plan_err = cli(&s, &["plan", "--profile", "LegacyCustom"], 2)?;
+    assert_eq!(plan_err["code"], "invalid_arguments");
+    assert!(
+        plan_err["message"]
+            .as_str()
+            .unwrap()
+            .contains("no longer supported"),
+        "{plan_err}"
+    );
+    assert_eq!(fs::read_to_string(&legacy_path)?, legacy_text);
     s.assert_sentinel_intact();
     Ok(())
 }

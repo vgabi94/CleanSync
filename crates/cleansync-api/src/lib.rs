@@ -5,6 +5,11 @@ use std::{collections::BTreeSet, path::Path};
 use serde::{Deserialize, Serialize};
 
 pub mod baseline_store;
+mod cache;
+mod staging;
+mod store_lock;
+pub use cache::maintain_cache;
+pub use cleansync_core::cache_root;
 mod cli_process;
 pub mod history;
 pub mod inspection;
@@ -19,8 +24,8 @@ pub mod update_install;
 pub mod updates;
 pub use baseline_store::BaselineStore;
 pub use history::{
-    HistoryStore, IssueSeverity, JobState, OVERDUE_THRESHOLD_SECS, PhaseTimings, ProfileRunSummary,
-    RunIssue, RunOutcome, RunRecord,
+    HistoryMode, HistoryStore, IssueSeverity, JobState, OVERDUE_THRESHOLD_SECS, PhaseTimings,
+    ProfileRunSummary, RunIssue, RunOutcome, RunRecord,
 };
 pub use jobs::{
     ActiveJobRegistry, ExecuteOptions, MonotonicClock, SystemClock, execute_plan,
@@ -62,20 +67,20 @@ pub use cleansync_core::{
     AUTO_SSD_COPIES, Action, ActionEvent, ActionOutcome, AdmissionEvent, AdmissionPermit,
     BaselineEntry, BypassScope, COPY_BUFFER_RESERVATION_BYTES, CancellationToken, CompareOptions,
     CompareProgress, Comparison, ComparisonReport, CompleteScan, ConflictOrigin, ConflictReason,
-    CopyBackend, CopyConcurrency, CopyOptions, CopyReport, CopyTimings, CustomAction, CustomRules,
-    DEFAULT_BATCH_FILES, DEFAULT_GLOBAL_WORKERS, DEFAULT_MAX_BUFFER_BYTES, DEFAULT_MAX_OPEN_FILES,
-    DEFAULT_PLAN_LIFETIME_S, DeletionPolicy, DetectedRename, DeviceBudget, DeviceClass, DeviceId,
-    Difference, DirectoryFilter, EndpointDevice, EntryKey, EntryKind, ErrorCode, ErrorLocation,
-    Exclusion, ExplainDetails, FileBypass, FileState, FilterDecision, FilterOptions, Filters,
-    FolderPair, LARGE_DELETE_WARNING_THRESHOLD, MAX_BATCH_FILES, MAX_FIXED_COPY_CONCURRENCY,
-    OperationCounts, OsCopyBackend, OsTrashAdapter, PairBaseline, PairId, PairScan, Performance,
-    Plan, PlanItem, PlanOptions, Profile, RecycleItem, RecycleStep, RelativePath, RemoveOptions,
-    RemoveReport, ResourceLimits, ReviewedAction, ReviewedComparison, STAGING_PREFIX, Safety,
-    ScanEntry, ScanOutcome, ScanProgress, ScanReport, Side, StagedFile, SyncError, SyncMode,
-    TrashAdapter, TrashOutcome, VolumeIdentity, canonical_rule_source, classify_two_way,
-    cleanup_staging_files, execute_copies, execute_deletions, explain_path_detailed,
-    format_local_datetime, format_local_hms, planned_copy_limit, preflight_destinations,
-    resolve_copy_concurrency, validate_batch_files, validate_copy_concurrency,
+    CopyBackend, CopyConcurrency, CopyOptions, CopyReport, CopyTimings, DEFAULT_BATCH_FILES,
+    DEFAULT_GLOBAL_WORKERS, DEFAULT_MAX_BUFFER_BYTES, DEFAULT_MAX_OPEN_FILES,
+    DEFAULT_PLAN_LIFETIME_S, DeletionPolicy, DeviceBudget, DeviceClass, DeviceId, Difference,
+    DirectoryFilter, EndpointDevice, EntryKey, EntryKind, ErrorCode, ErrorLocation, Exclusion,
+    ExplainDetails, FileBypass, FileState, FilterDecision, FilterOptions, Filters, FolderPair,
+    LARGE_DELETE_WARNING_THRESHOLD, MAX_BATCH_FILES, MAX_FIXED_COPY_CONCURRENCY, OperationCounts,
+    OsCopyBackend, OsTrashAdapter, PairBaseline, PairId, PairScan, Performance, Plan, PlanItem,
+    PlanOptions, Profile, RecycleItem, RecycleStep, RelativePath, RemoveOptions, RemoveReport,
+    ResourceLimits, ReviewedAction, ReviewedComparison, STAGING_PREFIX, Safety, ScanEntry,
+    ScanOutcome, ScanProgress, ScanReport, Side, StagedFile, SyncError, SyncMode, TrashAdapter,
+    TrashOutcome, VolumeIdentity, canonical_rule_source, classify_two_way, cleanup_staging_files,
+    execute_copies, execute_deletions, explain_path_detailed, format_local_datetime,
+    format_local_hms, planned_copy_limit, preflight_destinations, resolve_copy_concurrency,
+    validate_batch_files, validate_copy_concurrency,
 };
 
 /// Temporary selections belong to one invocation and never change the saved profile.

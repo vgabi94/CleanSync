@@ -277,14 +277,9 @@ fn plain_folders_protect_destination_only_entries_and_two_way_uses_either_side()
     file(right, "src/old.bin", "destination only");
     file(right, "node_modules/keep", "destination only");
     file(right, "src/.gitignore", "!old.bin\nright-only\n");
-    for mode in [
-        SyncMode::Mirror,
-        SyncMode::Update,
-        SyncMode::TwoWay,
-        SyncMode::Custom,
-    ] {
+    for mode in [SyncMode::Mirror, SyncMode::Update, SyncMode::TwoWay] {
         let filter = tree.matcher(mode, &Filters::default());
-        let both = matches!(mode, SyncMode::TwoWay | SyncMode::Custom);
+        let both = mode == SyncMode::TwoWay;
         assert_eq!(
             reason(&filter, "node_modules/keep"),
             rule(left.join(".gitignore"), 1, "node_modules/")

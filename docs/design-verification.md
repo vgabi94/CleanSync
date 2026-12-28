@@ -16,7 +16,11 @@ Verified by `n30_design_resize_themes_dpi_unicode_and_accessibility_acceptance`,
 - **Themes:** Light and Dark (`theme::light()`, `theme::dark()`)
 - **Typography & Unicode:** Bundled Inter + Noto Sans fallback fonts covering Latin, accented Latin (`café/résumé`), Cyrillic (`отчёт/данные`), and CJK (`ドキュメント/設計書`) paths with embedded license notices accessible from **About**.
 - **Accessibility & keyboard navigation:** AccessKit roles and explicit labels on toolbar controls, folder browse buttons, sidebar rows, independent Log buttons, action pills, tab headers, sort headers, and modal dialogs; arrow-key tree navigation & expansion (`Left`/`Right`/`Up`/`Down`/`Home`/`End`); global shortcuts (`Ctrl+N`, `Ctrl+,`, `Ctrl+H`, `Ctrl+R`, `F5`).
-- **Resize invariants:** Crossing the sidebar collapse threshold (`996 pt`) and returning preserves comparison results, totals, active tab, editing focus, and scroll anchors without re-scanning; tall dialogs (`Filters`, `Synchronization` with Custom rules, `Settings`, `ConfirmSync`, `UpdateAvailable`) scroll internally while keeping confirmation/cancellation buttons inside viewport bounds even at `760×560 @ 200%`.
+- **Resize invariants:** Crossing the sidebar collapse threshold (`996 pt`) and returning preserves comparison results, totals, active tab, editing focus, and scroll anchors without re-scanning; tall dialogs (`Filters`, `Synchronization`, `Settings`, `ConfirmSync`, `UpdateAvailable`) scroll internally while keeping confirmation/cancellation buttons inside viewport bounds even at `760×560 @ 200%`.
+
+## Portable cache and profile compatibility
+
+Frame 04 offers Update, Mirror and Two-way. Frame 13 includes the default-on cleanup checkbox. Frame 41 shows the active cache as protected on both sides, with no bypass. See [Synchronization](../spec/sync-methods.png), [Settings](../spec/update-13.png) and [Ignored cache](../spec/ignored-cache.png).
 
 ## Frame-by-Frame Verification Against `CleanSync.figcraft`
 
@@ -26,7 +30,7 @@ Verified by `n30_design_resize_themes_dpi_unicode_and_accessibility_acceptance`,
 | 01 | `01 Confirm deletions` | `dialogs.rs` (`Dialog::ConfirmSync`) | Verified |
 | 02 | `02 Folder pairs` | `editors.rs` (`Dialog::EditPairs`) | Verified |
 | 03 | `03 Comparison` | `dialogs.rs` (`Dialog::Comparison`) | Verified (see deviation #1) |
-| 04 | `04 Synchronization` | `dialogs.rs` (`Dialog::SyncSettings`) | Verified (Update, Mirror, Two-way, Custom rules) |
+| 04 | `04 Synchronization` | `dialogs.rs` (`Dialog::SyncSettings`) | Verified (Update, Mirror, Two-way) |
 | 05 | `05 Filters` | `editors.rs` (`Dialog::Filters`) | Verified (multiline validation + line numbers) |
 | 06 | `06 Scanning` | `scan.rs` (`Dialog::Scanning`) | Verified (Pause, Resume, Cancel) |
 | 07 | `07 Ignored paths` | `scan.rs` (`Dialog::Ignored`) | Verified (rule, source file, line number) |
@@ -54,7 +58,7 @@ Verified by `n30_design_resize_themes_dpi_unicode_and_accessibility_acceptance`,
 
 | Frame | Design Reference | Implementation Location | Status |
 |---|---|---|---|
-| Revised V1 (Main, 02, 04, 19–25) | `Edit profile`, Frame 02 `.gitignore` toggle, distinct Update/Mirror/Two-way/Custom mode icons, `Expand All` / `Collapse All` | `workspace.rs`, `controls.rs`, `editors.rs`, `dialogs.rs`, `review.rs`, `table.rs` | Verified (`n32_profile_and_tree_controls_end_to_end`, `n37_v2_visual_matrix_keyboard_and_tooltip_verification`) |
+| Revised V1 (Main, 02, 04, 19–25) | `Edit profile`, Frame 02 `.gitignore` toggle, distinct Update/Mirror/Two-way mode icons, `Expand All` / `Collapse All` | `workspace.rs`, `controls.rs`, `editors.rs`, `dialogs.rs`, `review.rs`, `table.rs` | Verified (`n32_profile_and_tree_controls_end_to_end`, `n37_v2_visual_matrix_keyboard_and_tooltip_verification`) |
 | 26–27 | Tree expand/collapse states (desktop & compact icon-only degradation, disabled flat/empty states) | `workspace.rs`, `review.rs`, `table.rs` | Verified (`n32`, `n37`) |
 | 28–29 | `Ignored file` one-time & saved bypass modal (`Bypass and compare`, `Save and compare`, unsaved profile name prompt) | `scan.rs`, `dialogs.rs`, `table.rs` | Verified (`n34_ignored_and_filters_bypass_workflow_end_to_end`, `n37`) |
 | 30 | `Filters` modal with `Saved bypasses` list and staged `Remove` | `editors.rs`, `dialogs.rs` | Verified (`n34`, `n37`, refreshed `docs/screenshots/filters.png`) |

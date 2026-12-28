@@ -89,14 +89,33 @@ pub struct Profile {
     pub safety: Safety,
     #[serde(default)]
     pub performance: Performance,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub custom_rules: Option<CustomRules>,
 }
 
 impl Profile {
+    /// Recognize legacy files for migration messages without ever loading them as a runnable profile.
+    pub fn legacy_custom_name(text: &str) -> Option<String> {
+        let table = toml::from_str::<toml::Table>(text).ok()?;
+        let custom = table
+            .get("mode")
+            .and_then(toml::Value::as_str)
+            .is_some_and(|mode| mode.eq_ignore_ascii_case("custom"));
+        (custom || table.contains_key("custom_rules")).then(|| {
+            table
+                .get("name")
+                .and_then(toml::Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        })
+    }
+
     /// Decode without accessing any endpoint. A removable drive may be offline.
     pub fn from_toml(text: &str) -> Result<Self, SyncError> {
         let profile: Self = toml::from_str(text).map_err(|error: toml::de::Error| {
+            if Self::legacy_custom_name(text).is_some() {
+                return invalid(
+                    "Sync mode \"custom\" and custom_rules are no longer supported. Choose \"update\", \"mirror\" or \"two_way\" and remove the custom_rules section.",
+                );
+            }
             let line = error
                 .span()
                 .map(|span| {
@@ -129,9 +148,6 @@ impl Profile {
         FolderPair::check_ids(&self.folders).map_err(invalid)?;
         self.filters.validate()?;
         self.validate_bypasses()?;
-        if let Some(rules) = &self.custom_rules {
-            rules.validate()?;
-        }
         self.check_configured_paths()
     }
 
@@ -175,93 +191,30 @@ fn read_pairs<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<FolderPair>, D:
     Ok(folders)
 }
 
-#[derive(
-    Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
-)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncMode {
     #[default]
     Update,
     Mirror,
     TwoWay,
-    Custom,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum CustomAction {
-    CopyToRight,
-    CopyToLeft,
-    DeleteRight,
-    DeleteLeft,
-    Skip,
-    Conflict,
-}
-
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-pub struct CustomRules {
-    pub source_only: CustomAction,
-    pub destination_only: CustomAction,
-    pub left_newer: CustomAction,
-    pub right_newer: CustomAction,
-    pub equal_time_different: CustomAction,
-}
-
-impl Default for CustomRules {
-    fn default() -> Self {
-        Self {
-            source_only: CustomAction::CopyToRight,
-            destination_only: CustomAction::Skip,
-            left_newer: CustomAction::CopyToRight,
-            right_newer: CustomAction::Skip,
-            equal_time_different: CustomAction::Conflict,
+impl<'de> Deserialize<'de> for SyncMode {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        match raw.as_str() {
+            "update" => Ok(Self::Update),
+            "mirror" => Ok(Self::Mirror),
+            "two_way" => Ok(Self::TwoWay),
+            "custom" => Err(de::Error::custom(
+                "Sync mode \"custom\" is no longer supported; supported modes are \"update\", \"mirror\", and \"two_way\"",
+            )),
+            other => Err(de::Error::unknown_variant(
+                other,
+                &["update", "mirror", "two_way"],
+            )),
         }
-    }
-}
-
-impl CustomRules {
-    pub fn validate(&self) -> Result<(), SyncError> {
-        if !matches!(
-            self.source_only,
-            CustomAction::CopyToRight
-                | CustomAction::DeleteLeft
-                | CustomAction::Skip
-                | CustomAction::Conflict
-        ) {
-            return Err(invalid(
-                "source_only custom rule must be copy_to_right, delete_left, skip, or conflict",
-            ));
-        }
-        if !matches!(
-            self.destination_only,
-            CustomAction::CopyToLeft
-                | CustomAction::DeleteRight
-                | CustomAction::Skip
-                | CustomAction::Conflict
-        ) {
-            return Err(invalid(
-                "destination_only custom rule must be copy_to_left, delete_right, skip, or conflict",
-            ));
-        }
-        for (name, action) in [
-            ("left_newer", self.left_newer),
-            ("right_newer", self.right_newer),
-            ("equal_time_different", self.equal_time_different),
-        ] {
-            if !matches!(
-                action,
-                CustomAction::CopyToRight
-                    | CustomAction::CopyToLeft
-                    | CustomAction::Skip
-                    | CustomAction::Conflict
-            ) {
-                return Err(invalid(format!(
-                    "{name} custom rule must be copy_to_right, copy_to_left, skip, or conflict"
-                )));
-            }
-        }
-        Ok(())
     }
 }
 

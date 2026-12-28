@@ -4,6 +4,14 @@ use sample::Outcome;
 
 impl Desktop {
     pub(super) fn select(&mut self, index: usize) {
+        if let Some(unsupported) = &self.profiles[index].unsupported_custom {
+            self.dialog = Some(unsupported_custom_dialog(
+                &self.profiles[index].name,
+                &unsupported.path,
+            ));
+            self.drawer = false;
+            return;
+        }
         self.preview.invalidate();
         self.preview.reset_exclusions();
         self.preview.clear_temp_bypasses();
@@ -118,7 +126,11 @@ impl Desktop {
                         .1
                         .shrink2(vec2(0., 1.));
                     let profile = self.profiles[index].history;
-                    let name = &self.profiles[index].name;
+                    let name = self.profiles[index].name.clone();
+                    let unsupported_path = self.profiles[index]
+                        .unsupported_custom
+                        .as_ref()
+                        .map(|u| u.path.clone());
                     let persisted = self.profiles[index]
                         .id
                         .as_deref()
@@ -126,7 +138,9 @@ impl Desktop {
                         .or_else(|| summaries.get(name.as_str()));
                     let age_owned: String;
                     let (age, overdue, outcome, log_job_id): (&str, bool, Outcome, Option<&str>) =
-                        if let Some(p) = profile {
+                        if unsupported_path.is_some() {
+                            ("Unsupported", false, Outcome::Warning, None)
+                        } else if let Some(p) = profile {
                             (p.age, p.overdue, p.log, None)
                         } else if let Some(sum) = persisted {
                             age_owned = sum.format_age(now_s);
@@ -148,11 +162,16 @@ impl Desktop {
                         };
                     let selected = index == self.selected;
                     let mut row_ui = child(ui, row);
+                    let row_label = if unsupported_path.is_some() {
+                        format!("{name}, unsupported Custom profile")
+                    } else {
+                        format!("{name}, last sync {age}")
+                    };
                     let select = hit(
                         &mut row_ui,
                         rect(row.left(), row.top(), row.width() - 34., row.height()),
                         Role::Button,
-                        &format!("{name}, last sync {age}"),
+                        &row_label,
                     );
                     if selected || select.hovered() {
                         ui.painter().rect_filled(
@@ -175,9 +194,15 @@ impl Desktop {
                         ui,
                         title_rect,
                         Align2::LEFT_CENTER,
-                        &fit(ui, name, &font, title_rect.width()),
+                        &fit(ui, &name, &font, title_rect.width()),
                         font,
-                        if selected { accent(ui) } else { ink(ui) },
+                        if selected {
+                            accent(ui)
+                        } else if unsupported_path.is_some() {
+                            muted(ui)
+                        } else {
+                            ink(ui)
+                        },
                     );
                     text(
                         ui,
@@ -195,13 +220,15 @@ impl Desktop {
                             muted(ui)
                         },
                     );
-                    tip(
-                        &select,
-                        &format!(
+                    let row_tip = if unsupported_path.is_some() {
+                        format!("{name} · Custom sync mode is no longer supported")
+                    } else {
+                        format!(
                             "{name} · Last sync {age}{}",
                             if overdue { " · Overdue" } else { "" }
-                        ),
-                    );
+                        )
+                    };
+                    tip(&select, &row_tip);
                     let (icon, status) = match outcome {
                         Outcome::Success => (Icon::Success, "Completed successfully"),
                         Outcome::Warning => (Icon::Warning, "Completed with warnings"),
@@ -211,7 +238,15 @@ impl Desktop {
                     };
                     let log = rect(log_x - 14., row.center().y - 14., 28., 28.);
                     icon.draw(ui, log.center(), muted(ui));
-                    if outcome != Outcome::Never {
+                    if let Some(path) = &unsupported_path {
+                        let info = format!("{name} · Unsupported Custom profile");
+                        let response = hit(&mut row_ui, log, Role::Button, &info);
+                        tip(&response, &info);
+                        if response.clicked() {
+                            self.dialog = Some(unsupported_custom_dialog(&name, path));
+                            self.drawer = false;
+                        }
+                    } else if outcome != Outcome::Never {
                         let info = format!("{name} · {age} · {status}");
                         let response = hit(&mut row_ui, log, Role::Button, &info);
                         tip(&response, &info);
@@ -229,7 +264,9 @@ impl Desktop {
                         }
                     }
                     if select.clicked() {
-                        if !selected {
+                        if let Some(path) = &unsupported_path {
+                            self.dialog = Some(unsupported_custom_dialog(&name, path));
+                        } else if !selected {
                             self.select(index);
                         }
                         self.drawer = false;

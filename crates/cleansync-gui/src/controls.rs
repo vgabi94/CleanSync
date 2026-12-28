@@ -23,7 +23,6 @@ pub enum Icon {
     FilePlus,
     Right,
     TwoWay,
-    Sliders,
     ExpandAll,
     CollapseAll,
     Filter,
@@ -133,14 +132,6 @@ impl Icon {
                 line(&[(10.5, 2.), (14., 5.), (10.5, 8.)]);
                 line(&[(14., 11.), (2., 11.)]);
                 line(&[(5.5, 8.), (2., 11.), (5.5, 14.)]);
-            }
-            Self::Sliders => {
-                line(&[(1., 4.), (4., 4.)]);
-                line(&[(9., 4.), (15., 4.)]);
-                paint.circle_stroke(point(6.5, 4.), 2., stroke);
-                line(&[(1., 12.), (7., 12.)]);
-                line(&[(12., 12.), (15., 12.)]);
-                paint.circle_stroke(point(9.5, 12.), 2., stroke);
             }
             Self::ExpandAll => {
                 line(&[(4., 6.5), (8., 2.5), (12., 6.5)]);

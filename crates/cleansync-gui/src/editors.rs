@@ -153,6 +153,7 @@ impl Pairs {
                 name: copy_name,
                 draft: Some(copy_preview),
                 history: None,
+                unsupported_custom: None,
             });
             app.select(app.profiles.len() - 1);
             app.persist_selected_profile();

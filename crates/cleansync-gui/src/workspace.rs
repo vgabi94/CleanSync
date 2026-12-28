@@ -52,7 +52,6 @@ pub(super) fn mode_icon(mode: SyncMode) -> Icon {
         SyncMode::Update => Icon::FilePlus,
         SyncMode::Mirror => Icon::Right,
         SyncMode::TwoWay => Icon::TwoWay,
-        SyncMode::Custom => Icon::Sliders,
     }
 }
 
@@ -61,7 +60,6 @@ fn mode_name(mode: SyncMode) -> &'static str {
         SyncMode::Mirror => "Mirror",
         SyncMode::Update => "Update",
         SyncMode::TwoWay => "Two-way",
-        SyncMode::Custom => "Custom",
     }
 }
 
@@ -196,12 +194,7 @@ impl Desktop {
                     .color(accent(ui)),
             ))
             .show_ui(&mut mode_ui, |ui| {
-                for choice in [
-                    SyncMode::Update,
-                    SyncMode::Mirror,
-                    SyncMode::TwoWay,
-                    SyncMode::Custom,
-                ] {
+                for choice in [SyncMode::Update, SyncMode::Mirror, SyncMode::TwoWay] {
                     ui.selectable_value(
                         &mut self.preview.mode,
                         choice,

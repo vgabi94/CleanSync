@@ -139,6 +139,16 @@
         ],
         "type": "object"
       },
+      "HistoryMode": {
+        "description": "Mode recorded for a past run. Includes the retired Custom mode so older\nhistory stays readable. It never converts back into a selectable `SyncMode`.",
+        "enum": [
+          "update",
+          "mirror",
+          "two_way",
+          "custom"
+        ],
+        "type": "string"
+      },
       "IssueSeverity": {
         "enum": [
           "error",
@@ -281,15 +291,6 @@
           "location"
         ],
         "type": "object"
-      },
-      "SyncMode": {
-        "enum": [
-          "update",
-          "mirror",
-          "two_way",
-          "custom"
-        ],
-        "type": "string"
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -338,7 +339,7 @@
         "type": "string"
       },
       "mode": {
-        "$ref": "#/$defs/SyncMode"
+        "$ref": "#/$defs/HistoryMode"
       },
       "outcome": {
         "$ref": "#/$defs/RunOutcome"

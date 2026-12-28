@@ -16,8 +16,8 @@ use std::{
 use cleansync_api::{
     ActiveJobRegistry, CancellationToken, FolderPair, GitHubRelease, InstallError, PlanStore,
     PortableState, Profile, ProfileStore, ReleaseTarget, ReleaseTransport, RestartRunner, SyncMode,
-    TransferTracker, UpdateConsent, UpdateError, UpdateInstallPhase, cleanup_update_artifacts,
-    cli_beside, install_verified_release,
+    TransferTracker, UpdateConsent, UpdateError, UpdateInstallPhase, cache_root,
+    cleanup_update_artifacts, cli_beside, install_verified_release,
 };
 
 struct MemoryTransport {
@@ -107,7 +107,9 @@ fn verified_install_succeeds_and_failed_restart_rolls_back_preserving_settings_a
 
     // Seed portable settings & a saved profile to verify they survive install AND rollback.
     let (state, _lock) = PortableState::open(data_dir.clone()).unwrap();
-    state.save_general_settings(false, false, true).unwrap();
+    state
+        .save_general_settings(false, false, true, true)
+        .unwrap();
     let saved_profile = ProfileStore::open(&data_dir)
         .unwrap()
         .save(
@@ -123,7 +125,6 @@ fn verified_install_succeeds_and_failed_restart_rolls_back_preserving_settings_a
                 filters: Default::default(),
                 safety: Default::default(),
                 performance: Default::default(),
-                custom_rules: None,
             },
         )
         .unwrap();
@@ -363,7 +364,7 @@ fn verification_rejects_bad_checksums_archives_consent_cancellation_and_busy_job
         Err(InstallError::BusyJob(_))
     ));
 
-    // Cross-process write lock in data_dir/locks/ also defers update!
+    // Cross-process write lock in the cache also defers update!
     let store = PlanStore::open(&data_dir).unwrap();
     let src = dir.path().join("src");
     let dst = dir.path().join("dst");
@@ -378,7 +379,6 @@ fn verification_rejects_bad_checksums_archives_consent_cancellation_and_busy_job
             filters: Default::default(),
             safety: Default::default(),
             performance: Default::default(),
-            custom_rules: None,
         })
         .unwrap();
     assert!(matches!(
@@ -386,6 +386,21 @@ fn verification_rejects_bad_checksums_archives_consent_cancellation_and_busy_job
         Err(InstallError::BusyJob(_))
     ));
     drop(write_lock);
+
+    // So does one held by a running older version, in its own folder.
+    let legacy = data_dir.join("locks");
+    fs::create_dir_all(&legacy).unwrap();
+    let held = fs::File::create(legacy.join("run_1_2_3.lock")).unwrap();
+    held.lock().unwrap();
+    assert!(matches!(
+        install(good.clone(), &consent, None, None),
+        Err(InstallError::BusyJob(_))
+    ));
+    drop(held);
+
+    // A store lock beside the run locks is not a sync job.
+    let store_lock = fs::File::create(cache_root(&data_dir).join("locks/plans.lock")).unwrap();
+    store_lock.lock().unwrap();
 
     // Original binary was never modified by any rejected install!
     assert_eq!(fs::read(&exe_path).unwrap(), old_bytes);

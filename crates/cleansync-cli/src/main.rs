@@ -109,7 +109,12 @@ fn main() -> ExitCode {
         _ => {}
     }
 
-    let (state, log) = match PortableState::start(args.data_dir) {
+    let startup = if matches!(args.command, Some(Command::Config(_))) {
+        PortableState::start_for_config
+    } else {
+        PortableState::start
+    };
+    let (state, log) = match startup(args.data_dir) {
         Ok(opened) => opened,
         Err(error) => return format.finish(Err(error)),
     };
@@ -123,10 +128,11 @@ fn main() -> ExitCode {
         )
         .init();
 
+    let options = state.filter_options();
     let result: Result<(), Box<dyn std::error::Error>> = match args.command {
         Some(Command::Mcp(Mcp::Serve)) => {
             tracing::info!("Starting MCP stdio");
-            cleansync_mcp::serve(state.root, state.settings.filter_options(None))
+            cleansync_mcp::serve(state.root, options)
         }
         Some(
             command @ (Command::Scan(_)
@@ -141,11 +147,7 @@ fn main() -> ExitCode {
             | Command::History(_)
             | Command::Config(_)),
         ) => {
-            return format.finish(inspection::run(
-                command,
-                state.root,
-                state.settings.filter_options(None),
-            ));
+            return format.finish(inspection::run(command, state, options));
         }
         Some(Command::Doctor) => {
             tracing::info!("Checked portable startup");

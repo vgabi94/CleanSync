@@ -100,7 +100,6 @@ impl Fixture {
             filters: Default::default(),
             safety: Default::default(),
             performance: Default::default(),
-            custom_rules: None,
         };
         profile.safety.deletion_policy = policy;
         let cancel = CancellationToken::default();

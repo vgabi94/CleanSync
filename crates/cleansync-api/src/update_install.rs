@@ -14,7 +14,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     ActiveJobRegistry, CHECKSUMS_NAME, CancellationToken, ReleaseOffer, ReleaseTarget,
-    ReleaseTransport, UpdateError, cli_process::stop_running, plan_store::now_unix_s,
+    ReleaseTransport, UpdateError, cache, cache_root, cli_process::stop_running,
+    plan_store::now_unix_s,
 };
 
 pub const UPDATE_STAGING_PREFIX: &str = ".cleansync-update-";
@@ -203,25 +204,17 @@ fn check_no_busy_jobs(
             )));
         }
     }
-    let locks_dir = data_dir.join("locks");
-    if let Ok(entries) = fs::read_dir(&locks_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("lock") {
-                continue;
-            }
-            if let Ok(file) = File::options().read(true).write(true).open(&path) {
-                match file.try_lock() {
-                    Ok(()) => {
-                        let _ = file.unlock();
-                    }
-                    Err(_) => {
-                        return Err(InstallError::BusyJob(
-                            "another CleanSync process holds an active sync write lock".into(),
-                        ));
-                    }
-                }
-            }
+    // The second folder is where versions up to 0.1.1 keep their locks. The
+    // coordinator keeps a job from starting halfway through the check.
+    let cache_locks = cache_root(data_dir).join("locks");
+    for locks_dir in [cache_locks, data_dir.join("locks")] {
+        let active = cache::run_coordinator(&locks_dir)
+            .and_then(|_coordinator| cache::active_run_locks(&locks_dir))
+            .map_err(|e| InstallError::Io(format!("{}: {e}", locks_dir.display())))?;
+        if !active.is_empty() {
+            return Err(InstallError::BusyJob(
+                "another CleanSync process holds an active sync write lock".into(),
+            ));
         }
     }
     Ok(())

@@ -7,10 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use tempfile::NamedTempFile;
-
 use crate::{
-    Action, EntryKey, IssueSeverity, JobState, Plan, RunOutcome, RunRecord, Side, SyncMode,
+    Action, EntryKey, HistoryMode, IssueSeverity, JobState, Plan, RunOutcome, RunRecord, Side,
     format_local_datetime,
 };
 
@@ -36,13 +34,11 @@ pub(crate) fn write_run_log(
     let path = log_path(data_dir, &record.job_id);
     let dir = path.parent().expect("log directory");
     fs::create_dir_all(dir)?;
-    let mut file = NamedTempFile::new_in(dir)?;
-    let mut out = BufWriter::new(file.as_file_mut());
-    write_log(&mut out, plan, record, stopped)?;
-    out.flush()?;
-    drop(out);
-    file.persist(&path).map_err(|e| e.error)?;
-    Ok(())
+    crate::staging::replace(data_dir, &path, |file| {
+        let mut out = BufWriter::new(file);
+        write_log(&mut out, plan, record, stopped)?;
+        out.flush()
+    })
 }
 
 /// Folders can be typed with either slash on Windows. Show one kind.
@@ -91,10 +87,10 @@ fn write_log(
     writeln!(out)?;
     writeln!(out, "Profile:   {}", one_line(&record.profile_name))?;
     let mode = match record.mode {
-        SyncMode::Update => "Update",
-        SyncMode::Mirror => "Mirror",
-        SyncMode::TwoWay => "Two-way",
-        SyncMode::Custom => "Custom",
+        HistoryMode::Update => "Update",
+        HistoryMode::Mirror => "Mirror",
+        HistoryMode::TwoWay => "Two-way",
+        HistoryMode::Custom => "Custom",
     };
     writeln!(out, "Mode:      {mode}")?;
     for pair in &record.pair_roots {

@@ -79,12 +79,18 @@ impl ProfileStore {
     pub fn get(&self, name_or_id: &str) -> Result<SavedProfile, SyncError> {
         let _lock = self.lock()?;
         let index = self.read_or_discover_locked()?;
-        let entry = find_entry(&index, name_or_id).ok_or_else(|| {
-            SyncError::new(
-                ErrorCode::PathUnavailable,
-                format!("Profile \"{name_or_id}\" was not found"),
-            )
-        })?;
+        let entry = match find_entry(&index, name_or_id) {
+            Some(entry) => entry,
+            None => {
+                if let Some(err) = self.find_invalid_profile_error_locked(&index, name_or_id)? {
+                    return Err(err);
+                }
+                return Err(SyncError::new(
+                    ErrorCode::PathUnavailable,
+                    format!("Profile \"{name_or_id}\" was not found"),
+                ));
+            }
+        };
         let path = self.dir.join(&entry.filename);
         let text = fs::read_to_string(&path).map_err(io_err)?;
         let profile = Profile::from_toml(&text)?;
@@ -114,10 +120,23 @@ impl ProfileStore {
                 .iter()
                 .find(|e| e.name.eq_ignore_ascii_case(&profile.name))
         };
-        if let Some(prev) = prev_entry
-            && let Ok(text) = fs::read_to_string(self.dir.join(&prev.filename))
-            && let Ok(prev_profile) = Profile::from_toml(&text)
+        if self
+            .find_invalid_profile_error_locked(&index, &profile.name)?
+            .is_some()
         {
+            return Err(SyncError::new(
+                ErrorCode::Conflict,
+                "An unsupported or invalid profile already has this name. Choose a different name.",
+            ));
+        }
+        if let Some(path) = prev_entry.map(|prev| self.dir.join(&prev.filename))
+            && path.try_exists().map_err(io_err)?
+        {
+            let text = fs::read_to_string(&path).map_err(io_err)?;
+            let prev_profile = Profile::from_toml(&text).map_err(|_| SyncError::new(
+                ErrorCode::Conflict,
+                format!("Cannot replace an unsupported or invalid profile at {}. Choose a different name.", path.display()),
+            ))?;
             let changed_pairs: std::collections::HashSet<_> = prev_profile
                 .folders
                 .iter()
@@ -155,7 +174,7 @@ impl ProfileStore {
             let filename = other.filename.clone();
             let existing_id = other.id.clone();
             let path = self.dir.join(&filename);
-            write_atomic_bytes(&self.dir, &path, toml.as_bytes())?;
+            write_atomic_bytes(&self.root, &path, toml.as_bytes())?;
             if let Some(e) = index.entries.iter_mut().find(|e| e.id == existing_id) {
                 e.name = profile.name.clone();
             }
@@ -171,7 +190,7 @@ impl ProfileStore {
             && let Some(entry) = index.entries.iter_mut().find(|e| e.id == existing_id)
         {
             let path = self.dir.join(&entry.filename);
-            write_atomic_bytes(&self.dir, &path, toml.as_bytes())?;
+            write_atomic_bytes(&self.root, &path, toml.as_bytes())?;
             entry.name = profile.name.clone();
             let out_id = entry.id.clone();
             self.write_index_locked(&index)?;
@@ -185,7 +204,7 @@ impl ProfileStore {
         let new_id = id.map(ToOwned::to_owned).unwrap_or_else(new_profile_id);
         let filename = unique_filename(&self.dir, &profile.name, &index);
         let path = self.dir.join(&filename);
-        write_atomic_bytes(&self.dir, &path, toml.as_bytes())?;
+        write_atomic_bytes(&self.root, &path, toml.as_bytes())?;
         index.entries.push(ProfileIndexEntry {
             id: new_id.clone(),
             name: profile.name.clone(),
@@ -253,7 +272,11 @@ impl ProfileStore {
         let toml = saved.profile.to_toml()?;
         let parent = dest_toml.parent().unwrap_or(Path::new("."));
         fs::create_dir_all(parent).map_err(io_err)?;
-        write_atomic_bytes(parent, dest_toml, toml.as_bytes())
+        let mut staged = NamedTempFile::new_in(parent).map_err(io_err)?;
+        staged.write_all(toml.as_bytes()).map_err(io_err)?;
+        staged.as_file().sync_all().map_err(io_err)?;
+        staged.persist(dest_toml).map_err(|e| io_err(e.error))?;
+        Ok(())
     }
 
     pub fn record_recent(&self, profile_id: &str) -> Result<(), SyncError> {
@@ -298,9 +321,12 @@ impl ProfileStore {
         }
         if let Some(raw) = arg.to_str()
             && let Ok(store) = Self::open(data_dir)
-            && let Ok(saved) = store.get(raw)
         {
-            return Ok((saved.path, Some(saved.id)));
+            match store.get(raw) {
+                Ok(saved) => return Ok((saved.path, Some(saved.id))),
+                Err(err) if err.code != ErrorCode::PathUnavailable => return Err(err),
+                Err(_) => {}
+            }
         }
         Err(SyncError::new(
             ErrorCode::PathUnavailable,
@@ -356,22 +382,44 @@ impl ProfileStore {
         Ok(index)
     }
 
+    fn find_invalid_profile_error_locked(
+        &self,
+        index: &ProfileIndex,
+        name_or_id: &str,
+    ) -> Result<Option<SyncError>, SyncError> {
+        for entry in fs::read_dir(&self.dir).map_err(io_err)? {
+            let entry = entry.map_err(io_err)?;
+            let path = entry.path();
+            let Some(filename) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !filename.ends_with(".toml") || index.entries.iter().any(|e| e.filename == filename)
+            {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let matches_name = text
+                .parse::<toml_edit::DocumentMut>()
+                .ok()
+                .and_then(|doc| doc.get("name")?.as_str().map(ToOwned::to_owned))
+                .is_some_and(|name| name.eq_ignore_ascii_case(name_or_id));
+            if matches_name && let Err(err) = Profile::from_toml(&text) {
+                return Ok(Some(err));
+            }
+        }
+        Ok(None)
+    }
+
     fn write_index_locked(&self, index: &ProfileIndex) -> Result<(), SyncError> {
         let bytes = serde_json::to_vec_pretty(index)
             .map_err(|e| SyncError::new(ErrorCode::Unexpected, e.to_string()))?;
-        write_atomic_bytes(&self.dir, &self.index_path(), &bytes)
+        write_atomic_bytes(&self.root, &self.index_path(), &bytes)
     }
 
     fn lock(&self) -> Result<File, SyncError> {
-        let f = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.dir.join("profiles.lock"))
-            .map_err(io_err)?;
-        f.lock().map_err(io_err)?;
-        Ok(f)
+        crate::store_lock::acquire(&self.root, "profiles.lock").map_err(io_err)
     }
 }
 
@@ -415,12 +463,8 @@ fn unique_filename(dir: &Path, name: &str, index: &ProfileIndex) -> String {
     candidate
 }
 
-fn write_atomic_bytes(dir: &Path, target: &Path, bytes: &[u8]) -> Result<(), SyncError> {
-    let mut staged = NamedTempFile::new_in(dir).map_err(io_err)?;
-    staged.write_all(bytes).map_err(io_err)?;
-    staged.as_file().sync_all().map_err(io_err)?;
-    staged.persist(target).map_err(|e| io_err(e.error))?;
-    Ok(())
+fn write_atomic_bytes(root: &Path, target: &Path, bytes: &[u8]) -> Result<(), SyncError> {
+    crate::staging::write(root, target, bytes).map_err(io_err)
 }
 
 fn io_err(err: io::Error) -> SyncError {

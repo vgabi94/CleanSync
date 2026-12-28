@@ -1,6 +1,7 @@
 /spec/verification/
 target/
 .usrdata/
+/.cache/
 .env
 .env.local
 *.rs.bk

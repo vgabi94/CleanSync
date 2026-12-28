@@ -250,7 +250,6 @@ fn mcp_apply_sync_plan_policy_status_cancel_and_competing_jobs() -> io::Result<(
         filters: Default::default(),
         safety: Default::default(),
         performance: Default::default(),
-        custom_rules: None,
     };
     let held = store.acquire_write_lock(&lock_profile).unwrap();
     let busy = mcp_session(
@@ -286,5 +285,36 @@ fn mcp_apply_sync_plan_policy_status_cancel_and_competing_jobs() -> io::Result<(
     assert_eq!(content(&status_and_cancel[1], false)["cancelled"], false);
 
     s.assert_sentinel_intact();
+    Ok(())
+}
+
+#[test]
+fn mcp_can_back_up_its_own_profiles_across_sessions() -> io::Result<()> {
+    let s = Sandbox::new()?;
+    fs::write(
+        s.data.join("settings.toml"),
+        "schema_version = 1\n[mcp]\naccess = \"update\"\n",
+    )?;
+    fs::create_dir_all(s.data.join("profiles"))?;
+    fs::write(s.data.join("profiles/saved.toml"), b"keep this profile")?;
+    let planned = mcp_session(
+        &mut s.command()?,
+        &[call(
+            "create_sync_plan",
+            json!({"left": "portable app", "right": "destination", "mode":"update"}),
+        )],
+    )?;
+    let plan = content(&planned[0], false);
+    let applied = mcp_session(
+        &mut s.command()?,
+        &[call("apply_sync_plan", json!({"plan_id": plan["plan_id"]}))],
+    )?;
+    assert_eq!(content(&applied[0], false)["failed_count"], 0);
+    assert_eq!(
+        fs::read(s.destination.join(".usrdata/profiles/saved.toml"))?,
+        b"keep this profile"
+    );
+    assert!(!s.destination.join(".cache").exists());
+    assert!(s.data.join("logs/mcp-audit.jsonl").exists());
     Ok(())
 }

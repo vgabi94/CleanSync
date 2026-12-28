@@ -4,13 +4,12 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
 };
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use tempfile::NamedTempFile;
 
 use crate::{EntryKey, ErrorCode, FolderPair, PairId, RelativePath, Side, SyncError, SyncMode};
 
@@ -80,6 +79,27 @@ pub struct RunIssue {
     pub original_intact: bool,
 }
 
+/// Mode recorded for a past run. Includes the retired Custom mode so older
+/// history stays readable. It never converts back into a selectable `SyncMode`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryMode {
+    Update,
+    Mirror,
+    TwoWay,
+    Custom,
+}
+
+impl From<SyncMode> for HistoryMode {
+    fn from(mode: SyncMode) -> Self {
+        match mode {
+            SyncMode::Update => Self::Update,
+            SyncMode::Mirror => Self::Mirror,
+            SyncMode::TwoWay => Self::TwoWay,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RunRecord {
     pub schema_version: u8,
@@ -87,7 +107,7 @@ pub struct RunRecord {
     pub plan_id: String,
     pub profile_id: Option<String>,
     pub profile_name: String,
-    pub mode: SyncMode,
+    pub mode: HistoryMode,
     pub started_at_unix_s: i64,
     pub completed_at_unix_s: Option<i64>,
     pub state: JobState,
@@ -512,15 +532,7 @@ impl HistoryStore {
     }
 
     fn lock(&self) -> Result<File, SyncError> {
-        let lock = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.dir.join("history.lock"))
-            .map_err(io_err)?;
-        lock.lock().map_err(io_err)?;
-        Ok(lock)
+        crate::store_lock::acquire(self.dir.parent().unwrap(), "history.lock").map_err(io_err)
     }
 }
 
@@ -543,10 +555,7 @@ pub(crate) fn validate_job_id(job_id: &str) -> Result<(), SyncError> {
 fn write_atomic<T: Serialize>(dir: &Path, target: &Path, value: &T) -> Result<(), SyncError> {
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|e| SyncError::new(ErrorCode::Unexpected, e.to_string()))?;
-    let mut staged = NamedTempFile::new_in(dir).map_err(io_err)?;
-    staged.write_all(&bytes).map_err(io_err)?;
-    staged.as_file().sync_all().map_err(io_err)?;
-    staged.persist(target).map_err(|e| io_err(e.error))?;
+    crate::staging::write(dir.parent().unwrap(), target, &bytes).map_err(io_err)?;
     Ok(())
 }
 

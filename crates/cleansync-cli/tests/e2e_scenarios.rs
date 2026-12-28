@@ -174,7 +174,6 @@ fn scenario_1_everyday_backup_across_gui_cli_and_mcp() {
                 filters: Filters::default(),
                 safety: Safety::default(),
                 performance: Performance::default(),
-                custom_rules: None,
             },
         )
         .unwrap();
@@ -282,7 +281,6 @@ fn scenario_2_interface_parity_with_independent_assertions() {
         filters: Filters::default(),
         safety: Safety::default(),
         performance: Performance::default(),
-        custom_rules: None,
     };
     let cancel = CancellationToken::default();
     let api_plan = RunRequest {
@@ -505,7 +503,7 @@ fn scenario_4_interrupted_transfer_recovery_and_reconciliation() {
         plan_id: "plan_crashed".into(),
         profile_id: None,
         profile_name: "InterruptedTest".into(),
-        mode: SyncMode::Update,
+        mode: SyncMode::Update.into(),
         started_at_unix_s: 1_700_000_000,
         completed_at_unix_s: None,
         state: JobState::Running,
@@ -614,7 +612,6 @@ fn scenario_5_upgrade_and_rollback_preserve_state() {
                 filters: Filters::default(),
                 safety: Safety::default(),
                 performance: Performance::default(),
-                custom_rules: None,
             },
         )
         .unwrap();

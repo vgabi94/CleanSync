@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    ComparisonReport, CustomAction, CustomRules, DeletionPolicy, Difference, EntryKind, ErrorCode,
-    ErrorLocation, FileBypass, PairBaseline, PairId, Profile, RelativePath, ScanEntry, ScanOutcome,
-    Side, SyncError, SyncMode, classify_two_way,
+    ComparisonReport, DeletionPolicy, Difference, EntryKind, ErrorCode, ErrorLocation, FileBypass,
+    PairBaseline, PairId, Profile, ScanEntry, ScanOutcome, Side, SyncError, SyncMode,
+    classify_two_way,
 };
 
 pub const DEFAULT_PLAN_LIFETIME_S: i64 = 15 * 60;
@@ -91,16 +91,6 @@ impl Default for PlanOptions {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct DetectedRename {
-    pub pair_id: PairId,
-    pub target: Side,
-    pub from: RelativePath,
-    pub to: RelativePath,
-    pub size_bytes: u64,
-    pub blake3: String,
-}
-
 /// Preview snapshot with only the included pairs and effective settings.
 /// Execution must load and revalidate the stored plan and its separate approval.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -112,8 +102,6 @@ pub struct Plan {
     pub transfer_bytes: u64,
     pub requires_approval: bool,
     pub warnings: Vec<SyncError>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub detected_renames: Vec<DetectedRename>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub applied_bypasses: Vec<FileBypass>,
 }
@@ -332,18 +320,6 @@ impl Plan {
                 || empty_source_warning
                 || large_delete_warning);
 
-        let overridden_keys: HashSet<&crate::EntryKey> = overrides.iter().map(|(k, _)| k).collect();
-        let detected_renames = self
-            .detected_renames
-            .iter()
-            .filter(|r| {
-                !overridden_keys.iter().any(|k| {
-                    k.pair_id == r.pair_id && (k.relative_path == r.from || k.relative_path == r.to)
-                })
-            })
-            .cloned()
-            .collect();
-
         Ok(Plan {
             plan_id: format!("plan_{}", Uuid::new_v4().simple()),
             expires_at_unix_s: options.now_unix_s.saturating_add(options.lifetime_s.max(1)),
@@ -352,7 +328,6 @@ impl Plan {
             transfer_bytes,
             requires_approval,
             warnings,
-            detected_renames,
             applied_bypasses: self.applied_bypasses.clone(),
         })
     }
@@ -401,6 +376,9 @@ impl Plan {
                         crate::Exclusion::NotIncluded => {
                             h.update(&[3]);
                         }
+                        crate::Exclusion::RuntimeCache => {
+                            h.update(&[5]);
+                        }
                         crate::Exclusion::Link => {
                             h.update(&[4]);
                         }
@@ -419,18 +397,6 @@ impl Plan {
         let mut h = blake3::Hasher::new();
         h.update(b"cleansync-plan-v1\0");
         h.update(&[self.profile.mode as u8, self.profile.comparison as u8]);
-        if let Some(rules) = &self.profile.custom_rules {
-            h.update(&[
-                1,
-                rules.source_only as u8,
-                rules.destination_only as u8,
-                rules.left_newer as u8,
-                rules.right_newer as u8,
-                rules.equal_time_different as u8,
-            ]);
-        } else {
-            h.update(&[0]);
-        }
         h.update(&[
             self.profile.safety.deletion_policy as u8,
             u8::from(self.profile.safety.confirm_deletions),
@@ -516,15 +482,12 @@ pub struct ReviewedComparison {
 #[derive(Default)]
 struct Decisions {
     pairs: Vec<Vec<ReviewedAction>>,
-    renames: Vec<DetectedRename>,
-    warnings: Vec<SyncError>,
 }
 
 /// Additional context when a row's difference alone cannot explain a conflict.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConflictOrigin {
     Ancestor,
-    AmbiguousRename,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -554,8 +517,8 @@ impl ReviewedComparison {
 }
 
 impl ComparisonReport {
-    /// Run on the comparison worker. Rename detection may read file contents.
-    /// Incomplete scans remain inspectable but cannot produce a plan.
+    /// Run on the comparison worker. Incomplete scans remain inspectable but
+    /// cannot produce a plan.
     pub fn review(
         self,
         baselines: &HashMap<PairId, PairBaseline>,
@@ -575,8 +538,7 @@ impl ComparisonReport {
     }
 
     /// Build a deterministic, immutable plan using persisted per-pair baselines
-    /// when `profile.mode == SyncMode::TwoWay` and `profile.custom_rules` when
-    /// `profile.mode == SyncMode::Custom`.
+    /// when `profile.mode == SyncMode::TwoWay`.
     pub fn plan_with_baselines(
         &self,
         options: PlanOptions,
@@ -594,12 +556,8 @@ impl ComparisonReport {
     ) -> Result<Decisions, SyncError> {
         cancel.check()?;
         let profile = self.scan().profile();
-        if let Some(rules) = &profile.custom_rules {
-            rules.validate()?;
-        }
         let mut decisions = Decisions::default();
-        for ((pair, diffs), roots) in self.pairs().zip(&profile.folders) {
-            debug_assert_eq!(pair.pair_id, roots.id);
+        for (pair, diffs) in self.pairs() {
             // Pass 1 (top-down): classify every entry and propagate unresolved
             // ancestor conflicts so children of conflicted paths are never written or deleted.
             let mut conflicted_ancestors: HashSet<&Path> = HashSet::new();
@@ -623,9 +581,6 @@ impl ComparisonReport {
                         .get(&pair.pair_id)
                         .and_then(|b| b.entries.get(&row.key.relative_path));
                     classify_two_way(row, diff, base_entry, profile.safety.deletion_policy)
-                } else if profile.mode == SyncMode::Custom {
-                    let rules = profile.custom_rules.unwrap_or_default();
-                    classify_custom(rules, diff, profile.safety.deletion_policy)
                 } else {
                     classify_action(profile.mode, diff, profile.safety.deletion_policy)
                 };
@@ -638,18 +593,6 @@ impl ComparisonReport {
                     origin: (action == Action::Conflict && ancestor_conflict)
                         .then_some(ConflictOrigin::Ancestor),
                 });
-            }
-
-            // Match moves before protecting parents of unresolved entries.
-            if pair.errors.is_empty() && profile.mode != SyncMode::Update {
-                detect_renames_for_pair(
-                    roots,
-                    profile.mode,
-                    &pair.entries,
-                    &mut classified,
-                    &mut decisions,
-                    cancel,
-                )?;
             }
 
             // Pass 2 (bottom-up): never delete a directory that still contains
@@ -684,7 +627,7 @@ impl ComparisonReport {
         self.scan().require_complete()?;
         let profile = self.scan().profile();
         let mut items = Vec::new();
-        let mut warnings = decisions.warnings.clone();
+        let mut warnings = Vec::new();
         let mut applied_bypasses = Vec::new();
         let mut transfer_bytes = 0u64;
         let mut total_deletes = 0usize;
@@ -844,208 +787,8 @@ impl ComparisonReport {
             transfer_bytes,
             requires_approval,
             warnings,
-            detected_renames: decisions.renames.clone(),
             applied_bypasses,
         })
-    }
-}
-
-fn hash_file_blake3(
-    path: &Path,
-    cancel: &crate::CancellationToken,
-) -> Result<Option<String>, SyncError> {
-    use std::io::Read;
-    cancel.check()?;
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return Ok(None);
-    };
-    let mut hasher = blake3::Hasher::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        cancel.check()?;
-        let Ok(n) = file.read(&mut buf) else {
-            return Ok(None);
-        };
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(Some(hasher.finalize().to_hex().to_string()))
-}
-
-fn detect_renames_for_pair(
-    roots: &crate::FolderPair,
-    mode: SyncMode,
-    rows: &[ScanEntry],
-    classified: &mut [ReviewedAction],
-    decisions: &mut Decisions,
-    cancel: &crate::CancellationToken,
-) -> Result<(), SyncError> {
-    for target in [Side::Right, Side::Left] {
-        let mut by_size: HashMap<u64, (Vec<usize>, Vec<usize>)> = HashMap::new();
-        for (idx, (row, decision)) in rows.iter().zip(&*classified).enumerate() {
-            cancel.check()?;
-            match decision.action {
-                Action::Delete { target: t, .. } if t == target => {
-                    let outcome = match target {
-                        Side::Right => &row.right,
-                        Side::Left => &row.left,
-                    };
-                    if let ScanOutcome::Present { state } = outcome
-                        && state.kind == EntryKind::File
-                        && state.size_bytes > 0
-                    {
-                        by_size.entry(state.size_bytes).or_default().0.push(idx);
-                    }
-                }
-                Action::Create { target: t } if t == target => {
-                    let outcome = match target {
-                        Side::Right => &row.left,
-                        Side::Left => &row.right,
-                    };
-                    if let ScanOutcome::Present { state } = outcome
-                        && state.kind == EntryKind::File
-                        && state.size_bytes > 0
-                    {
-                        by_size.entry(state.size_bytes).or_default().1.push(idx);
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        let mut sizes: Vec<u64> = by_size.keys().copied().collect();
-        sizes.sort_unstable();
-
-        for size_bytes in sizes {
-            let (dels, cres) = &by_size[&size_bytes];
-            if dels.is_empty() || cres.is_empty() {
-                continue;
-            }
-            let mut by_hash: HashMap<String, (Vec<usize>, Vec<usize>)> = HashMap::new();
-            for &idx in dels.iter().chain(cres) {
-                cancel.check()?;
-                let row = &rows[idx];
-                let deleting = classified[idx].action.is_delete();
-                // Deleted files exist on the target, new files on the opposite side.
-                let (root, outcome) = match (target, deleting) {
-                    (Side::Right, true) | (Side::Left, false) => (&roots.right, &row.right),
-                    (Side::Left, true) | (Side::Right, false) => (&roots.left, &row.left),
-                };
-                let ScanOutcome::Present { state } = outcome else {
-                    continue;
-                };
-                let digest = match &state.blake3 {
-                    Some(h) => Some(h.clone()),
-                    None => hash_file_blake3(&root.join(row.key.relative_path.as_path()), cancel)?,
-                };
-                if let Some(h) = digest {
-                    let (old, new) = by_hash.entry(h).or_default();
-                    if deleting {
-                        old.push(idx);
-                    } else {
-                        new.push(idx);
-                    }
-                }
-            }
-
-            let mut hashes: Vec<String> = by_hash.keys().cloned().collect();
-            hashes.sort();
-            for digest in hashes {
-                let (h_dels, h_cres) = &by_hash[&digest];
-                if h_dels.is_empty() || h_cres.is_empty() {
-                    continue;
-                }
-                if h_dels.len() == 1 && h_cres.len() == 1 {
-                    let from = rows[h_dels[0]].key.relative_path.clone();
-                    let to = rows[h_cres[0]].key.relative_path.clone();
-                    decisions.renames.push(DetectedRename {
-                        pair_id: roots.id,
-                        target,
-                        from,
-                        to,
-                        size_bytes,
-                        blake3: digest,
-                    });
-                } else if mode == SyncMode::Mirror {
-                    // The source defines the final paths. Retain the original
-                    // creates and deletes without guessing a move pairing.
-                    continue;
-                } else {
-                    for &idx in h_dels.iter().chain(h_cres.iter()) {
-                        classified[idx] = ReviewedAction {
-                            action: Action::Conflict,
-                            origin: Some(ConflictOrigin::AmbiguousRename),
-                        };
-                    }
-                    decisions.warnings.push(SyncError {
-                        code: ErrorCode::Conflict,
-                        message: format!(
-                            "Ambiguous rename detected ({} deleted vs {} created matching {} bytes); marked as conflict.",
-                            h_dels.len(),
-                            h_cres.len(),
-                            size_bytes
-                        ),
-                        location: Some(ErrorLocation {
-                            pair_id: roots.id,
-                            side: Some(target),
-                            relative_path: None,
-                        }),
-                    });
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn classify_custom(rules: CustomRules, diff: Difference, policy: DeletionPolicy) -> Action {
-    use Difference::*;
-    let map = |ca: CustomAction, is_create: bool| match ca {
-        CustomAction::CopyToRight => {
-            if is_create {
-                Action::Create {
-                    target: Side::Right,
-                }
-            } else {
-                Action::Update {
-                    target: Side::Right,
-                }
-            }
-        }
-        CustomAction::CopyToLeft => {
-            if is_create {
-                Action::Create { target: Side::Left }
-            } else {
-                Action::Update { target: Side::Left }
-            }
-        }
-        CustomAction::DeleteRight => Action::Delete {
-            target: Side::Right,
-            method: policy,
-        },
-        CustomAction::DeleteLeft => Action::Delete {
-            target: Side::Left,
-            method: policy,
-        },
-        CustomAction::Skip => Action::Skip,
-        CustomAction::Conflict => Action::Conflict,
-    };
-    match diff {
-        Protected => Action::Skip,
-        Identical => Action::Unchanged,
-        Ambiguous { .. } => Action::Conflict,
-        SourceOnly => map(rules.source_only, true),
-        DestinationOnly => map(rules.destination_only, true),
-        Changed {
-            newer: Some(Side::Left),
-        } => map(rules.left_newer, false),
-        Changed {
-            newer: Some(Side::Right),
-        } => map(rules.right_newer, false),
-        Changed { newer: None } => map(rules.equal_time_different, false),
-        Inaccessible | Unknown => unreachable!("rejected before classification"),
     }
 }
 
@@ -1064,7 +807,7 @@ fn classify_action(mode: SyncMode, diff: Difference, policy: DeletionPolicy) -> 
                 method: policy,
             },
             SyncMode::Update => Action::Skip,
-            SyncMode::TwoWay | SyncMode::Custom => unreachable!("checked before classification"),
+            SyncMode::TwoWay => unreachable!("checked before classification"),
         },
         Changed { newer } => match mode {
             SyncMode::Mirror => Action::Update {
@@ -1077,7 +820,7 @@ fn classify_action(mode: SyncMode, diff: Difference, policy: DeletionPolicy) -> 
                 Some(Side::Right) => Action::Skip,
                 None => Action::Conflict,
             },
-            SyncMode::TwoWay | SyncMode::Custom => unreachable!("checked before classification"),
+            SyncMode::TwoWay => unreachable!("checked before classification"),
         },
         Inaccessible | Unknown => unreachable!("rejected before classification"),
     }

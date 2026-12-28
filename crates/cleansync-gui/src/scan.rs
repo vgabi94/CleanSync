@@ -2,7 +2,7 @@
 use super::*;
 use cleansync_api::{
     BypassScope, CancellationToken, CompareProgress, ErrorCode, Exclusion, FileBypass, FolderPair,
-    Profile, RunRequest, ScanEntry, ScanOutcome, ScanProgress, Side, SyncError, SyncMode,
+    RunRequest, ScanEntry, ScanOutcome, ScanProgress, Side, SyncError, SyncMode,
     canonical_rule_source,
 };
 use review::ScanView;
@@ -16,25 +16,7 @@ use std::{
 impl Preview {
     fn request(&self, name: String) -> RunRequest {
         RunRequest {
-            profile: Profile {
-                name,
-                folders: self
-                    .pairs
-                    .iter()
-                    .map(|p| FolderPair {
-                        id: p.id,
-                        left: p.source.clone().into(),
-                        right: p.destination.clone().into(),
-                    })
-                    .collect(),
-                mode: self.mode,
-                comparison: self.comparison,
-                filters: self.filters.clone(),
-                safety: self.safety.clone(),
-                performance: Default::default(),
-                custom_rules: (self.mode == cleansync_api::SyncMode::Custom)
-                    .then_some(self.custom_rules),
-            },
+            profile: self.to_profile(name),
             excluded_pairs: self
                 .pairs
                 .iter()
@@ -117,7 +99,7 @@ impl Desktop {
             .filter_map(|(i, p)| (!p.excluded).then_some(i + 1))
             .collect();
         let base = state.root.clone();
-        let mut options = state.settings.filter_options(None);
+        let mut options = state.filter_options();
         options.bypasses = self.preview.temp_bypasses.clone();
         self.preview.invalidate();
         self.table.reset_scroll();
@@ -310,6 +292,7 @@ pub(super) struct Explanation {
     pub is_dir: bool,
     pub rule: String,
     pub origin: String,
+    pub runtime_cache: bool,
     pub bypass: Option<FileBypass>,
     pub save_in_profile: bool,
     pub profile_name: String,
@@ -342,7 +325,7 @@ pub(super) fn eligible_file_bypass(
     if source == std::path::Path::new("filters.include") {
         return None;
     }
-    let side = if matches!(mode, SyncMode::TwoWay | SyncMode::Custom)
+    let side = if mode == SyncMode::TwoWay
         && source.starts_with(&pair.right)
         && !source.starts_with(&pair.left)
     {
@@ -410,11 +393,13 @@ impl Explanation {
                 (pattern.clone(), origin)
             }
             Exclusion::GitMetadata => (".git".into(), "Git metadata protection".into()),
+            Exclusion::RuntimeCache => ("CleanSync cache".into(), "Built-in protection".into()),
             Exclusion::Link => ("Link or junction".into(), "Link protection".into()),
             Exclusion::NotIncluded => ("Not in the list".into(), "Only sync these".into()),
         };
         Self {
             pair_label: pair_display_name(pair, pair_number),
+            runtime_cache: matches!(reason, Exclusion::RuntimeCache),
             path,
             is_dir,
             rule,
@@ -509,9 +494,14 @@ impl Explanation {
                 ui.colored_label(ui.visuals().error_fg_color, err);
             }
         } else {
+            let (rule, origin) = if self.runtime_cache {
+                ("Protected by", "Rule source")
+            } else {
+                ("Matching pattern", "Rule file")
+            };
             for (name, value) in [
-                ("Matching pattern", self.rule.as_str()),
-                ("Rule file", self.origin.as_str()),
+                (rule, self.rule.as_str()),
+                (origin, self.origin.as_str()),
                 ("Destination", "Protected"),
             ] {
                 ui.horizontal(|ui| {
@@ -524,7 +514,11 @@ impl Explanation {
                 ui.separator();
             }
             ui.add_space(4.);
-            ui.weak("This protection cannot be bypassed.");
+            ui.weak(if self.runtime_cache {
+                "CleanSync cache is always protected and can’t be bypassed."
+            } else {
+                "This protection cannot be bypassed."
+            });
         }
     }
 }

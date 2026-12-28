@@ -169,7 +169,6 @@ fn mixed_errors_metadata_warnings_both_directions_duplicate_names_and_profile_ed
         filters: Filters::default(),
         safety: Safety::default(),
         performance: Default::default(),
-        custom_rules: None,
     };
     let saved_prof = ProfileStore::open(&data)
         .unwrap()
@@ -373,7 +372,6 @@ fn legacy_history_records_and_issue_counts_exceeding_activity_buffer() {
         filters: Filters::default(),
         safety: Safety::default(),
         performance: Default::default(),
-        custom_rules: None,
     };
     let cancel = CancellationToken::default();
     let scan = RunRequest {

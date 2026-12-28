@@ -17,7 +17,7 @@ use tempfile::NamedTempFile;
 
 use crate::{
     CancellationToken, CompareOptions, ErrorCode, ErrorLocation, FilterOptions, Plan, Profile,
-    RunRequest, ScanOutcome, Side, SyncError, SyncMode,
+    RunRequest, ScanOutcome, Side, SyncError, SyncMode, cache, store_lock,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -49,12 +49,14 @@ pub struct PlanApproval {
 /// Dropping the guard releases the OS file lock and removes its registry file.
 #[derive(Debug)]
 pub struct WriteLockGuard {
-    _file: File,
+    file: Option<File>,
     path: PathBuf,
 }
 
 impl Drop for WriteLockGuard {
     fn drop(&mut self) {
+        // Close first. Some Windows file systems keep a deleted name until then.
+        drop(self.file.take());
         let _ = fs::remove_file(&self.path);
         let _ = fs::remove_file(self.path.with_extension("json"));
     }
@@ -82,9 +84,11 @@ struct LockedRoot {
     writable: bool,
 }
 
-/// Persistent plan store anchored inside a portable data directory.
+/// Persistent plan store in the cache root of a portable data directory. Plans
+/// are disposable: losing one only means comparing again.
 #[derive(Clone, Debug)]
 pub struct PlanStore {
+    data_dir: PathBuf,
     plans_dir: PathBuf,
     locks_dir: PathBuf,
 }
@@ -97,11 +101,11 @@ impl PlanStore {
                 "Plan store requires an absolute portable data directory",
             ));
         }
-        let plans_dir = data_dir.join("plans");
-        let locks_dir = data_dir.join("locks");
-        fs::create_dir_all(&plans_dir).map_err(io_err)?;
-        fs::create_dir_all(&locks_dir).map_err(io_err)?;
+        fs::create_dir_all(data_dir).map_err(io_err)?;
+        let locks_dir = store_lock::directory(data_dir, "locks").map_err(io_err)?;
+        let plans_dir = store_lock::directory(data_dir, "plans").map_err(io_err)?;
         Ok(Self {
+            data_dir: data_dir.to_owned(),
             plans_dir,
             locks_dir,
         })
@@ -109,6 +113,7 @@ impl PlanStore {
 
     pub fn save(&self, plan: &Plan) -> Result<StoredPlan, SyncError> {
         validate_plan_id(&plan.plan_id)?;
+        cache::on_plan_activity(&self.data_dir);
         let _lock = self.lock_plans()?;
         let path = self.plan_path(&plan.plan_id);
         if path.exists() {
@@ -130,13 +135,15 @@ impl PlanStore {
         validate_plan_id(plan_id)?;
         let path = self.plan_path(plan_id);
         let text = fs::read_to_string(&path).map_err(|e| {
-            if e.kind() == io::ErrorKind::NotFound {
+            if e.kind() != io::ErrorKind::NotFound {
+                io_err(e)
+            } else if self.legacy_plan_path(plan_id).is_file() {
+                older_version(plan_id)
+            } else {
                 SyncError::new(
                     ErrorCode::PathUnavailable,
                     format!("Unknown plan {plan_id}"),
                 )
-            } else {
-                io_err(e)
             }
         })?;
         let stored: StoredPlan = serde_json::from_str(&text).map_err(|e| {
@@ -145,6 +152,9 @@ impl PlanStore {
                 format!("Stored plan {plan_id} is corrupted: {e}"),
             )
         })?;
+        if stored.schema_version != crate::SCHEMA_VERSION {
+            return Err(older_version(plan_id));
+        }
         if stored.plan.plan_id != plan_id || stored.action_digest != stored.plan.action_digest() {
             return Err(SyncError::new(
                 ErrorCode::SafetyCheckFailed,
@@ -217,64 +227,40 @@ impl PlanStore {
     /// with `SafetyCheckFailed`. Locks from crashed processes are cleaned up.
     pub fn acquire_write_lock(&self, profile: &Profile) -> Result<WriteLockGuard, SyncError> {
         let desired = collect_locked_roots(profile)?;
-        let coord = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.locks_dir.join("coordinator.lock"))
-            .map_err(io_err)?;
-        coord.lock().map_err(io_err)?;
+        let _coordinator =
+            store_lock::acquire(&self.data_dir, cache::COORDINATOR_LOCK).map_err(io_err)?;
+        // A version up to 0.1.1 can still be running, with its locks in the data
+        // directory. It only ever takes its own coordinator, so this order is safe.
+        let legacy_dir = self.data_dir.join("locks");
+        let _legacy = cache::run_coordinator(&legacy_dir).map_err(io_err)?;
 
-        for entry in fs::read_dir(&self.locks_dir).map_err(io_err)? {
-            let entry = entry.map_err(io_err)?;
-            let path = entry.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if !name.starts_with("run_") || !name.ends_with(".lock") {
-                continue;
-            }
-            let Ok(file) = File::options().read(true).write(true).open(&path) else {
-                continue;
-            };
-            // If we can acquire the OS lock, the owner process is gone -> stale lock.
-            if file.try_lock().is_ok() {
-                drop(file);
-                let _ = fs::remove_file(&path);
-                let _ = fs::remove_file(path.with_extension("json"));
-                continue;
-            }
+        let mut active = cache::active_run_locks(&self.locks_dir).map_err(io_err)?;
+        active.extend(cache::active_run_locks(&legacy_dir).map_err(io_err)?);
+        for path in active {
             // Active lock held by another process/thread: read its manifest sibling.
-            let manifest_path = path.with_extension("json");
-            let active_roots = fs::read_to_string(&manifest_path)
+            // An active lock with an unreadable manifest fails closed.
+            let existing = fs::read_to_string(path.with_extension("json"))
                 .ok()
                 .and_then(|s| serde_json::from_str::<LockRecord>(&s).ok())
-                .map(|r| r.roots);
-            match active_roots {
-                Some(existing) => {
-                    for ours in &desired {
-                        for theirs in &existing {
-                            if (ours.writable || theirs.writable)
-                                && resolved_paths_overlap(&ours.path, &theirs.path)?
-                            {
-                                return Err(SyncError::new(
-                                    ErrorCode::SafetyCheckFailed,
-                                    format!(
-                                        "Overlapping folder root is busy in another operation ({})",
-                                        ours.path.display()
-                                    ),
-                                ));
-                            }
-                        }
-                    }
-                }
-                None => {
-                    // An active lock with an unreadable manifest fails closed.
-                    return Err(SyncError::new(
+                .ok_or_else(|| {
+                    SyncError::new(
                         ErrorCode::SafetyCheckFailed,
                         "Another synchronization job holds an unreadable root lock",
-                    ));
+                    )
+                })?;
+            for ours in &desired {
+                for theirs in &existing.roots {
+                    if (ours.writable || theirs.writable)
+                        && resolved_paths_overlap(&ours.path, &theirs.path)?
+                    {
+                        return Err(SyncError::new(
+                            ErrorCode::SafetyCheckFailed,
+                            format!(
+                                "Overlapping folder root is busy in another operation ({})",
+                                ours.path.display()
+                            ),
+                        ));
+                    }
                 }
             }
         }
@@ -303,7 +289,7 @@ impl PlanStore {
         })?;
         // Clean up the manifest alongside the lock file via a wrapper drop.
         Ok(WriteLockGuard {
-            _file: file,
+            file: Some(file),
             path: lock_path,
         })
     }
@@ -360,11 +346,15 @@ impl PlanStore {
                     "Stored plan roots must be resolved absolute paths",
                 )
             })?;
+        let options = FilterOptions {
+            data_dir: Some(self.data_dir.clone()),
+            ..filter_options.clone()
+        };
         let scan = RunRequest {
             profile: plan.profile.clone(),
             excluded_pairs: BTreeSet::new(),
         }
-        .scan(base, filter_options, cancel, |_| {})?;
+        .scan(base, &options, cancel, |_| {})?;
         let report = scan.compare(CompareOptions::default(), cancel, |_| {})?;
         report.scan().require_complete()?;
 
@@ -482,17 +472,24 @@ impl PlanStore {
         self.plans_dir.join(format!("{plan_id}.approval.json"))
     }
 
-    fn lock_plans(&self) -> Result<File, SyncError> {
-        let lock = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.plans_dir.join("plans.lock"))
-            .map_err(io_err)?;
-        lock.lock().map_err(io_err)?;
-        Ok(lock)
+    /// Where versions up to 0.1.1 stored plans. These are never executed, because
+    /// they were planned under different rules.
+    fn legacy_plan_path(&self, plan_id: &str) -> PathBuf {
+        self.data_dir.join("plans").join(format!("{plan_id}.json"))
     }
+
+    fn lock_plans(&self) -> Result<File, SyncError> {
+        store_lock::acquire(&self.data_dir, cache::PLANS_LOCK).map_err(io_err)
+    }
+}
+
+fn older_version(plan_id: &str) -> SyncError {
+    SyncError::new(
+        ErrorCode::StalePlan,
+        format!(
+            "Plan {plan_id} was created by a different CleanSync version. Run compare and create a new plan."
+        ),
+    )
 }
 
 pub fn now_unix_s() -> i64 {
@@ -502,7 +499,7 @@ pub fn now_unix_s() -> i64 {
 }
 
 fn collect_locked_roots(profile: &Profile) -> Result<Vec<LockedRoot>, SyncError> {
-    let both_writable = matches!(profile.mode, SyncMode::TwoWay | SyncMode::Custom);
+    let both_writable = !matches!(profile.mode, SyncMode::Update | SyncMode::Mirror);
     let mut roots = Vec::with_capacity(profile.folders.len() * 2);
     for pair in &profile.folders {
         roots.push(LockedRoot {
@@ -531,7 +528,7 @@ fn outcomes_match(expected: &ScanOutcome, live: &ScanOutcome) -> bool {
     }
 }
 
-fn validate_plan_id(plan_id: &str) -> Result<(), SyncError> {
+pub(crate) fn validate_plan_id(plan_id: &str) -> Result<(), SyncError> {
     let valid = plan_id.starts_with("plan_")
         && plan_id.len() > 5
         && plan_id.len() <= 80

@@ -113,8 +113,7 @@
         "enum": [
           "update",
           "mirror",
-          "two_way",
-          "custom"
+          "two_way"
         ],
         "type": "string"
       }

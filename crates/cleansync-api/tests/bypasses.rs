@@ -204,7 +204,6 @@ fn duplicate_names_across_pairs_nested_rules_precedence_and_untouched_siblings()
         },
         safety: Safety::default(),
         performance: Default::default(),
-        custom_rules: None,
     };
 
     let cancel = CancellationToken::default();
@@ -343,7 +342,6 @@ fn missing_source_in_mirror_cannot_delete_protected_counterpart_and_two_way_keep
         },
         safety: Safety::default(),
         performance: Default::default(),
-        custom_rules: None,
     };
 
     let cancel = CancellationToken::default();
@@ -426,7 +424,6 @@ fn stale_approvals_rule_mutation_and_mcp_policy_revocation_fail_closed() {
         },
         safety: Safety::default(),
         performance: Default::default(),
-        custom_rules: None,
     };
 
     // 1. MCP save_profile with bypasses denied unless BOTH allow_profile_changes AND allow_disable_gitignore!
@@ -461,7 +458,6 @@ fn stale_approvals_rule_mutation_and_mcp_policy_revocation_fail_closed() {
         method: None,
         deletion_policy: None,
         confirm_deletions: None,
-        custom_rules: None,
         resolutions: Vec::new(),
         overrides: Overrides::default(),
     }
@@ -538,7 +534,6 @@ fn stale_approvals_rule_mutation_and_mcp_policy_revocation_fail_closed() {
         method: None,
         deletion_policy: None,
         confirm_deletions: None,
-        custom_rules: None,
         resolutions: Vec::new(),
         overrides: Overrides::default(),
     }
@@ -570,7 +565,6 @@ fn stale_approvals_rule_mutation_and_mcp_policy_revocation_fail_closed() {
         method: None,
         deletion_policy: None,
         confirm_deletions: None,
-        custom_rules: None,
         resolutions: Vec::new(),
         overrides: Overrides {
             bypass: vec![BypassInput {
@@ -635,7 +629,6 @@ fn folder_and_rule_wide_bypasses_unprune_and_respect_other_rules() {
         },
         safety: Safety::default(),
         performance: Default::default(),
-        custom_rules: None,
     };
     let scan = RunRequest {
         profile: folder_profile,
@@ -680,7 +673,6 @@ fn folder_and_rule_wide_bypasses_unprune_and_respect_other_rules() {
         },
         safety: Safety::default(),
         performance: Default::default(),
-        custom_rules: None,
     };
     let scan2 = RunRequest {
         profile: rule_profile,

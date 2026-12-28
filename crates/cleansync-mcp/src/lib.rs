@@ -357,7 +357,7 @@ impl ServerHandler for CleanSync {
                 .with_output_schema::<VerifyResult>()
                 .with_annotations(read_only.clone()),
             Tool::new(CREATE_PLAN,
-                "Create and store an immutable expiring Update or Mirror sync plan without modifying either folder. Returns plan_id, action_digest, operation counts, transfer bytes, approval requirements and warnings.",
+                "Create and store an immutable expiring Update, Mirror or Two-way sync plan without modifying either folder. Returns plan_id, action_digest, operation counts, transfer bytes, approval requirements and warnings.",
                 serde_json::Map::new())
                 .with_input_schema::<CreatePlanInput>()
                 .with_output_schema::<PlanSummary>()
@@ -452,7 +452,17 @@ impl ServerHandler for CleanSync {
 }
 
 /// Keep the async runtime local to MCP. Only rmcp may write to stdout.
-pub fn serve(data_dir: PathBuf, options: FilterOptions) -> Result<(), Box<dyn std::error::Error>> {
+pub fn serve(
+    data_dir: PathBuf,
+    mut options: FilterOptions,
+) -> Result<(), Box<dyn std::error::Error>> {
+    options.data_dir = Some(data_dir.clone());
+    std::fs::create_dir_all(data_dir.join("logs"))?;
+    // Create the append-only audit file before the first tool can scan this installation.
+    std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(data_dir.join("logs/mcp-audit.jsonl"))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

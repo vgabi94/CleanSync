@@ -210,6 +210,7 @@ fn desktop() -> (Context, Desktop) {
             name: p.name.into(),
             draft: None,
             history: Some(p),
+            unsupported_custom: None,
         })
         .collect();
     app.preview = Preview::fixture();

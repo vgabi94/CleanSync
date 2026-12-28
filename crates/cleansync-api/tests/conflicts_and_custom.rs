@@ -1,6 +1,6 @@
-//! N26 tests: Custom mode rules, deterministic rename/move detection, ambiguous
-//! rename conflict escalation, edit-vs-delete conflicts, disconnected shares,
-//! explicit resolution overrides, and proof that unresolved conflicts never overwrite data.
+//! Conflict resolution, move/duplicate copy behavior without rename detection,
+//! edit-vs-delete conflicts, disconnected shares, explicit resolution overrides,
+//! and proof that unresolved conflicts never overwrite data.
 
 use std::{
     collections::BTreeSet,
@@ -11,10 +11,9 @@ use std::{
 
 use cleansync_api::{
     Action, ApprovalActor, BaselineStore, CancellationToken, CompareOptions, Comparison,
-    CustomAction, CustomRules, DeletionPolicy, ErrorCode, ExecuteOptions, FilterOptions, Filters,
-    FolderPair, OsCopyBackend, Performance, PlanOptions, PlanStore, Profile, RelativePath,
-    RunOutcome, RunRequest, Safety, Side, SyncError, SyncMode, SystemClock, TrashAdapter,
-    execute_plan,
+    DeletionPolicy, ErrorCode, ExecuteOptions, FilterOptions, Filters, FolderPair, OsCopyBackend,
+    Performance, PlanOptions, PlanStore, Profile, RelativePath, RunOutcome, RunRequest, Safety,
+    Side, SyncError, SyncMode, SystemClock, TrashAdapter, execute_plan,
     inspection::{ActionOverride, ResolutionChoice, resolve_plan_cli},
 };
 
@@ -47,70 +46,89 @@ fn write_at(path: &Path, data: &[u8], secs: u64) {
 }
 
 #[test]
-fn custom_rules_respect_configured_directions_and_leave_unresolved_conflicts_untouched() {
+fn two_way_conflicts_stay_untouched_until_explicitly_resolved() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     let left = dir.path().join("left");
     let right = dir.path().join("right");
     let trash = SandboxTrash(dir.path().join("trash"));
+    let clock = SystemClock::default();
+    let cancel = CancellationToken::default();
 
-    write_at(&left.join("src_only.txt"), b"from-left", 1_700_000_000);
-    write_at(&right.join("dst_only.txt"), b"from-right", 1_700_000_000);
-    write_at(&left.join("newer_left.txt"), b"left-new", 1_700_000_200);
-    write_at(&right.join("newer_left.txt"), b"old", 1_700_000_100);
-    write_at(&left.join("newer_right.txt"), b"old", 1_700_000_100);
-    write_at(&right.join("newer_right.txt"), b"right-new", 1_700_000_200);
-    write_at(&left.join("tie.txt"), b"left-tie", 1_700_000_150);
-    write_at(&right.join("tie.txt"), b"right-tie-diff", 1_700_000_150);
+    write_at(&left.join("left_edit.txt"), b"v1", 1_700_000_000);
+    write_at(&left.join("right_edit.txt"), b"v1", 1_700_000_000);
+    write_at(&left.join("tie.txt"), b"v1", 1_700_000_000);
+    write_at(&left.join("edit_del.txt"), b"v1", 1_700_000_000);
 
-    let rules = CustomRules {
-        source_only: CustomAction::CopyToRight,
-        destination_only: CustomAction::CopyToLeft,
-        left_newer: CustomAction::CopyToRight,
-        right_newer: CustomAction::CopyToLeft,
-        equal_time_different: CustomAction::Conflict,
-    };
     let profile = Profile {
-        name: "CustomSync".into(),
+        name: "TwoWayResolve".into(),
         folders: vec![FolderPair::new(&left, &right)],
-        mode: SyncMode::Custom,
+        mode: SyncMode::TwoWay,
         comparison: Comparison::TimeAndSize,
         filters: Filters::default(),
         safety: Safety::default(),
         performance: Performance::default(),
-        custom_rules: Some(rules),
     };
 
-    // Round-trip TOML preserves custom_rules.
-    let toml_text = profile.to_toml().unwrap();
-    let parsed = Profile::from_toml(&toml_text).unwrap();
-    assert_eq!(parsed.custom_rules, Some(rules));
-
-    let cancel = CancellationToken::default();
-    let scan = RunRequest {
-        profile: profile.clone(),
-        excluded_pairs: BTreeSet::new(),
-    }
-    .scan(dir.path(), &FilterOptions::default(), &cancel, |_| {})
-    .unwrap();
-    let cmp = scan
-        .compare(CompareOptions::default(), &cancel, |_| {})
+    let plan_now = |now_s: i64| {
+        let scan = RunRequest {
+            profile: profile.clone(),
+            excluded_pairs: BTreeSet::new(),
+        }
+        .scan(dir.path(), &FilterOptions::default(), &cancel, |_| {})
         .unwrap();
-    let plan = cmp
-        .plan(PlanOptions {
-            now_unix_s: 1_700_001_000,
-            lifetime_s: 600,
-            large_delete_threshold: 100,
-        })
-        .unwrap();
-    assert_eq!(plan.counts().create, 2);
-    assert_eq!(plan.counts().update, 2);
-    assert_eq!(plan.counts().conflict, 1);
+        let cmp = scan
+            .compare(CompareOptions::default(), &cancel, |_| {})
+            .unwrap();
+        let bases = BaselineStore::open(&data)
+            .unwrap()
+            .load_for_profile(&profile)
+            .unwrap();
+        cmp.plan_with_baselines(
+            PlanOptions {
+                now_unix_s: now_s,
+                lifetime_s: 600,
+                large_delete_threshold: 100,
+            },
+            &bases,
+        )
+        .unwrap()
+    };
 
-    // Execute without resolving tie.txt: unresolved conflict MUST NOT overwrite either copy!
+    // Initial sync establishes baseline parity.
     let store = PlanStore::open(&data).unwrap();
+    let plan0 = plan_now(1_700_000_500);
+    let saved0 = store.save(&plan0).unwrap();
+    execute_plan(
+        &data,
+        &saved0.plan.plan_id,
+        &ExecuteOptions {
+            now_unix_s: Some(1_700_000_500),
+            ..ExecuteOptions::default()
+        },
+        &OsCopyBackend,
+        &trash,
+        &clock,
+        &cancel,
+        |_| {},
+    )
+    .unwrap();
+
+    // Mutate: clean left edit, clean right edit, simultaneous edit, and edit-vs-delete.
+    write_at(&left.join("left_edit.txt"), b"left-new", 1_700_000_800);
+    write_at(&right.join("right_edit.txt"), b"right-new", 1_700_000_800);
+    write_at(&left.join("tie.txt"), b"left-tie", 1_700_000_850);
+    write_at(&right.join("tie.txt"), b"right-tie-diff", 1_700_000_850);
+    write_at(&left.join("edit_del.txt"), b"left-edited", 1_700_000_850);
+    fs::remove_file(right.join("edit_del.txt")).unwrap();
+
+    let plan = plan_now(1_700_001_000);
+    assert_eq!(plan.counts().update, 2);
+    assert_eq!(plan.counts().conflict, 2);
+    assert_eq!(plan.counts().delete, 0);
+
+    // Execute without resolving conflicts: unresolved conflicts MUST NOT overwrite or delete data!
     let saved = store.save(&plan).unwrap();
-    let clock = SystemClock::default();
     let rec = execute_plan(
         &data,
         &saved.plan.plan_id,
@@ -126,58 +144,38 @@ fn custom_rules_respect_configured_directions_and_leave_unresolved_conflicts_unt
     )
     .unwrap();
     assert_eq!(rec.outcome, RunOutcome::Warning);
-    assert_eq!(fs::read(right.join("src_only.txt")).unwrap(), b"from-left");
-    assert_eq!(fs::read(left.join("dst_only.txt")).unwrap(), b"from-right");
-    assert_eq!(fs::read(right.join("newer_left.txt")).unwrap(), b"left-new");
-    assert_eq!(
-        fs::read(left.join("newer_right.txt")).unwrap(),
-        b"right-new"
-    );
-    // Unresolved conflict preserved intact on BOTH sides.
+    assert_eq!(fs::read(right.join("left_edit.txt")).unwrap(), b"left-new");
+    assert_eq!(fs::read(left.join("right_edit.txt")).unwrap(), b"right-new");
+    // Unresolved conflicts preserved intact.
     assert_eq!(fs::read(left.join("tie.txt")).unwrap(), b"left-tie");
     assert_eq!(fs::read(right.join("tie.txt")).unwrap(), b"right-tie-diff");
+    assert_eq!(fs::read(left.join("edit_del.txt")).unwrap(), b"left-edited");
+    assert!(!right.join("edit_del.txt").exists());
 
-    // Now explicitly resolve tie.txt -> ReplaceSource via resolve_plan_cli and execute.
-    let resolved_summary = resolve_plan_cli(
-        &data,
-        &saved.plan.plan_id,
-        &[ActionOverride {
-            pair_id: None,
-            path: RelativePath::try_from("tie.txt".to_owned()).unwrap(),
-            action: ResolutionChoice::ReplaceSource,
-        }],
-    )
-    .unwrap();
-    assert_ne!(resolved_summary.plan_id, saved.plan.plan_id);
-    assert_eq!(resolved_summary.operations.conflict, 0);
-
-    // Re-plan fresh after first execution so only tie.txt remains, then resolve & apply.
-    let scan2 = RunRequest {
-        profile,
-        excluded_pairs: BTreeSet::new(),
-    }
-    .scan(dir.path(), &FilterOptions::default(), &cancel, |_| {})
-    .unwrap();
-    let plan2 = scan2
-        .compare(CompareOptions::default(), &cancel, |_| {})
-        .unwrap()
-        .plan(PlanOptions {
-            now_unix_s: 1_700_001_100,
-            lifetime_s: 600,
-            large_delete_threshold: 100,
-        })
-        .unwrap();
+    // Re-plan fresh after first execution so only the two conflicts remain, then resolve & apply.
+    let plan2 = plan_now(1_700_001_100);
+    assert_eq!(plan2.counts().conflict, 2);
     let saved2 = store.save(&plan2).unwrap();
     let resolved2 = resolve_plan_cli(
         &data,
         &saved2.plan.plan_id,
-        &[ActionOverride {
-            pair_id: None,
-            path: RelativePath::try_from("tie.txt".to_owned()).unwrap(),
-            action: ResolutionChoice::ReplaceSource,
-        }],
+        &[
+            ActionOverride {
+                pair_id: None,
+                path: RelativePath::try_from("tie.txt".to_owned()).unwrap(),
+                action: ResolutionChoice::ReplaceSource,
+            },
+            ActionOverride {
+                pair_id: None,
+                path: RelativePath::try_from("edit_del.txt".to_owned()).unwrap(),
+                action: ResolutionChoice::ReplaceDestination,
+            },
+        ],
     )
     .unwrap();
+    assert_ne!(resolved2.plan_id, saved2.plan.plan_id);
+    assert_eq!(resolved2.operations.conflict, 0);
+
     let rec2 = execute_plan(
         &data,
         &resolved2.plan_id,
@@ -194,6 +192,10 @@ fn custom_rules_respect_configured_directions_and_leave_unresolved_conflicts_unt
     .unwrap();
     assert_eq!(rec2.outcome, RunOutcome::Success);
     assert_eq!(fs::read(left.join("tie.txt")).unwrap(), b"right-tie-diff");
+    assert_eq!(
+        fs::read(right.join("edit_del.txt")).unwrap(),
+        b"left-edited"
+    );
 }
 
 #[test]
@@ -204,8 +206,6 @@ fn mirror_copies_duplicate_moves_and_removes_only_the_old_paths() {
     let right = dir.path().join("right");
     let trash = SandboxTrash(dir.path().join("trash"));
     let cancel = CancellationToken::default();
-    // Two old and two new paths have identical contents. A unique move in
-    // the same size bucket must still be detected independently.
     let files = [("a.txt", "same"), ("b.txt", "same"), ("c.txt", "diff")];
     for (name, contents) in files {
         write_at(
@@ -231,7 +231,6 @@ fn mirror_copies_duplicate_moves_and_removes_only_the_old_paths() {
         },
         safety: Safety::default(),
         performance: Performance::default(),
-        custom_rules: None,
     };
     let compare = || {
         RunRequest {
@@ -255,15 +254,6 @@ fn mirror_copies_duplicate_moves_and_removes_only_the_old_paths() {
     assert_eq!(plan.transfer_bytes, 12);
     assert!(plan.requires_approval);
     assert!(plan.warnings.iter().all(|w| w.code != ErrorCode::Conflict));
-    assert_eq!(plan.detected_renames.len(), 1);
-    assert_eq!(
-        plan.detected_renames[0].from.as_path(),
-        Path::new("old/c.txt")
-    );
-    assert_eq!(
-        plan.detected_renames[0].to.as_path(),
-        Path::new("new/c.txt")
-    );
     let store = PlanStore::open(&data).unwrap();
     let saved = store.save(&plan).unwrap();
     store
@@ -299,7 +289,7 @@ fn mirror_copies_duplicate_moves_and_removes_only_the_old_paths() {
 }
 
 #[test]
-fn rename_detection_identifies_unique_moves_and_conflicts_ambiguous_renames() {
+fn two_way_moves_and_duplicate_copies_plan_normal_changes_without_ambiguous_rename_conflicts() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     let left = dir.path().join("left");
@@ -308,7 +298,7 @@ fn rename_detection_identifies_unique_moves_and_conflicts_ambiguous_renames() {
     let clock = SystemClock::default();
     let cancel = CancellationToken::default();
 
-    // Establish two-way baseline with unique.txt and dup.txt.
+    // Establish two-way baseline with unique.txt, dup.txt, and edit_del.txt.
     write_at(
         &left.join("unique.txt"),
         b"unique content 12345",
@@ -319,8 +309,13 @@ fn rename_detection_identifies_unique_moves_and_conflicts_ambiguous_renames() {
         b"duplicate payload ABC",
         1_700_000_000,
     );
+    write_at(
+        &left.join("edit_del.txt"),
+        b"baseline content",
+        1_700_000_000,
+    );
     let profile = Profile {
-        name: "RenameTest".into(),
+        name: "TwoWayMovesAndEditDelete".into(),
         folders: vec![FolderPair::new(&left, &right)],
         mode: SyncMode::TwoWay,
         comparison: Comparison::TimeAndSize,
@@ -331,7 +326,6 @@ fn rename_detection_identifies_unique_moves_and_conflicts_ambiguous_renames() {
             verify_after_copy: false,
         },
         performance: Performance::default(),
-        custom_rules: None,
     };
 
     let run_once = |now_s: i64| {
@@ -377,8 +371,9 @@ fn rename_detection_identifies_unique_moves_and_conflicts_ambiguous_renames() {
     )
     .unwrap();
 
-    // 1. Clean 1:1 rename on left: unique.txt -> moved/unique.txt.
-    // 2. Ambiguous rename on left: remove dup.txt and create TWO identical copies dup_a.txt & dup_b.txt!
+    // 1. Move unique.txt -> moved/unique.txt on left.
+    // 2. Delete dup.txt on left and create TWO identical copies dup_a.txt & dup_b.txt.
+    // 3. Delete edit_del.txt on left while editing edit_del.txt on right (edit-vs-delete conflict).
     fs::remove_file(left.join("unique.txt")).unwrap();
     write_at(
         &left.join("moved/unique.txt"),
@@ -396,34 +391,69 @@ fn rename_detection_identifies_unique_moves_and_conflicts_ambiguous_renames() {
         b"duplicate payload ABC",
         1_700_000_000,
     );
+    fs::remove_file(left.join("edit_del.txt")).unwrap();
+    write_at(
+        &right.join("edit_del.txt"),
+        b"right edited after left deleted",
+        1_700_000_800,
+    );
 
     let plan2 = run_once(1_700_001_000);
-    assert_eq!(plan2.detected_renames.len(), 1);
-    assert_eq!(plan2.detected_renames[0].target, Side::Right);
-    assert_eq!(
-        plan2.detected_renames[0].from.as_path(),
-        Path::new("unique.txt")
-    );
-    assert_eq!(
-        plan2.detected_renames[0].to.as_path(),
-        Path::new("moved/unique.txt")
-    );
-
-    // Ambiguous rename candidates (dup.txt, dup_a.txt, dup_b.txt) MUST be escalated to Conflict!
-    for name in ["dup.txt", "dup_a.txt", "dup_b.txt"] {
-        let item = plan2
+    let action_of = |name: &str| {
+        plan2
             .items
             .iter()
             .find(|i| i.expected.key.relative_path.as_path() == Path::new(name))
-            .expect(name);
-        assert_eq!(
-            item.action,
-            Action::Conflict,
-            "{name} should be Conflict on ambiguous rename"
-        );
-    }
+            .expect(name)
+            .action
+    };
 
-    // Approve & execute plan2: unique.txt moves cleanly, while right/dup.txt stays untouched!
+    // Without rename detection, unique and duplicate moves plan normal creates + deletes (no ambiguous rename conflicts).
+    assert_eq!(
+        action_of("unique.txt"),
+        Action::Delete {
+            target: Side::Right,
+            method: DeletionPolicy::Trash,
+        }
+    );
+    assert_eq!(
+        action_of("moved/unique.txt"),
+        Action::Create {
+            target: Side::Right
+        }
+    );
+    assert_eq!(
+        action_of("dup.txt"),
+        Action::Delete {
+            target: Side::Right,
+            method: DeletionPolicy::Trash,
+        }
+    );
+    assert_eq!(
+        action_of("dup_a.txt"),
+        Action::Create {
+            target: Side::Right
+        }
+    );
+    assert_eq!(
+        action_of("dup_b.txt"),
+        Action::Create {
+            target: Side::Right
+        }
+    );
+    // Genuine two-way edit-vs-delete conflict is still caught!
+    assert_eq!(action_of("edit_del.txt"), Action::Conflict);
+    assert_eq!(plan2.counts().conflict, 1);
+    assert!(
+        plan2
+            .warnings
+            .iter()
+            .all(|w| !w.message.to_lowercase().contains("rename")),
+        "unexpected rename warning: {:?}",
+        plan2.warnings
+    );
+
+    // Approve & execute plan2: creates and deletes apply cleanly, while edit_del.txt stays intact!
     let s2 = store.save(&plan2).unwrap();
     store
         .approve(
@@ -453,9 +483,19 @@ fn rename_detection_identifies_unique_moves_and_conflicts_ambiguous_renames() {
         fs::read(right.join("moved/unique.txt")).unwrap(),
         b"unique content 12345"
     );
-    assert!(
-        right.join("dup.txt").exists(),
-        "ambiguous rename must never silently delete destination file"
+    assert!(!right.join("dup.txt").exists());
+    assert_eq!(
+        fs::read(right.join("dup_a.txt")).unwrap(),
+        b"duplicate payload ABC"
+    );
+    assert_eq!(
+        fs::read(right.join("dup_b.txt")).unwrap(),
+        b"duplicate payload ABC"
+    );
+    assert_eq!(
+        fs::read(right.join("edit_del.txt")).unwrap(),
+        b"right edited after left deleted",
+        "two-way edit-vs-delete conflict must never delete the edited file"
     );
 }
 
@@ -474,7 +514,6 @@ fn disconnected_share_in_two_way_fails_safely_without_planning_deletions() {
         filters: Filters::default(),
         safety: Safety::default(),
         performance: Performance::default(),
-        custom_rules: None,
     };
     let cancel = CancellationToken::default();
     let err = RunRequest {

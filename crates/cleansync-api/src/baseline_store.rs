@@ -4,11 +4,9 @@
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
 };
-
-use tempfile::NamedTempFile;
 
 use crate::{
     Action, BaselineEntry, EntryKey, ErrorCode, PairBaseline, PairId, Plan, Profile, RunRecord,
@@ -128,12 +126,8 @@ impl BaselineStore {
         for (pair_id, baseline) in per_pair {
             let bytes = serde_json::to_vec_pretty(&baseline)
                 .map_err(|e| SyncError::new(ErrorCode::Unexpected, e.to_string()))?;
-            let mut staged = NamedTempFile::new_in(&self.dir).map_err(io_err)?;
-            staged.write_all(&bytes).map_err(io_err)?;
-            staged.as_file().sync_all().map_err(io_err)?;
-            staged
-                .persist(self.pair_path(pair_id))
-                .map_err(|e| io_err(e.error))?;
+            crate::staging::write(self.dir.parent().unwrap(), &self.pair_path(pair_id), &bytes)
+                .map_err(io_err)?;
         }
         Ok(())
     }
@@ -155,15 +149,7 @@ impl BaselineStore {
     }
 
     fn lock(&self) -> Result<File, SyncError> {
-        let f = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.dir.join("baselines.lock"))
-            .map_err(io_err)?;
-        f.lock().map_err(io_err)?;
-        Ok(f)
+        crate::store_lock::acquire(self.dir.parent().unwrap(), "baselines.lock").map_err(io_err)
     }
 }
 

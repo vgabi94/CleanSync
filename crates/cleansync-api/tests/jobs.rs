@@ -11,10 +11,13 @@ use std::{
 
 use cleansync_api::{
     ActionEvent, ActionOutcome, ApprovalActor, CancellationToken, CompareOptions, Comparison,
-    EntryKey, ErrorCode, ExecuteOptions, FilterOptions, Filters, FolderPair, HistoryStore,
-    JobState, MonotonicClock, OVERDUE_THRESHOLD_SECS, OsCopyBackend, Performance, Phase,
-    PlanOptions, PlanStore, Profile, RelativePath, RunOutcome, RunRecord, RunRequest, Safety, Side,
-    SyncError, SyncMode, TransferTracker, TrashAdapter, execute_plan,
+    EntryKey, ErrorCode, ExecuteOptions, FilterOptions, Filters, FolderPair, HistoryMode,
+    HistoryStore, JobState, MonotonicClock, OVERDUE_THRESHOLD_SECS, OsCopyBackend, Performance,
+    Phase, PlanOptions, PlanStore, Profile, RelativePath, RunOutcome, RunRecord, RunRequest,
+    Safety, Side, SyncError, SyncMode, TransferTracker, TrashAdapter, execute_plan,
+    inspection::{
+        CancelJobInput, ExecutionResult, GetSyncHistoryInput, JobStatusInput, JobsListInput,
+    },
 };
 
 struct FakeClock(AtomicU64);
@@ -159,7 +162,7 @@ fn history_tracks_last_sync_and_log_independently_overdue_boundary_and_recovery(
             plan_id: "plan_1".into(),
             profile_id: Some(profile_id.clone()),
             profile_name: "Work".into(),
-            mode: SyncMode::Update,
+            mode: SyncMode::Update.into(),
             started_at_unix_s: ts - 10,
             completed_at_unix_s: (state != JobState::Running).then_some(ts),
             state,
@@ -282,7 +285,6 @@ fn execute_plan_handles_dry_run_overlap_rejection_and_partial_failure_reporting(
         filters: Filters::default(),
         safety: Safety::default(),
         performance: Performance::default(),
-        custom_rules: None,
     };
     let cancel = CancellationToken::default();
     let scan = RunRequest {
@@ -431,7 +433,6 @@ fn approved_deletion_prompts_do_not_make_a_clean_run_a_warning() {
             filters: Filters::default(),
             safety: Safety::default(),
             performance: Performance::default(),
-            custom_rules: None,
         },
         excluded_pairs: BTreeSet::new(),
     }
@@ -509,4 +510,119 @@ fn approved_deletion_prompts_do_not_make_a_clean_run_a_warning() {
     assert_eq!(loaded.outcome, RunOutcome::Warning);
     assert_eq!(loaded.warnings.len(), 1);
     assert_eq!(loaded.warning_issue_count(), 1);
+}
+
+/// A run record as written before Custom mode was retired.
+fn write_legacy_custom_run(data: &Path, job_id: &str, state: &str, started: i64) {
+    let completed = (state != "running").then_some(started + 10);
+    let run = serde_json::json!({
+        "schema_version": 1,
+        "job_id": job_id,
+        "plan_id": "plan_legacy",
+        "profile_id": "prof-legacy",
+        "profile_name": "Legacy",
+        "mode": "custom",
+        "started_at_unix_s": started,
+        "completed_at_unix_s": completed,
+        "state": state,
+        "outcome": "success",
+        "copied_files": [{
+            "pair_id": "1276fb05-7834-45e6-bd5b-e628337ba801",
+            "relative_path": "a.txt"
+        }],
+        "created_dirs": [],
+        "trashed": [],
+        "permanently_deleted": [],
+        "skipped": [],
+        "failed": [],
+        "warnings": [],
+        "bytes_copied": 5,
+        "dry_run": false
+    });
+    let dir = data.join("history");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(format!("{job_id}.json")), run.to_string()).unwrap();
+}
+
+#[test]
+fn legacy_custom_runs_stay_listed_reported_and_recoverable() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    write_legacy_custom_run(data, "job_done", "completed", 1_000);
+    write_legacy_custom_run(data, "job_crash", "running", 2_000);
+    write_legacy_custom_run(data, "job_stuck", "running", 3_000);
+    let history = HistoryStore::open(data).unwrap();
+
+    // Reading and listing keep the original mode.
+    let done = history.load_run("job_done").unwrap();
+    assert_eq!(done.mode, HistoryMode::Custom);
+    assert_eq!(done.copied_files.len(), 1);
+    let ids: Vec<_> = history
+        .list_runs(10)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.job_id)
+        .collect();
+    assert_eq!(ids, ["job_stuck", "job_crash", "job_done"]);
+
+    // Shared CLI and MCP requests report them too.
+    let runs = GetSyncHistoryInput {
+        profile: Some("Legacy".into()),
+        limit: None,
+    }
+    .execute(data)
+    .unwrap()
+    .runs;
+    assert_eq!(runs.len(), 3);
+    assert!(runs.iter().all(|r| r.mode == HistoryMode::Custom));
+    let jobs = JobsListInput { limit: None }
+        .execute(data, None)
+        .unwrap()
+        .jobs;
+    assert_eq!(jobs.len(), 3);
+    assert!(jobs.iter().all(|j| j.mode == HistoryMode::Custom));
+    let status = JobStatusInput {
+        job_id: "job_done".into(),
+    }
+    .execute(data, None)
+    .unwrap();
+    assert_eq!(status.state, JobState::Completed);
+    assert_eq!(status.copied_files, 1);
+    let report = serde_json::to_value(ExecutionResult::from(done)).unwrap();
+    assert_eq!(report["mode"], "custom");
+
+    // Cancelling a leftover run rewrites it without changing its mode.
+    let cancelled = CancelJobInput {
+        job_id: "job_stuck".into(),
+    }
+    .execute(data, None)
+    .unwrap();
+    assert!(cancelled.cancelled);
+    let stuck = history.load_run("job_stuck").unwrap();
+    assert_eq!(stuck.state, JobState::Cancelled);
+    assert_eq!(stuck.mode, HistoryMode::Custom);
+
+    // Crash recovery finds the remaining run and persists it as Custom.
+    let recovered = history.recover_interrupted(4_000).unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].job_id, "job_crash");
+    let crash = history.load_run("job_crash").unwrap();
+    assert_eq!(crash, recovered[0]);
+    assert_eq!(crash.state, JobState::Interrupted);
+    assert_eq!(crash.mode, HistoryMode::Custom);
+    let summary = history.profile_summary("prof-legacy").unwrap();
+    assert_eq!(summary.latest_log_job_id.as_deref(), Some("job_crash"));
+    assert_eq!(summary.last_sync_unix_s, None);
+}
+
+#[test]
+fn history_mode_matches_sync_modes_without_making_custom_selectable() {
+    for mode in [SyncMode::Update, SyncMode::Mirror, SyncMode::TwoWay] {
+        assert_eq!(
+            serde_json::to_value(mode).unwrap(),
+            serde_json::to_value(HistoryMode::from(mode)).unwrap()
+        );
+    }
+    assert!(serde_json::from_str::<SyncMode>("\"custom\"").is_err());
+    assert!(serde_json::from_str::<HistoryMode>("\"unknown\"").is_err());
 }

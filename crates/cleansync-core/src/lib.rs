@@ -3,6 +3,8 @@
 
 mod baseline;
 mod budget;
+mod cache;
+pub use cache::cache_root;
 mod compare;
 mod copy;
 mod drive;
@@ -33,14 +35,13 @@ pub use job::{
     CancellationToken, ErrorCode, ErrorLocation, SyncError, format_local_datetime, format_local_hms,
 };
 pub use plan::{
-    Action, ConflictOrigin, DEFAULT_PLAN_LIFETIME_S, DetectedRename,
-    LARGE_DELETE_WARNING_THRESHOLD, OperationCounts, Plan, PlanItem, PlanOptions, ReviewedAction,
-    ReviewedComparison,
+    Action, ConflictOrigin, DEFAULT_PLAN_LIFETIME_S, LARGE_DELETE_WARNING_THRESHOLD,
+    OperationCounts, Plan, PlanItem, PlanOptions, ReviewedAction, ReviewedComparison,
 };
 pub use profile::{
-    BypassScope, Comparison, CopyConcurrency, CustomAction, CustomRules, DeletionPolicy,
-    FileBypass, Filters, FolderPair, PairId, Performance, Profile, Safety, SyncMode,
-    resolve_lock_path, resolved_paths_overlap, roots_overlap,
+    BypassScope, Comparison, CopyConcurrency, DeletionPolicy, FileBypass, Filters, FolderPair,
+    PairId, Performance, Profile, Safety, SyncMode, resolve_lock_path, resolved_paths_overlap,
+    roots_overlap,
 };
 pub use remove::{
     OsTrashAdapter, RecycleItem, RecycleStep, RemoveOptions, RemoveReport, TrashAdapter,

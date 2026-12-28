@@ -74,7 +74,6 @@ fn default_mcp_policy_is_read_only_and_enforces_each_access_level_and_limit() {
             filters: Filters::default(),
             safety: Safety::default(),
             performance: Performance::default(),
-            custom_rules: None,
         },
         1_000,
     );
@@ -112,7 +111,6 @@ fn default_mcp_policy_is_read_only_and_enforces_each_access_level_and_limit() {
             filters: Filters::default(),
             safety: Safety::default(),
             performance: Performance::default(),
-            custom_rules: None,
         },
         1_000,
     );
@@ -217,7 +215,6 @@ fn permission_change_between_planning_and_execution_is_rechecked_and_audited() {
                 ..Safety::default()
             },
             performance: Performance::default(),
-            custom_rules: None,
         },
         1_000,
     );

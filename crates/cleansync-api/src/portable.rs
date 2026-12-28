@@ -1,11 +1,10 @@
 use std::{
     env,
     fs::{self, File},
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
 };
 
-use tempfile::NamedTempFile;
 use toml_edit::{DocumentMut, value};
 
 pub const SETTINGS_VERSION: i64 = 1;
@@ -86,6 +85,8 @@ pub struct Settings {
     pub check_for_updates_on_startup: bool,
     /// Write a readable file list for each synchronization run.
     pub keep_sync_logs: bool,
+    /// Remove expired synchronization plans and unused temporary files.
+    pub auto_cleanup: bool,
     pub copy_concurrency: crate::CopyConcurrency,
     /// Small files saved to the drive together.
     pub batch_files: usize,
@@ -110,9 +111,24 @@ pub struct PortableState {
 }
 
 impl PortableState {
+    /// Always bind user-facing scans to this instance's runtime protection.
+    pub fn filter_options(&self) -> crate::FilterOptions {
+        crate::FilterOptions {
+            data_dir: Some(self.root.clone()),
+            ..self.settings.filter_options(None)
+        }
+    }
+
     /// Resolve and open the data directory at startup, with an error that tells
     /// the user what to do. Shared by the desktop app and the CLI.
     pub fn start(data_dir: Option<PathBuf>) -> Result<(Self, File), crate::SyncError> {
+        let (state, log) = Self::start_for_config(data_dir)?;
+        crate::maintain_cache(&state.root, state.settings.auto_cleanup)?;
+        Ok((state, log))
+    }
+
+    /// Configuration must be accessible before cleanup so an opt-out can prevent the first sweep.
+    pub fn start_for_config(data_dir: Option<PathBuf>) -> Result<(Self, File), crate::SyncError> {
         use crate::{ErrorCode, SyncError};
         let root = Self::resolve(data_dir).map_err(|error| {
             let code = if error.kind() == io::ErrorKind::InvalidInput {
@@ -194,6 +210,7 @@ impl PortableState {
         respect_gitignore: bool,
         check_for_updates_on_startup: bool,
         keep_sync_logs: bool,
+        auto_cleanup: bool,
     ) -> io::Result<()> {
         settings_transaction(
             &self.root,
@@ -203,6 +220,7 @@ impl PortableState {
                 respect_gitignore: Some(respect_gitignore),
                 check_for_updates_on_startup: Some(check_for_updates_on_startup),
                 keep_sync_logs: Some(keep_sync_logs),
+                auto_cleanup: Some(auto_cleanup),
                 ..Default::default()
             }),
         )?;
@@ -217,13 +235,14 @@ impl PortableState {
             "respect_gitignore" => Ok(s.respect_gitignore.to_string()),
             "check_for_updates_on_startup" => Ok(s.check_for_updates_on_startup.to_string()),
             "keep_sync_logs" => Ok(s.keep_sync_logs.to_string()),
+            "auto_cleanup" => Ok(s.auto_cleanup.to_string()),
             "copy_concurrency" => Ok(format_copy_concurrency(s.copy_concurrency)),
             "batch_files" => Ok(s.batch_files.to_string()),
             "mcp.access" => Ok(s.mcp.access.as_str().to_owned()),
             _ => Err(crate::SyncError::new(
                 crate::ErrorCode::InvalidArguments,
                 format!(
-                    "Unknown config key \"{key}\" (supported: respect_gitignore, check_for_updates_on_startup, keep_sync_logs, copy_concurrency, batch_files)"
+                    "Unknown config key \"{key}\" (supported: respect_gitignore, check_for_updates_on_startup, keep_sync_logs, auto_cleanup, copy_concurrency, batch_files)"
                 ),
             )),
         }
@@ -264,6 +283,15 @@ impl PortableState {
                 })?),
                 ..Default::default()
             },
+            "auto_cleanup" => GeneralUpdate {
+                auto_cleanup: Some(raw.parse::<bool>().map_err(|_| {
+                    crate::SyncError::new(
+                        crate::ErrorCode::InvalidArguments,
+                        "Expected boolean true or false for auto_cleanup",
+                    )
+                })?),
+                ..Default::default()
+            },
             "copy_concurrency" => {
                 let v = parse_copy_concurrency_str(raw)?;
                 GeneralUpdate {
@@ -279,7 +307,7 @@ impl PortableState {
                 return Err(crate::SyncError::new(
                     crate::ErrorCode::InvalidArguments,
                     format!(
-                        "Cannot set config key \"{key}\" (supported: respect_gitignore, check_for_updates_on_startup, keep_sync_logs, copy_concurrency, batch_files)"
+                        "Cannot set config key \"{key}\" (supported: respect_gitignore, check_for_updates_on_startup, keep_sync_logs, auto_cleanup, copy_concurrency, batch_files)"
                     ),
                 ));
             }
@@ -297,6 +325,7 @@ impl PortableState {
             "respect_gitignore" => saved.respect_gitignore.to_string(),
             "check_for_updates_on_startup" => saved.check_for_updates_on_startup.to_string(),
             "keep_sync_logs" => saved.keep_sync_logs.to_string(),
+            "auto_cleanup" => saved.auto_cleanup.to_string(),
             "copy_concurrency" => format_copy_concurrency(saved.copy_concurrency),
             "batch_files" => saved.batch_files.to_string(),
             _ => unreachable!(),
@@ -319,6 +348,7 @@ struct GeneralUpdate {
     respect_gitignore: Option<bool>,
     check_for_updates_on_startup: Option<bool>,
     keep_sync_logs: Option<bool>,
+    auto_cleanup: Option<bool>,
     copy_concurrency: Option<crate::CopyConcurrency>,
     batch_files: Option<usize>,
 }
@@ -436,15 +466,7 @@ fn settings_transaction(
     mcp_update: Option<crate::McpPolicy>,
     general: Option<GeneralUpdate>,
 ) -> io::Result<Settings> {
-    // Lock a stable sibling because replacing settings changes its file identity.
-    // The OS releases this lock even when a process exits during migration.
-    let lock = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(root.join("settings.lock"))?;
-    lock.lock()?;
+    let _lock = crate::store_lock::acquire(root, "settings.lock")?;
     let path = root.join("settings.toml");
     let (mut doc, read_only) = match path.symlink_metadata() {
         Ok(metadata) if metadata.is_file() => (
@@ -483,6 +505,7 @@ fn settings_transaction(
     let mut check_for_updates_on_startup = preference("check_for_updates_on_startup")?;
     let mut respect_gitignore = preference("respect_gitignore")?;
     let mut keep_sync_logs = preference("keep_sync_logs")?;
+    let mut auto_cleanup = preference("auto_cleanup")?;
     let mut copy_concurrency = read_copy_concurrency(&doc)?;
     let mut batch_files = read_batch_files(&doc)?;
     let mut mcp = crate::McpPolicy::read_from_doc(&doc)?;
@@ -519,6 +542,10 @@ fn settings_transaction(
                 doc["keep_sync_logs"] = value(k);
                 keep_sync_logs = k;
             }
+            if let Some(a) = g.auto_cleanup {
+                doc["auto_cleanup"] = value(a);
+                auto_cleanup = a;
+            }
             if let Some(c) = g.copy_concurrency {
                 write_copy_concurrency(&mut doc, c)?;
                 copy_concurrency = c;
@@ -533,15 +560,13 @@ fn settings_transaction(
             }
         }
         // Validate first, then replace in one step on the same filesystem.
-        let mut staged = NamedTempFile::new_in(root)?;
-        staged.write_all(doc.to_string().as_bytes())?;
-        staged.as_file().sync_all()?;
-        staged.persist(&path).map_err(|e| e.error)?;
+        crate::staging::write(root, &path, doc.to_string().as_bytes())?;
     }
     Ok(Settings {
         respect_gitignore,
         check_for_updates_on_startup,
         keep_sync_logs,
+        auto_cleanup,
         copy_concurrency,
         batch_files,
         desktop: DesktopLayout::read(&doc),
@@ -621,8 +646,42 @@ mod tests {
         let path = dir.path().join("settings.toml");
         let original = "schema_version = 1\n# retain this line\n";
         fs::write(&path, original)?;
-        assert!(load_settings(dir.path())?.check_for_updates_on_startup);
+        let settings = load_settings(dir.path())?;
+        assert!(settings.check_for_updates_on_startup);
+        assert!(settings.auto_cleanup);
         assert_eq!(fs::read_to_string(path)?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn auto_cleanup_persists_in_toml_and_config_get_set() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("settings.toml");
+        let (state, _) = PortableState::open(dir.path().into())?;
+        assert!(state.settings.auto_cleanup);
+        assert_eq!(state.config_get("auto_cleanup").unwrap(), "true");
+
+        assert_eq!(state.config_set("auto_cleanup", "false").unwrap(), "false");
+        assert_eq!(state.config_get("auto_cleanup").unwrap(), "false");
+        assert!(!load_settings(dir.path())?.auto_cleanup);
+        assert!(fs::read_to_string(&path)?.contains("auto_cleanup = false"));
+
+        assert_eq!(state.config_set("auto_cleanup", "true").unwrap(), "true");
+        assert!(load_settings(dir.path())?.auto_cleanup);
+
+        let invalid_cli = state.config_set("auto_cleanup", "maybe").unwrap_err();
+        assert_eq!(invalid_cli.code, crate::ErrorCode::InvalidArguments);
+
+        state.save_general_settings(false, false, false, false)?;
+        let saved = load_settings(dir.path())?;
+        assert!(!saved.respect_gitignore);
+        assert!(!saved.check_for_updates_on_startup);
+        assert!(!saved.keep_sync_logs);
+        assert!(!saved.auto_cleanup);
+
+        fs::write(&path, "schema_version = 1\nauto_cleanup = \"yes\"\n")?;
+        let err = load_settings(dir.path()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         Ok(())
     }
 }

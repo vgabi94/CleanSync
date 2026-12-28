@@ -216,6 +216,19 @@
             "type": "object"
           },
           {
+            "description": "CleanSync runtime files and the corresponding paths on the other side.",
+            "properties": {
+              "reason": {
+                "const": "runtime_cache",
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
             "description": "An active include list has no matching positive rule.",
             "properties": {
               "reason": {

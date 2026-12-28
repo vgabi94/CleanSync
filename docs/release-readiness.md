@@ -33,7 +33,7 @@
 - `cleansync` launches the GUI. `cleansync-cli` runs commands and MCP (`mcp serve`).
 - `Update` is the default sync mode; Trash failures halt the affected pair and never silently fall back to permanent deletion.
 - `.gitignore` rules apply to tracked paths by default (Git-index awareness deferred post-v1).
-- Source-controlled ignore rules protect destination-only paths in one-way modes; either-side ignore rules protect paths in Two-way and Custom modes.
+- Source-controlled ignore rules protect destination-only paths in one-way modes; either-side ignore rules protect paths in Two-way mode.
 - Destructive agent plans require human approval via CLI (`cleansync-cli plan approve <id> --digest <digest>`) or desktop UI, bound by BLAKE3 action digest with 15-minute default expiry (`DEFAULT_PLAN_LIFETIME_S = 900`).
 - MCP client disconnect (EOF on stdin) or `notifications/cancelled` cooperatively cancels in-flight tokens, drains workers at safe file boundaries, releases cross-process locks, and exits cleanly with no detached processes.
 
